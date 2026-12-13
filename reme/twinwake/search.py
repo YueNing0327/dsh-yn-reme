@@ -450,6 +450,32 @@ def _pack(evidence, selected, card, scored, format_score, *, tz_offset_minutes=N
     )
 
 
+def _enhance_base(query: str, evidence: dict[str, Evidence], base: list[str]) -> tuple[list[str], str]:
+    """Isolate the optional reranker from shared projections and the native fallback."""
+    try:
+        from copy import deepcopy
+
+        from .enhance import enhance_candidates
+
+        # Evidence is frozen, but its cached source and chunk are mutable.
+        scoped = deepcopy({key: evidence[key] for key in base})
+        result = enhance_candidates(query, scoped, base.copy())
+        if type(result) is not tuple or len(result) != 2:
+            return base, "invalid_result"
+        order, reason = result
+        if type(order) is not list or type(reason) is not str or not reason:
+            return base, "invalid_result"
+        order = order.copy()
+        if len(order) != len(base) or any(type(key) is not str for key in order) or set(order) != set(base):
+            return base, "invalid_permutation"
+        # Never forward arbitrary text from an optional module to response metadata.
+        if reason not in {"reordered", "unchanged", "no_signal", "unsupported", "uncertain", "owner", "dependency"}:
+            reason = "reordered" if order != base else "unchanged"
+        return order, reason
+    except Exception:
+        return base, "enhance_error"
+
+
 async def run_search(step, query, search_filter, limit, min_score, tool_context_id):
     """Return None for backends without the native scoped snapshot contract."""
     if not isinstance(step.file_store, LocalFileStore):
@@ -519,11 +545,18 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
             "bm25_rebuilt": snapshot_meta["bm25_rebuilt"],
         },
     }
+    enhance = os.getenv("REME_TWINWAKE_ENHANCE") == "1"
+    if enhance:
+        enhancement = {"applied": False, "reason": "empty_candidates", "count": 0}
     if candidate_ids:
         # Reserve slots inside the observed union so R18 has room to admit
         # clue matches while preserving the native leading result window.
         reserve = min(_MAX_APPEND, cap - max_selected) if min_score <= 0 else 0
         base = candidate_ids[:cap - reserve]
+        if enhance:
+            order, reason = _enhance_base(query, evidence, base)
+            enhancement = {"applied": order != base, "reason": reason, "count": len(base)}
+            base = order
         bridge_timeout = _env_timeout("REME_TWINWAKE_BRIDGE_TIMEOUT", 30.0)
         model_timeout = _env_timeout("REME_TWINWAKE_MODEL_TIMEOUT", 20.0)
         bridge_timing = {}
@@ -641,6 +674,8 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
             if stderr_preview:
                 trace["stderr_tail"] = stderr_preview
 
+    if enhance:
+        trace["enhancement"] = enhancement
     trace.setdefault("timing", {})["total_ms"] = round((monotonic() - total_start) * 1000.0, 2)
 
     response = step.context.response
