@@ -29,6 +29,9 @@
 
 **DeepSeek Harness 桌面版**　本分支在 ReMe 的基础上集成了 TwinWake 的候选补充、原文选择和核对卡逻辑。ReMe 采用 Apache-2.0，所移植的 TwinWake 代码沿用 MIT。
 
+[D12P 第四版与日期提示](https://github.com/YueNing0327/dsh-yn-reme/tree/desktop/twinwake-p0-20261212/integrations/dsh/d12p)
+提供可选的桌面读取模块，可用虚构记录离线试用。完整研究配置需要另行获得授权的权重，缺少权重时保留原有上下文。
+
 [功能简介与开源署名](https://github.com/YueNing0327/dsh-yn-reme#readme) · [ReMe 许可证](./LICENSE) · [TwinWake 许可证](./reme/twinwake/LICENSE)
 
 ## ✨ 为什么选择 ReMe？

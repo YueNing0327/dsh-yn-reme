@@ -1,0 +1,890 @@
+{
+  "date_layer_sha256": "d903030c4d9e22e2d3944ea2959b621ac909003dd9c2d9eba5be77d99bd936ea",
+  "default": "full_date",
+  "dependencies": [
+    "Python >= 3.11",
+    "numpy",
+    "tiktoken",
+    "IANA tzdata",
+    "d12p_vectors"
+  ],
+  "disabled": "D12P",
+  "distribution": {
+    "corpus": false,
+    "credentials": false,
+    "examples": false,
+    "training_labels": false,
+    "vectors": false,
+    "weights": false
+  },
+  "external_required_models": {
+    "evidence/calibration.json": {
+      "bundled": false,
+      "license": "separate authorization required",
+      "origin": "Calibrated confidence thresholds",
+      "sha256": "cd27e41045ec6485bfe7a4877c8eaaf719542f84378d20ab61d357e55e217360"
+    },
+    "evidence/model.json": {
+      "bundled": false,
+      "license": "separate authorization required",
+      "origin": "Initial lightweight scoring parameters",
+      "sha256": "46c97db457f9d0c6a75ee351b9b503279a748e3e169787acb9abc82ac0bc9511"
+    },
+    "evidence_v2/contrast_model.json": {
+      "bundled": false,
+      "license": "separate authorization required",
+      "origin": "Candidate contrast estimator",
+      "sha256": "1388089ff9e55fa5942cf3260ae513f57b1b33fad55d75f71963a5bcaafb61ae"
+    },
+    "evidence_v3/adaptive.json": {
+      "bundled": false,
+      "license": "separate authorization required",
+      "origin": "Candidate-count calibration",
+      "sha256": "e69053bcc100b99599372962fa790c1a5ba532959a12fe59b59e668898da2e15"
+    },
+    "evidence_v3/model.json": {
+      "bundled": false,
+      "license": "separate authorization required",
+      "origin": "Semantic gap estimator",
+      "sha256": "6b623bad82cee6b6973296360dc8be982b4c1a3c99bc2018a0f5ee910687679f"
+    },
+    "evidence_v4/weights/new.json": {
+      "bundled": false,
+      "license": "separate authorization required",
+      "origin": "New-history confidence estimator",
+      "sha256": "2a078b4f2933c92c5c93773aea8202acc93b5f25aac973efce9d4a0215157346"
+    }
+  },
+  "files": {
+    "NOTICE": {
+      "bytes": 14458,
+      "license": "MIT AND Apache-2.0",
+      "sha256": "33196295544adeed325e57640ff86bac88505f071fc0f38f1d62ce199616d182",
+      "source": {
+        "origin": "D12P portable integration"
+      }
+    },
+    "README.md": {
+      "bytes": 5132,
+      "license": "Apache-2.0",
+      "sha256": "3ad718bdd46983034ab5b74c0e059632e56bec081b88e2f6a678420e478d5bbd",
+      "source": {
+        "origin": "D12P portable integration"
+      }
+    },
+    "__init__.py": {
+      "bytes": 380,
+      "license": "Apache-2.0",
+      "sha256": "e9b77c427a1f09d5a8de4a4414de4ee000dc34ee09aa39e1ace9df707ab41632",
+      "source": {
+        "origin": "D12P portable integration"
+      }
+    },
+    "calendar_display.py": {
+      "bytes": 2405,
+      "license": "Apache-2.0",
+      "sha256": "fe0556a227c80e3bf1d1e91e0655714a91215f170856315846b0744e7387a5a1",
+      "source": {
+        "origin": "D12P frozen date display",
+        "source_hash": "d903030c4d9e22e2d3944ea2959b621ac909003dd9c2d9eba5be77d99bd936ea"
+      }
+    },
+    "clockwork/__init__.py": {
+      "bytes": 83,
+      "license": "Apache-2.0",
+      "sha256": "71cbd5df2fd14cb7469fb751f71298f852b9e3a9638aa7ab5e693bee05255c96",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "71cbd5df2fd14cb7469fb751f71298f852b9e3a9638aa7ab5e693bee05255c96"
+      }
+    },
+    "clockwork/annotation.py": {
+      "bytes": 4061,
+      "license": "Apache-2.0",
+      "sha256": "7f36772258b5567bdafe70fe496071a3ef5be9e6366052cf26f7eca6a42be4c4",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "a348021eeccadfe4e7e8776af4f11c85593f57f7614be943ef4aac63ce284927"
+      }
+    },
+    "clockwork/api.py": {
+      "bytes": 16658,
+      "license": "Apache-2.0",
+      "sha256": "8b0312cf96c8a8e9c9d427a425ac7845e51453e822cc46b91342fb1092a99601",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "8b0312cf96c8a8e9c9d427a425ac7845e51453e822cc46b91342fb1092a99601"
+      }
+    },
+    "clockwork/calendar_zh/__init__.py": {
+      "bytes": 54,
+      "license": "Apache-2.0",
+      "sha256": "18095f2a106ea7fdd5cfb09362868c1583c5b28f2235c48a91896d952f0b9346",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "b07af226aae63f46c463b553cfdcf1b50dd945e66da45679bb7ba94eca60789c"
+      }
+    },
+    "clockwork/calendar_zh/calendar_data.py": {
+      "bytes": 34664,
+      "license": "MIT",
+      "sha256": "462bf19cbf89610f729408e3af2b684d04040597f687baa12c6e8e7b38851f39",
+      "source": {
+        "component": "lunar-python calendar data 1.5.0",
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "462bf19cbf89610f729408e3af2b684d04040597f687baa12c6e8e7b38851f39"
+      }
+    },
+    "clockwork/calendar_zh/holidays.py": {
+      "bytes": 7840,
+      "license": "Apache-2.0",
+      "sha256": "e30005baf378e06981fb427b2628a154ed25e8589b9d53ca6aca8bd051a1c00a",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "e30005baf378e06981fb427b2628a154ed25e8589b9d53ca6aca8bd051a1c00a"
+      }
+    },
+    "clockwork/calendar_zh/relative.py": {
+      "bytes": 9547,
+      "license": "MIT AND Apache-2.0",
+      "sha256": "1e7093bc7507a32d98ca469496d6133245cf484814b196a54241ddf97d963b72",
+      "source": {
+        "component": "TwinWake relative-date logic",
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "43421eef08a65ff38276fe58c6ca19005afcdf5d625812665cce98059e12c6a1"
+      }
+    },
+    "clockwork/dates.py": {
+      "bytes": 10869,
+      "license": "Apache-2.0",
+      "sha256": "433ef511fbf2bcce4887f0db785cf28d158eb4cf8c9f64620403497b4fa0ac7a",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "433ef511fbf2bcce4887f0db785cf28d158eb4cf8c9f64620403497b4fa0ac7a"
+      }
+    },
+    "clockwork/events.py": {
+      "bytes": 18125,
+      "license": "Apache-2.0",
+      "sha256": "c328ac5dba7a8e49067c6f985f11897baef961c09eda4e4f223829556ce19a9b",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "c328ac5dba7a8e49067c6f985f11897baef961c09eda4e4f223829556ce19a9b"
+      }
+    },
+    "clockwork/legacy.py": {
+      "bytes": 3747,
+      "license": "Apache-2.0",
+      "sha256": "6c21be13ab679e4ca344cb675bbcd53d38ab6641038c01e4f776b83bb896e4b0",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "6ccee790ff7036e2c854c8ec47af199dddd6b534d4751d6d1ec79266662faec6"
+      }
+    },
+    "clockwork_v2/__init__.py": {
+      "bytes": 73,
+      "license": "Apache-2.0",
+      "sha256": "3663b935bf0add55c8799d1bcfa3f495ffb02900b071ea3d07d68e6077fd7c61",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "3663b935bf0add55c8799d1bcfa3f495ffb02900b071ea3d07d68e6077fd7c61"
+      }
+    },
+    "clockwork_v2/annotation.py": {
+      "bytes": 4171,
+      "license": "Apache-2.0",
+      "sha256": "67333f978909ef87b096d9e114c89b9ff4b55ae39fdc1c10b335e99aec41fca2",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "818027a30c04db9fb9691bde0d5a7f454e465a7aed269500e7e2f2bd2d8a1493"
+      }
+    },
+    "clockwork_v2/api.py": {
+      "bytes": 10353,
+      "license": "Apache-2.0",
+      "sha256": "cfcca2d824a44271f9ff9e4c21bd1d0e5bbafd157d9d06224008a6997460b36f",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "3e4241b5026e7e230c5b24c5f0fb1d3e675ecae043db47128998f79a2d139308"
+      }
+    },
+    "clockwork_v2/temporal.py": {
+      "bytes": 14363,
+      "license": "Apache-2.0",
+      "sha256": "91891f6c60a898aef72d65141425a802c184f12f9826a709a3f582dfaeb3f24a",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "f23394587a8587303b7ea56147fb47e1fbb4e7b6a526a7b2d08bb17980ebc655"
+      }
+    },
+    "clockwork_v3/__init__.py": {
+      "bytes": 80,
+      "license": "Apache-2.0",
+      "sha256": "10aea8ddc1e67d1220d52d7ef5f87274fbb7d4231561405c7ba74e140188738d",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "10aea8ddc1e67d1220d52d7ef5f87274fbb7d4231561405c7ba74e140188738d"
+      }
+    },
+    "clockwork_v3/annotation.py": {
+      "bytes": 8941,
+      "license": "Apache-2.0",
+      "sha256": "517b7de1dc5e10739b1a76404f8890a26de0cbfffb156f2129b277c1a3d2d7e2",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "8c680a198b67aa7efcaf19ea1e6af72ffc0a5f021cd133b607e3bb74372423e0"
+      }
+    },
+    "clockwork_v3/api.py": {
+      "bytes": 13608,
+      "license": "Apache-2.0",
+      "sha256": "c319f53cfa4e10424915686fa9babeac1c1a66be01f7e32845f93951944a9a8a",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "d2941b57ff57114bdec726e276b25371f04586bbf9a4eb656305fbc488fa0895"
+      }
+    },
+    "clockwork_v3/state.py": {
+      "bytes": 20679,
+      "license": "Apache-2.0",
+      "sha256": "5b97a09b3b4b295c31faf04196c294b0884dca24f4329467412f7e72299f15b1",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "39ea662cd571e14a16fe4911fcb4228ec0427e70c6e54ee59dcd141c7b0f1fc2"
+      }
+    },
+    "clockwork_v3/verified_calendar.py": {
+      "bytes": 9940,
+      "license": "Apache-2.0",
+      "sha256": "f7aec314d9237c1457dd0ca8204567ba8bb5fe9d38dfa7fcee7416166feda3d6",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "fec5c8dab23ba6809e544ea1d538676d3d9bbca3c1828a21b5225570be874ff4"
+      }
+    },
+    "evidence/__init__.py": {
+      "bytes": 72,
+      "license": "Apache-2.0",
+      "sha256": "d29ae02200c97e7f74044517e2a4089f56151ac26976776949885fbbde2ad8b3",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "d29ae02200c97e7f74044517e2a4089f56151ac26976776949885fbbde2ad8b3"
+      }
+    },
+    "evidence/api.py": {
+      "bytes": 3941,
+      "license": "Apache-2.0",
+      "sha256": "2d6c224bff00472f28b733c5e214057c8be1a9bf3032d15b23ebf14424fc76a7",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "ed7984e24f4430a5d0e9690ecd56c85d2dc5e55f59e65d3bc7f5bae880f7c5c1"
+      }
+    },
+    "evidence/cache.py": {
+      "bytes": 59,
+      "license": "Apache-2.0",
+      "sha256": "8e19e934376b4d96b09533a0af510818c3f4ac8ec1d82f56b5da0541426e3a4e",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "448533b3fc302f9fd486d1083aab27a7c4f1eb950bec21475e7d7ba83bf2adab"
+      }
+    },
+    "evidence/features.py": {
+      "bytes": 8207,
+      "license": "Apache-2.0",
+      "sha256": "9cdf11ee6a2f27cf537ea710ac51e1ed0aa46cc375a4983e6753576d863f3f58",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "9cdf11ee6a2f27cf537ea710ac51e1ed0aa46cc375a4983e6753576d863f3f58"
+      }
+    },
+    "evidence/legacy.py": {
+      "bytes": 4013,
+      "license": "Apache-2.0",
+      "sha256": "0f52bd93217f8c97be30543981bb50913db99a7f1cecc3e31b82c30026861822",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "85882dfd7569799dfccf3de009dff04e45c7791f2ca4d68fc046001a662d11a7"
+      }
+    },
+    "evidence/protocol.py": {
+      "bytes": 6029,
+      "license": "Apache-2.0",
+      "sha256": "64d8430ae935a3d049e6f5a8c03fd9dc0e38bd2057914104fedcc30806458b47",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "d90f405768d6e4cedf0dd3d247f7734d603fcd6bf0f79e77ccbc03bb039e1046"
+      }
+    },
+    "evidence_v2/__init__.py": {
+      "bytes": 73,
+      "license": "Apache-2.0",
+      "sha256": "d6a9b04ef5409076edc5d05dd1e974f61352dc8509c54f97ff1cb680b5e6ee3e",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "d6a9b04ef5409076edc5d05dd1e974f61352dc8509c54f97ff1cb680b5e6ee3e"
+      }
+    },
+    "evidence_v2/contrast.py": {
+      "bytes": 6897,
+      "license": "Apache-2.0",
+      "sha256": "b3b526f4143257b780b4ccd76eed3587c0cdb44e5ba311c223299b64d58dfb1d",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "f312e99ec83d0eb83e75be21571d62196daefae8a5a800207e9e5643a234180b"
+      }
+    },
+    "evidence_v2/legacy.py": {
+      "bytes": 3308,
+      "license": "Apache-2.0",
+      "sha256": "58baf8fbd5bcfdd3318db696afcb26853fd17efa182c1256ab7633931d4ff33f",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "ac11f1bf32194af1c1f1c5bd2a5d92292c35e721d039111a22d82a153e2193e5"
+      }
+    },
+    "evidence_v2/projection.py": {
+      "bytes": 7788,
+      "license": "Apache-2.0",
+      "sha256": "83f6d96ae649ed61a00df1db521fb5bfdc899901b3e561311a95c316bc157fa8",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "0ed30bf3dcce7013abd976021871564f61b986f56c7cf1be28c4ff00e28e0284"
+      }
+    },
+    "evidence_v2/vector_bank.py": {
+      "bytes": 798,
+      "license": "Apache-2.0",
+      "sha256": "65734ae1ad8ff1031f0a25fa3dae52cb7b77c1227a3861b35cec50246b0dcdf9",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "0d3748392f96f80cfa629c3afc27e8f24ca69ffba781e44a59e62661d11b0cd3"
+      }
+    },
+    "evidence_v3/__init__.py": {
+      "bytes": 82,
+      "license": "Apache-2.0",
+      "sha256": "584a7d299e090a49b241138e5ba74035a57551840c6dd9fa3ac906358646fa48",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "584a7d299e090a49b241138e5ba74035a57551840c6dd9fa3ac906358646fa48"
+      }
+    },
+    "evidence_v3/adaptive.py": {
+      "bytes": 2109,
+      "license": "Apache-2.0",
+      "sha256": "51fba68749c33115bd6d8814f5dff583e588dd2b6ecac4d71c6b3ed9cc34e916",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "28621cf4f628e59fffa5bec74e17cf05d68473e22e626e95e0ede0a430e22032"
+      }
+    },
+    "evidence_v3/legacy.py": {
+      "bytes": 4308,
+      "license": "Apache-2.0",
+      "sha256": "15c535e07f4122216b3f34feb0f36052f1a3d9bf1914edfac7d21a1cdaa444b5",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "e6efa68995468392c85c8c1110904691c2f3baa9f318672143f6cd9c12214fe6"
+      }
+    },
+    "evidence_v3/model.py": {
+      "bytes": 1419,
+      "license": "Apache-2.0",
+      "sha256": "ed043c229025f20ce22b2d817d5f3d6479872cb761361b94ce18bafcbaaa5c39",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "2b120125ac68397c559b742a42d8562bd23044a503b4c11adceec6efd5f7c406"
+      }
+    },
+    "evidence_v3/semantics.py": {
+      "bytes": 6145,
+      "license": "Apache-2.0",
+      "sha256": "23096d6b60be1ace36e463d454f0fad5c5647d841183f934e810a7d3815525a1",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "53b03b6a7315d6677485c029c70ecb3b441e52a588ccc12fde75d504bb7ad9d3"
+      }
+    },
+    "evidence_v4/__init__.py": {
+      "bytes": 55,
+      "license": "Apache-2.0",
+      "sha256": "6dbf5f53480b5273583dfd5f993c10331ac5e8bd0965cd87acddbb9bb75554ff",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "6dbf5f53480b5273583dfd5f993c10331ac5e8bd0965cd87acddbb9bb75554ff"
+      }
+    },
+    "evidence_v4/estimator.py": {
+      "bytes": 4018,
+      "license": "Apache-2.0",
+      "sha256": "41496d4f3d8ad71c7fb805b5579a123d4c695e93b24678909da4e0c890fe9220",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "30bf6415619b4f9a4a390a0cb396df14ac05bbe04d4c0be4a8fd771ceafcb5cf"
+      }
+    },
+    "evidence_v4/features.py": {
+      "bytes": 9188,
+      "license": "Apache-2.0",
+      "sha256": "caf6fe60b10ac9c8cc0059cd97bd0f722ac955e7525cd4cdb910e90ab7a69385",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "785d2f5a530ab76f6a7a58fce2924d109441537f11a774313ba46270333e49a6"
+      }
+    },
+    "evidence_v4/legacy.py": {
+      "bytes": 5403,
+      "license": "Apache-2.0",
+      "sha256": "8173997431f7e6312ac9705b0e546fdef10fc5b818a7f98d31e651f8d81664f9",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "afef143e568a89ac7149bd567aab99021e3f2d212ed4171e2424c9e9848dad0d"
+      }
+    },
+    "links/__init__.py": {
+      "bytes": 75,
+      "license": "Apache-2.0",
+      "sha256": "7823496b8570018974a17d423ea8db70f37bfb22971f6caf1303830dc36a03fc",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "7823496b8570018974a17d423ea8db70f37bfb22971f6caf1303830dc36a03fc"
+      }
+    },
+    "links/preliminary/__init__.py": {
+      "bytes": 60,
+      "license": "Apache-2.0",
+      "sha256": "f615bb9f15a6e09dd5e7828a2cf22549757aaeb4ae0d366837a3c41711820c0d",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "f615bb9f15a6e09dd5e7828a2cf22549757aaeb4ae0d366837a3c41711820c0d"
+      }
+    },
+    "links/preliminary/api.py": {
+      "bytes": 5835,
+      "license": "Apache-2.0",
+      "sha256": "024fc87cae784e00b6cf45e2538cb16d7047c69dc19aa1bab2b5d627acf0057d",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "f2c4d2d50168b8c520584e3e3965584ce209308a660f92344d4546e2c6574876"
+      }
+    },
+    "links/preliminary/graph.py": {
+      "bytes": 6577,
+      "license": "Apache-2.0",
+      "sha256": "4cde3a8c7f4016891e754f82e34acc974447c59d21e6f851a39d2127a65ea487",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "92729400002a7b76941b5558caf88808f7aebacd998ae999e4c002c017636f57"
+      }
+    },
+    "links/preliminary/terms.py": {
+      "bytes": 6676,
+      "license": "Apache-2.0",
+      "sha256": "04ccf047381aefc0b7008c0ba55279262795e35d734ffa186b3a35f57bfbb5d3",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "25a89c267c4005a1cb32400889291599daa42a88421e00422694ac2ed5a5aaac"
+      }
+    },
+    "links_guard/__init__.py": {
+      "bytes": 70,
+      "license": "Apache-2.0",
+      "sha256": "cc4234a05d9858c2918d0807144a43fcf1ffd4931ed39bc890bc9b3259f4ec08",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "cc4234a05d9858c2918d0807144a43fcf1ffd4931ed39bc890bc9b3259f4ec08"
+      }
+    },
+    "links_guard/api.py": {
+      "bytes": 15634,
+      "license": "Apache-2.0",
+      "sha256": "777436b6b5fb5aa9eec2a717b71590a629d4c68d0efb8cb4bc319e01d4885301",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "fe22ae1636c093fb5a7d2e8bb22c579af6cf5b2c02edbc425c7a2589a0120658"
+      }
+    },
+    "links_v2/__init__.py": {
+      "bytes": 70,
+      "license": "Apache-2.0",
+      "sha256": "483326e20e0fd59543cfece7524bc6a60ee9c42973087b148f94407a62029fcc",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "483326e20e0fd59543cfece7524bc6a60ee9c42973087b148f94407a62029fcc"
+      }
+    },
+    "links_v2/api.py": {
+      "bytes": 914,
+      "license": "Apache-2.0",
+      "sha256": "ea4518edef2a66507be8c8b5a4f3089efa50802a7ef7d09a03fd8c452eb71fbe",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "ac53901189800716d3aaa8e4bddfbe45fe0418b5d58ccb1b4ca63d815865ad5e"
+      }
+    },
+    "links_v2/guard.py": {
+      "bytes": 17508,
+      "license": "Apache-2.0",
+      "sha256": "c3ec76b332e7412e6f2c057fb4b8c7a454057aa53e7c6ad94624e7fa0810c9dd",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "5539c64e8a72bfb2e754cda89427fa7259f561a12f49e3ed637a8b80f371663a"
+      }
+    },
+    "links_v2/indexed.py": {
+      "bytes": 1711,
+      "license": "Apache-2.0",
+      "sha256": "811a1fbd9ca3d193b3fd035c876827913c129f86381b17ea1e206d840deee52c",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "9957cec92de4a3b8de2a3132f49f44d274b401cae1d72f072181a0ecff4314d0"
+      }
+    },
+    "links_v3/__init__.py": {
+      "bytes": 73,
+      "license": "Apache-2.0",
+      "sha256": "162eaca951c816175fb60feef16e20e36c7cccba0c80f3f7c6bd2cc413d0ee1d",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "162eaca951c816175fb60feef16e20e36c7cccba0c80f3f7c6bd2cc413d0ee1d"
+      }
+    },
+    "links_v3/api.py": {
+      "bytes": 7691,
+      "license": "Apache-2.0",
+      "sha256": "ccbd6d9c1815297ab4686bfce92932063ccd9d7de0d327cdb48d92bad888c30b",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "fd2cbba99b406f930c09e5923f819cac4023a8840e153e0572d1797669c2fac2"
+      }
+    },
+    "links_v3/event_index.py": {
+      "bytes": 21468,
+      "license": "Apache-2.0",
+      "sha256": "5b2bd5f850d80a8d61aeee603466535376ea4c8dbdc82d9c53309ec8dd19900c",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "ab346b0f2f2eb7721ea248fd1c85fcb3fdf5565d478df36f131ed86487037f8d"
+      }
+    },
+    "packing_v2/__init__.py": {
+      "bytes": 51,
+      "license": "Apache-2.0",
+      "sha256": "81490b06d5ae92ce6a5503244e36100fb1a76fbf847f3b0df68a400c79e5099a",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "81490b06d5ae92ce6a5503244e36100fb1a76fbf847f3b0df68a400c79e5099a"
+      }
+    },
+    "packing_v2/api.py": {
+      "bytes": 11263,
+      "license": "Apache-2.0",
+      "sha256": "c031cbb3999e654df6465e539ce90f6826cac8a09adcbbd9d7708830918cf880",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "64e6f0881cd98ff4b726c757e0468b0010accbd04ec29d85bc497c11caca72b2"
+      }
+    },
+    "packing_v2/sources.py": {
+      "bytes": 3365,
+      "license": "Apache-2.0",
+      "sha256": "b1a7b3066f8afe8476bc60355bf2749060f5d9a24bff754ce65340616064620f",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "b1a7b3066f8afe8476bc60355bf2749060f5d9a24bff754ce65340616064620f"
+      }
+    },
+    "packing_v2/utility.py": {
+      "bytes": 11334,
+      "license": "Apache-2.0",
+      "sha256": "3f1610b5c50d1e9c11c0f78761b855b04aaa127b15ec56487cf0ba40a250377c",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "1623e27ee4f087e8dd83235e374fcd0dba525c4ac39f9b97259a5cbfa021e876"
+      }
+    },
+    "packing_v3/__init__.py": {
+      "bytes": 67,
+      "license": "Apache-2.0",
+      "sha256": "871b1bbdc0b4939ea7eee1a8e25cdc29dc1545a07436fbfe11a626f55427907c",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "871b1bbdc0b4939ea7eee1a8e25cdc29dc1545a07436fbfe11a626f55427907c"
+      }
+    },
+    "packing_v3/anchors.py": {
+      "bytes": 2661,
+      "license": "Apache-2.0",
+      "sha256": "9169fd1d91135574d5abb16e6569ad1740ab12d4394e4d3f42b6be6d4b28d170",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "746d1f23e524390eb64fd28402c23f57fb798bd3d8e4e8bc4f456eea8af512bb"
+      }
+    },
+    "packing_v3/api.py": {
+      "bytes": 15169,
+      "license": "Apache-2.0",
+      "sha256": "e45669689254560dd37889f3e2b2a8b725c9c4fce1200420718dd4ab26a9c1d8",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "f1872afa999154621cd89d017e68dc3d04515610414b7bbe0f55ce5647b02b91"
+      }
+    },
+    "packing_v3/geometry.py": {
+      "bytes": 6399,
+      "license": "Apache-2.0",
+      "sha256": "743fb9375298a8ab694c52d1d61c4d6092f7bb16195567bf7cb8ec88048cda11",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "743fb9375298a8ab694c52d1d61c4d6092f7bb16195567bf7cb8ec88048cda11"
+      }
+    },
+    "pipeline/__init__.py": {
+      "bytes": 47,
+      "license": "Apache-2.0",
+      "sha256": "77ae04e6fa5e37cb38b332ec03933a9c8cc798131ab5a04c9cac6bc654995175",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "77ae04e6fa5e37cb38b332ec03933a9c8cc798131ab5a04c9cac6bc654995175"
+      }
+    },
+    "pipeline/display.py": {
+      "bytes": 5406,
+      "license": "Apache-2.0",
+      "sha256": "416f8a7bdf70a425a37fcf610bf8a5961b34eb403463751c76406a18a4191b65",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "1de5b97707d33077cad2cbd93b0766542d4b6f22b9ac8a41b2e0d1513f18bd7a"
+      }
+    },
+    "pipeline/engine.py": {
+      "bytes": 20510,
+      "license": "Apache-2.0",
+      "sha256": "57f16205177bc75f35ed1245c12040f93ea868534cb12b4052bd2a4444a9c28a",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "cfc32a5e338e7fe21c30d372814012d70dfc501b0c371343512888223c4804d0"
+      }
+    },
+    "pipeline/host.py": {
+      "bytes": 7636,
+      "license": "Apache-2.0",
+      "sha256": "59d01499f6ae0ca1bcb43820ca608ea08c7ba3c73fd153baefd0eee1872c6b4e",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "58ceb8ff69494ef2de9b661512ce8f09a380861a1e40a64ec0fe367fccf1645a"
+      }
+    },
+    "pipeline/permissions.py": {
+      "bytes": 4375,
+      "license": "Apache-2.0",
+      "sha256": "1364b392cce526334bfb1867d83c764a6e89bb23ae122100cc20cd86adc67b3e",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "1364b392cce526334bfb1867d83c764a6e89bb23ae122100cc20cd86adc67b3e"
+      }
+    },
+    "pipeline/semantic.py": {
+      "bytes": 6715,
+      "license": "Apache-2.0",
+      "sha256": "f0e4a72a50c62bfa3b79e132d40e6fe9012e9b54554a6120ecdac4952cb6d064",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "7feb993dd647045459289a08076d64c910b0ff9890a641bec56ba597429a59f9"
+      }
+    },
+    "reader.py": {
+      "bytes": 11881,
+      "license": "Apache-2.0",
+      "sha256": "c6d388d5919f1a946a5e1219359a1275e36e5893c5d4033a2f844bcd0c29599f",
+      "source": {
+        "origin": "D12P portable integration"
+      }
+    },
+    "repair_v2/__init__.py": {
+      "bytes": 71,
+      "license": "Apache-2.0",
+      "sha256": "c678d10d234e7f5b2eb984e2be931b2e47cd39b8703216e8f3bcc6bc817398c0",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "c678d10d234e7f5b2eb984e2be931b2e47cd39b8703216e8f3bcc6bc817398c0"
+      }
+    },
+    "repair_v2/intent.py": {
+      "bytes": 1754,
+      "license": "Apache-2.0",
+      "sha256": "c2f2a0cefe6dd9cf8a618d1217da966e65ef1aa91e06c34821e0650ecea3bcba",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "299223f40c15afe6e94f9d499e17a6e45d96a93bb9dcdf832af005e739da3a90"
+      }
+    },
+    "repair_v2/rank.py": {
+      "bytes": 9702,
+      "license": "Apache-2.0",
+      "sha256": "7134cb423c3b2e3a05dfcbd69a23c7de469de30ac4e2821ac0f27cb6a0831793",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "3db45147614b694973533c007639bca6f050964583d32838604ce2e7222f286e"
+      }
+    },
+    "repair_v2/selector.py": {
+      "bytes": 2954,
+      "license": "Apache-2.0",
+      "sha256": "4eec0cfda3b271b7f1e488eadf592c2a958eb230ca5c635fd5f19bbab1607c71",
+      "source": {
+        "origin": "D12P term selector",
+        "source_hash": "0f513c86d9aeef8ac7b40ae23cff8946599b3231616dbf7189ff252b49d7f8d9"
+      }
+    },
+    "repair_v2/signals.py": {
+      "bytes": 12362,
+      "license": "Apache-2.0",
+      "sha256": "992466f69cb56998ef2eb225ddb891c85ca3088d62c7caeabae116dd48d59566",
+      "source": {
+        "origin": "D12P retrieval signals",
+        "source_hash": "992466f69cb56998ef2eb225ddb891c85ca3088d62c7caeabae116dd48d59566"
+      }
+    },
+    "repair_v2/verified.py": {
+      "bytes": 7301,
+      "license": "Apache-2.0",
+      "sha256": "36c1b2720b170a2abac067186bd7899af7b1b67718f73429555a5506577a999c",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "606b9e7a5cbce800e1f431108af8f34906973f14085923e2d214fd330394b136"
+      }
+    },
+    "repair_v3/__init__.py": {
+      "bytes": 81,
+      "license": "Apache-2.0",
+      "sha256": "fc426d4b25f5f59dc853c1316be12cad76df992a3733d73e699e27f61dd20985",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "fc426d4b25f5f59dc853c1316be12cad76df992a3733d73e699e27f61dd20985"
+      }
+    },
+    "repair_v3/legacy.py": {
+      "bytes": 629,
+      "license": "Apache-2.0",
+      "sha256": "6ac2ba56848c58069fad9cf52e95a8daa864b789fcad7df1bbcfb685ec9f53c3",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "0fcb53127e5ca6fea952cd4ba8a046db51c3b71f00e787f2850ec663fdc1678c"
+      }
+    },
+    "repair_v3/retrieve.py": {
+      "bytes": 11676,
+      "license": "Apache-2.0",
+      "sha256": "871efd8a8e09de8461c7b23dde6b52d8b2692c0d7a20bf360774003c0287c044",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "67e4014013406681fd629e7de357a7dc7c28ed69f60210f26b66d5fb45b7d603"
+      }
+    },
+    "repair_v3/semantic.py": {
+      "bytes": 5149,
+      "license": "Apache-2.0",
+      "sha256": "41fd4a5a0ffd036221f60edcfec479cc16656337d85733150722e122a609c9d4",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "110372bb79888fc841e13d366f94f1f4c6ac5ea96b14ad4befb40a81d51bd328"
+      }
+    },
+    "repair_v3/verified.py": {
+      "bytes": 10648,
+      "license": "Apache-2.0",
+      "sha256": "027e85ddbd202b664ff9b4388b12ef3aa24261f10bce292ce2a20917fbec2416",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "429244bdf2b72b25f99b2db7c64563d2e12d8abc0554f7776795584b3a683290"
+      }
+    },
+    "repair_v4/__init__.py": {
+      "bytes": 73,
+      "license": "Apache-2.0",
+      "sha256": "168a57f60d00dcfab3d9310039cdc07c5b00f76cd90de6768bfbc2c39289aa86",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "168a57f60d00dcfab3d9310039cdc07c5b00f76cd90de6768bfbc2c39289aa86"
+      }
+    },
+    "repair_v4/budget.py": {
+      "bytes": 3928,
+      "license": "Apache-2.0",
+      "sha256": "366f81b0f013e9b41bb30b6f52697a817ba118ba3ffca401809dcf0b924c1520",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "6367f0edbf9e1d9ef340cd9cc74f8966df4a05706c481c895fde02ec4739af4c"
+      }
+    },
+    "repair_v4/focus.py": {
+      "bytes": 2440,
+      "license": "Apache-2.0",
+      "sha256": "4b86b0595c8bccf75bb6415e5ee4813eb4564ba3a0f8a6a909b79bb94e58aab1",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "979b87ac3f367d8711ceddeabcae306da55abd95927ebbbd4f4d39c10dbdbb36"
+      }
+    },
+    "repair_v4/legacy.py": {
+      "bytes": 477,
+      "license": "Apache-2.0",
+      "sha256": "03e42b7fa5f5d4e2ecfe5ae91c3061a134dedb5b0d9b7d848a3d6759bc17aa7b",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "03cfd00446a67cac013f5598b901d98856b9035a178636dc8e46674de803ef64"
+      }
+    },
+    "repair_v4/verified.py": {
+      "bytes": 10488,
+      "license": "Apache-2.0",
+      "sha256": "610f0d2aa2b34a076f2f5c4223d0a0b8091b79c3b737f74096446f4eaeec708d",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "0d9f123282348e3520b4504524285b96e460aa5cd30e260ff3c4ed9b5815e104"
+      }
+    },
+    "shared/__init__.py": {
+      "bytes": 60,
+      "license": "Apache-2.0",
+      "sha256": "f5a0e01b0ca230e128504146c7363bd6494fc896d298e7d05488be5a7258b83d",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "f5a0e01b0ca230e128504146c7363bd6494fc896d298e7d05488be5a7258b83d"
+      }
+    },
+    "shared/format.py": {
+      "bytes": 5628,
+      "license": "MIT AND Apache-2.0",
+      "sha256": "95b338f509857055254036744d116d978cb608844ee99d1563dabf147949ec7c",
+      "source": {
+        "origin": "D12P user-quotation format and tokenizer",
+        "source_hash": "77b55c2af101aa3589e4f9cc5d3849bb667017b5632132e57bc40153a7d73e12"
+      }
+    },
+    "shared/render.py": {
+      "bytes": 5914,
+      "license": "Apache-2.0",
+      "sha256": "5bbd0f3e8a22998e025926fc628934f48a70714d13014ceb9cbd44c05f201c46",
+      "source": {
+        "origin": "D12P frozen new-history reader",
+        "source_hash": "eb61f1b2c12e8d3ecb00be8dda1a21a2d7f3c44b20e908076e5274f36099add3"
+      }
+    },
+    "shared/vocabulary.py": {
+      "bytes": 1285,
+      "license": "Apache-2.0",
+      "sha256": "f6b33619c3d33167e2a863e4b297f7b89a78d9251d587c753badaa3e4b4136ef",
+      "source": {
+        "origin": "D12P portable integration"
+      }
+    }
+  },
+  "frozen_parent_sha256": "cc5960ec80f68d7551644247a5b93ee315aae9968507763a92abbd2cf4269604",
+  "new_history_profile_sha256": "1a711ff32fe8a4b9ea58050a1f917cbbb3103ce589ce9d80377911f1fd2faed8",
+  "package": "d12p_full_date",
+  "parameter_source": "local-authorized-only",
+  "version": "4.0.0"
+}

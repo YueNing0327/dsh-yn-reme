@@ -1,0 +1,22 @@
+# Private parameters installed explicitly by an authorized operator.
+/d12p_vectors/reader/core/evidence/calibration.json
+/d12p_vectors/reader/core/evidence/model.json
+/d12p_vectors/reader/core/evidence_v2/contrast_model.json
+/d12p_vectors/reader/core/evidence_v3/adaptive.json
+/d12p_vectors/reader/core/evidence_v3/model.json
+/d12p_vectors/reader/core/evidence_v4/weights/new.json
+/d12p_vectors/reader/t06/run/models/full.json
+/d12p_vectors/reader/t11/focus/F10.json
+/d12p_vectors/reader/t11/focus/F11.json
+/d12p_vectors/reader/t11/focus/P10.json
+/d12p_vectors/reader/t11/focus/P11.json
+/d12p_vectors/reader/t11/focus/T10.json
+/d12p_vectors/reader/t11/focus/T11.json
+/d12p_vectors/reader/t11/focus/retained.json
+/d12p_vectors/reader/t11/risk/F10.json
+/d12p_vectors/reader/t11/risk/F11.json
+/d12p_vectors/reader/t11/risk/P10.json
+/d12p_vectors/reader/t11/risk/P11.json
+/d12p_vectors/reader/t11/risk/T10.json
+/d12p_vectors/reader/t11/risk/T11.json
+/d12p_vectors/reader/t11/risk/partial.json

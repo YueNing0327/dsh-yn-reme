@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dsh-d12p-reader"
+version = "4.0.0"
+description = "Local, source-backed memory reader for desktop ReMe hosts"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0 AND MIT"
+license-files = [
+  "LICENSE",
+  "licenses/TwinWake-MIT.txt",
+  "d12p_full_date/NOTICE",
+  "d12p_vectors/reader/t11/Ornn-LICENSE.txt",
+]
+dependencies = []
+
+[project.optional-dependencies]
+inference = ["numpy>=1.26", "tiktoken>=0.12,<1", "tzdata", "PyYAML>=6"]
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["d12p_*"]
+
+[tool.setuptools.package-data]
+"*" = ["README.md", "public_manifest.json"]
+d12p_full_date = ["NOTICE"]
+d12p_vectors = ["external_weights.json", "reader/t11/files.json", "reader/t11/Ornn-LICENSE.txt"]

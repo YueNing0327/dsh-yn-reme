@@ -31,6 +31,10 @@
 
 This branch integrates TwinWake candidate expansion, source selection and evidence cards with ReMe. ReMe is licensed under Apache-2.0. The integrated TwinWake code retains its MIT license.
 
+[D12P · fourth revision with date cues](https://github.com/YueNing0327/dsh-yn-reme/tree/desktop/twinwake-p0-20261212/integrations/dsh/d12p)
+adds an optional Python reader for the desktop host. Try the offline demo with fictional records.
+The full research configuration requires separately authorized weights. Without them, the reader keeps the original context.
+
 [Project overview and attribution (中文)](https://github.com/YueNing0327/dsh-yn-reme#readme) · [ReMe license](./LICENSE) · [TwinWake license](./reme/twinwake/LICENSE)
 
 ## ✨ Why ReMe?

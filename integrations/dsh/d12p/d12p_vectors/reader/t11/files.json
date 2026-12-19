@@ -1,0 +1,32 @@
+{
+  "sha256": {
+    "Ornn-LICENSE.txt": "d94df12f9b8e6e0be9f9f3d779561a6816e456bd09d898f95199032f6c61a829",
+    "compare.py": "6c3f6348520f6a345ee3c3a70c6bfbf3dbb0fd44c4af72e1ec8fb48fd5b43eff",
+    "focus/F10.json": "8e794064c9526eff6bacb98421b29b6140db5375e84cf9b5ccef96e3fb76efbe",
+    "focus/F11.json": "b6b775e16847420eb84b09d7cd5aa63577d98fd611f98d51e6508ccdb3d93277",
+    "focus/P10.json": "76e97ea92f455ca0a92e9ce58f52babdbd0bb856f7646c7698f63b7384fc56a6",
+    "focus/P11.json": "34e3800fedfa79115abde30c1fd93cdb77b228fa2cf50f568ccd3bf459e9c534",
+    "focus/T10.json": "c76c2c38b568b1d63dfdd242166679d3f3eecf02f2aabf3e96fedd2dc573bd4a",
+    "focus/T11.json": "272e2ad418ea8d0aea4fc26b9b5d64ed54439cead1064b9975b9e27c49b8b33f",
+    "focus/frozen_features.py": "855b595165ba56cbe6d1acd63b47143a67eefa02e6921c29ff68b94797a839fb",
+    "focus/literal.py": "eec8699368876525d0e790ea1782d1a4d283a72d7a22414f77f1c655f3fa8676",
+    "focus/project.py": "7872fa78f3600d93a62e8b817d1636ba619d16b46607287834d4da3207d8e200",
+    "focus/retain_rank.py": "c3f1984883c1d62904be0cc76ab05972ce80cda0a2a66b40aebb789822fad468",
+    "focus/retained.json": "50070923a73a6eacd50fe10147944c0a7b5906bf237907b1770ad12de5a6c4f7",
+    "focus/span_rank.py": "c6853fb226e94c1c22055c2c1ecc6ab99584c2f2ed1332db96ab6cabd6cf7648",
+    "focus/spans.py": "c08b014663afbbf938a0dd372d5b0edcee35f2fffebb31c0bc010a232ba18158",
+    "focus/static_rank.py": "69507590648e40114b68c7c2590a06ca8072ed8d89b0bcc1484c7ecadbc5cbda",
+    "risk/F10.json": "feaeead213da7d3f261c16cc959d7ec58b6463097ce374b8b4f49b93c8b488b3",
+    "risk/F11.json": "b55e525860ad2234514056043e04b636ed48a56fe53bb62d42962f7100c749ce",
+    "risk/P10.json": "6b0740ca87f4e247a5cd10fa8c6db6e12d122eb0792d9d8204af8edb237b532e",
+    "risk/P11.json": "a676296aea491892396645213a9ae650ec3c135e00107c9361bd22b50be51bc4",
+    "risk/T10.json": "0c83a050e566f2a28e73f439d365eb4fa20d54501899b98321bbfcc7b790e249",
+    "risk/T11.json": "af692ebf5434f8ba43110cdac0ddbb91b211161c78e45f034f2e7258d7b89be0",
+    "risk/partial.json": "995dfcb676cec7c67ea319dc2f2131a7d568884211862e95de22ff12abf635a4",
+    "risk/partial.py": "090f4e0a2cad315f6872d464f88a93b0279388d8198dbe054696a419c47de98d",
+    "risk/ranker.py": "eec8699368876525d0e790ea1782d1a4d283a72d7a22414f77f1c655f3fa8676",
+    "risk/sufficiency.py": "53d2f0c46cc1ac98e36755fa3a5bd9c77c3e75000ecedea01ec5bf8ec8d6f813",
+    "risk/t10.py": "3b54ffb52f6b21e625ca3f3997e38ac049d8c85e0989c301683004a696270a9b"
+  },
+  "version": "desktop-v2-t13-retain-shadow"
+}
