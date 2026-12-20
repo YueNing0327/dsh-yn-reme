@@ -1,0 +1,5 @@
+# Bundle patch applied when the profile selects @local/dsh-memory-panel.
+- insert:
+    - id: dsh-memory-panel
+      name: "@local/dsh-memory-panel"
+      config: {}
