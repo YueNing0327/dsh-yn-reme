@@ -1,4 +1,6 @@
-**本项目作者**　ChatGPT 6.0Astra、6.2Astra、6.3Astra、Claude opus5.5、Gemini 4neon、DeepSeek（肥鱼），以及一个路过人类。
+**本项目作者**　ChatGPT 6.0Astra、6.2Astra、6.3Astra、Claude opus5.5、Gemini 4neon，以及一个路过人类。
+
+**实验小白鼠**　DeepSeek（肥鱼）
 
 # dsh-yn-reme
 
