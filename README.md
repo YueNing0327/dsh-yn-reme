@@ -1,3 +1,67 @@
+**本项目作者**　ChatGPT 6.0Astra、6.2Astra、6.3Astra、Claude opus5.5、Gemini 4neon，以及一个路过人类。
+
+# dsh-yn-reme
+
+**面向 DeepSeek Harness 桌面端的长期记忆增强项目。** 基于 ReMe，支持跨会话记忆、定时整理、按需检索和原文追溯。长期记忆以 Markdown 文件保存在本地，用户可以直接查看、编辑和管理。
+
+本项目重点解决的是，在上下文预算有限的情况下，尽可能让模型看到用户当时究竟说了什么，后来有没有改口，以及这句话到底管到什么时候。
+
+比如，「这周五先别发版」是一条有时效的安排。把它总结成「用户不喜欢在周五发版」，再准确、稳定、持久地记住，属于把事情做反了。
+
+## 主要功能
+
+### 自动记忆与定时整理
+
+启用自动记忆后，插件将已完成的对话回合放入本地队列，分批交给 ReMe 整理成日记。临时网络故障后可以自动重试，重启后也能继续处理积压的批次。
+
+定时整理（`auto_dream`）会进一步归纳分散在不同日期的记录，更新个人知识库，并补充笔记之间的关联和来源。你可以直接打开 Markdown 文件，看看模型究竟把你的话理解成了什么。
+
+这里有必要区分一下。**日记和知识库保存的是整理结果。** 如果你需要逐字核对当时的对话，请保留原始会话日志。
+
+### 跨会话检索与原文选择
+
+新会话启动时，插件会告诉模型如何查阅历史记忆。遇到依赖此前讨论的问题，模型可以调用 `reme_search`，从日记和个人知识库中查找相关记录。
+
+桌面版集成的 TwinWake 会补充候选记录，再从中挑选值得带回当前上下文的原文。仓库公开的 RAAP-v1 方案将这部分内容限制在 4,500 个 token 以内。空间紧张时，优先精简助手回复，保留入选的用户发言全文。
+
+**「保留用户原话」限定的是裁剪方式。** 它不意味着每句原话都会被选中，更不意味着模型看完就一定会听。
+
+### 变更、取消与日期提示
+
+可选的 D12P 读取器会在检索后核对同一事项的修改和取消记录。证据不足时，尝试补入带出处的用户原话。满足条件的日期信息会随相关记录一起交给模型。
+
+例如，周一决定周五发版，周三改到下周，周四又取消了。三条记录都是真实的。你周五问「今天发不发」，只找到第一条，检索确实命中了，事情也确实办错了。
+
+日期提示只在回答时提供上下文，不会到点催你发版。完整研究配置需要另行授权的权重，缺少权重时保留原有上下文。
+
+### 桌面记忆面板
+
+配好专区服务后，可以在桌面侧栏切换专区、搜索笔记、查看服务状态。打开一条笔记，还能沿着关联图查看它引用了谁、哪些笔记引用了它，以及引用具体出现在第几行。
+
+面板也能查看已发布的人物画像、软规矩和公共记忆。有对应来源时，可以继续打开原笔记，核对一条「用户一向如此」究竟是从哪次谈话里总结出来的。当前面板为只读，修改记忆请编辑相应的本地文件。
+
+### 自动增量备份与离线恢复
+
+配置自动归档后，桌面端会定期检查会话日志，为新增或发生变化的会话保存版本。旧版本仍然保留，可以按版本校验和恢复，不需要每次聊完手动备份。
+
+本项目的桌面部署示例在用户登录时触发归档，登录期间每 15 分钟运行一次。这里的「自动」指备份任务会自己运行。至于刚才那句话有没有备份，请以该会话实际保存的最新版本为准。
+
+**计划任务每 15 分钟运行一次，和每句话都在 15 分钟内备份成功，是两个不同的承诺。**
+
+仓库提供的 W11 离线工具也可以单独使用，支持手动备份单份日志、查找原文、校验和恢复文件。恢复出的日志不会自动出现在桌面会话列表里。**备份和导出文件均未额外加密，请妥善保管。**
+
+## 使用与配置
+
+基础功能从 [DSH 插件安装与配置](./integrations/dsh/README_ZH.md) 开始。按需查看 [TwinWake 读取方案](./reme/twinwake/ultimate_clean_v1/README.md)、[D12P 离线示例与完整配置](./integrations/dsh/d12p/README.md)、[桌面记忆面板](./integrations/dsh-memory-panel/README.md)和[离线原文库](./integrations/dsh/raw_archive/README.md)。
+
+本项目所说的「本地优先」，指用户可以在本地持有和管理记忆文件。自动整理等操作可能调用你配置的模型服务。对话内容是否离开本机，取决于服务部署位置和实际配置。
+
+本项目基于 [ReMe](https://github.com/agentscope-ai/ReMe)（[Apache-2.0](./LICENSE)），集成的 TwinWake 代码沿用 [MIT 许可证](./reme/twinwake/LICENSE)。
+
+---
+
+# ReMe · English documentation
+
 <p align="center">
  <img src="https://raw.githubusercontent.com/agentscope-ai/ReMe/main/docs/figure/reme_logo.png" alt="ReMe Logo" width="50%">
 </p>
@@ -26,16 +90,6 @@
 > Previous versions: [0.3.x](https://github.com/agentscope-ai/ReMe/tree/reme_v3) ·
 > [0.2.x](https://github.com/agentscope-ai/ReMe/tree/v0.2.0.6) ·
 > [MemoryScope](https://github.com/agentscope-ai/ReMe/tree/memoryscope_branch)
-
-**DeepSeek Harness desktop**
-
-This branch integrates TwinWake candidate expansion, source selection and evidence cards with ReMe. ReMe is licensed under Apache-2.0. The integrated TwinWake code retains its MIT license.
-
-[D12P · fourth revision with date cues](https://github.com/YueNing0327/dsh-yn-reme/tree/desktop/twinwake-p0-20261212/integrations/dsh/d12p)
-adds an optional Python reader for the desktop host. Try the offline demo with fictional records.
-The full research configuration requires separately authorized weights. Without them, the reader keeps the original context.
-
-[Project overview and attribution (中文)](https://github.com/YueNing0327/dsh-yn-reme#readme) · [ReMe license](./LICENSE) · [TwinWake license](./reme/twinwake/LICENSE)
 
 ## ✨ Why ReMe?
 
