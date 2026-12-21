@@ -699,11 +699,18 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
             "reason": "all_returned" if scored else "no_results",
             "message": ALL_RETURNED_MESSAGE if scored else NO_RESULTS_MESSAGE,
         }
-    response.metadata.update(assembly=assembly, link_expansion={}, counts={
-        "vector": len(vector), "keyword": len(keyword), "returned": len(selected), "hybrid": hybrid,
-    }, results=[scored.get(key, evidence[key].chunk).model_dump(exclude_none=True, exclude={"embedding"})
-                for key in selected], twinwake={
-        "request_id": request_id, "candidate_capacity": cap, "candidate_source_ids": candidate_ids,
-        "appended_source_ids": appended, "selected_source_ids": selected, "card": card, "trace": trace,
-    })
+    response.metadata.update(
+        assembly=assembly,
+        runtime_trace=assembly.get("runtime_trace"),
+        link_expansion={},
+        counts={
+            "vector": len(vector), "keyword": len(keyword), "returned": len(selected), "hybrid": hybrid,
+        },
+        results=[scored.get(key, evidence[key].chunk).model_dump(exclude_none=True, exclude={"embedding"})
+                 for key in selected],
+        twinwake={
+            "request_id": request_id, "candidate_capacity": cap, "candidate_source_ids": candidate_ids,
+            "appended_source_ids": appended, "selected_source_ids": selected, "card": card, "trace": trace,
+        },
+    )
     return response

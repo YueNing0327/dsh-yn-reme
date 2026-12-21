@@ -9,7 +9,9 @@ from __future__ import annotations
 import calendar
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 import os
+from pathlib import Path
 import re
 
 DEFAULT_BUDGET = 4500
@@ -38,6 +40,59 @@ def rb10_pruner_enabled() -> bool:
     """Return whether RB-10.1 pure-CPU Stacked-GBDT + Bala long-assistant folding is enabled (default True)."""
     val = os.environ.get("REME_TWINWAKE_RB10_PRUNER", "1").strip().lower()
     return val not in ("0", "false", "off", "no")
+
+
+@lru_cache(maxsize=1)
+def _resolve_reme_commit() -> str:
+    """Resolve current ReMe short git commit hash without spawning a subprocess."""
+    try:
+        git_dir = Path(__file__).resolve().parents[2] / ".git"
+        if git_dir.is_file():
+            ptr = git_dir.read_text(encoding="utf-8", errors="replace").strip()
+            if ptr.startswith("gitdir:"):
+                git_dir = (git_dir.parent / ptr[7:].strip()).resolve()
+        head_file = git_dir / "HEAD"
+        if not head_file.is_file():
+            return "unknown"
+        head = head_file.read_text(encoding="utf-8", errors="replace").strip()
+        if head.startswith("ref:"):
+            ref_name = head[4:].strip()
+            ref_file = git_dir / ref_name
+            if ref_file.is_file():
+                commit = ref_file.read_text(encoding="utf-8", errors="replace").strip()
+                return commit[:7] if commit else "unknown"
+            packed = git_dir / "packed-refs"
+            if packed.is_file():
+                for line in packed.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if not line or line.startswith("#") or line.startswith("^"):
+                        continue
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1] == ref_name:
+                        return parts[0][:7]
+            return "unknown"
+        return head[:7] if head else "unknown"
+    except Exception:
+        return "unknown"
+
+
+def build_runtime_trace(
+    *,
+    memory_tokens: int,
+    evicted_count: int,
+    rb10_stats: dict,
+) -> dict:
+    """Build concise, uniform runtime_trace metadata for retrieval/packing observability."""
+    return {
+        "reme_commit": _resolve_reme_commit(),
+        "rb10_enabled": bool(rb10_stats.get("enabled", False)),
+        "rb10_triggered": bool(rb10_stats.get("triggered", False)),
+        "skipped_reason": rb10_stats.get("skipped_reason"),
+        "memory_tokens": int(memory_tokens),
+        "evicted_count": int(evicted_count),
+        "folded_blocks": int(rb10_stats.get("long_assistants_folded", 0)),
+        "saved_tokens": int(rb10_stats.get("saved_tokens", 0)),
+        "fallback_error": rb10_stats.get("fallback_error"),
+    }
 
 _WEEKDAY_NAMES = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 _WEEKDAY_INDEX = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "日": 6, "天": 6}
@@ -655,7 +710,27 @@ def pack_l4_context(
             primary_keys = [k for k in dict.fromkeys(fallback_ids) if k in evidence][:max(0, max_fallback_items)]
             primary_kind = "fallback"
         if not primary_keys:
-            return "", {"tokens": 0, "sections": []}, clear_card()
+            rb10_flag = rb10_pruner_enabled()
+            empty_rb10 = {
+                "enabled": rb10_flag,
+                "triggered": False,
+                "skipped_reason": "empty_candidates" if rb10_flag else "disabled",
+                "long_assistants_seen": 0,
+                "long_assistants_folded": 0,
+                "saved_tokens": 0,
+                "fallback_count": 0,
+                "fallback_error": None,
+            }
+            return "", {
+                "tokens": 0,
+                "sections": [],
+                "rb10_distill_bala": empty_rb10,
+                "runtime_trace": build_runtime_trace(
+                    memory_tokens=0,
+                    evicted_count=0,
+                    rb10_stats=empty_rb10,
+                ),
+            }, clear_card()
 
     contract_text = ANTI_FABRICATION_CONTRACT
     contract_reserve = count_tokens_fn(contract_text) + 4 if contract_text else 0
@@ -663,16 +738,18 @@ def pack_l4_context(
     rb10_active = rb10_pruner_enabled()
     _rb10_fold = None
     _has_budget_pressure = None
+    _rb10_import_error: str | None = None
     if rb10_active:
         try:
             from .rb_v10_distill_bala import (
                 fold_transcript_assistants as _rb10_fold,
                 has_budget_pressure as _has_budget_pressure,
             )
-        except Exception:
+        except Exception as exc:
             _rb10_fold = None
             _has_budget_pressure = None
             rb10_active = False
+            _rb10_import_error = f"{type(exc).__name__}: {str(exc)[:160]}"
 
     def render_memory_item(item: dict, is_update: bool) -> str:
         entry = evidence[item["key"]]
@@ -725,18 +802,28 @@ def pack_l4_context(
         ]
         return "\n\n".join(parts), sections
 
-    def _run_pack_pass(*, allow_fold: bool) -> tuple[str, list[dict], dict, int, bool, dict]:
+    def _run_pack_pass(*, allow_fold: bool) -> tuple[str, list[dict], dict, int, int, dict]:
         admitted: list[dict] = []
         complete: set[str] = set()
         covered: set[tuple] = set()
-        has_evicted = False
+        evicted_count = 0
         pass_rb10 = {
             "enabled": rb10_active,
             "triggered": bool(allow_fold and rb10_active and _rb10_fold is not None),
-            "skipped_reason": None if allow_fold else ("no_budget_pressure" if rb10_active else "disabled"),
+            "skipped_reason": (
+                None
+                if allow_fold
+                else (
+                    "import_error"
+                    if _rb10_import_error is not None
+                    else ("no_budget_pressure" if rb10_active else "disabled")
+                )
+            ),
             "long_assistants_seen": 0,
             "long_assistants_folded": 0,
             "saved_tokens": 0,
+            "fallback_count": 1 if _rb10_import_error is not None else 0,
+            "fallback_error": _rb10_import_error,
         }
 
         def make_item(key: str, kind: str) -> dict | None:
@@ -767,8 +854,10 @@ def pack_l4_context(
                         pass_rb10["saved_tokens"] += f_stats.saved_tokens
                         if f_stats.long_assistants_folded > 0:
                             annotated = folded_text
-                except Exception:
-                    pass
+                except Exception as exc:
+                    pass_rb10["fallback_count"] += 1
+                    if pass_rb10["fallback_error"] is None:
+                        pass_rb10["fallback_error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
             return dict(
                 key=key,
                 kind=kind,
@@ -793,7 +882,7 @@ def pack_l4_context(
                 complete.add(key)
                 covered.add(item["identity"])
             else:
-                has_evicted = True
+                evicted_count += 1
                 if not admitted:
                     # Oversized first block: retain literal prefix within budget (leaving room for contract if possible).
                     entry = evidence[key]
@@ -829,7 +918,7 @@ def pack_l4_context(
         if card_text:
             trial_c, _ = build_answer(admitted, [], card_text, include_contract=True)
             if count_tokens_fn(trial_c) > budget:
-                has_evicted = True
+                evicted_count += 1
                 card_text, clean_card = "", clear_card()
 
         # 3) Admit capped neighbor chunks without crowding out hits, card, or contract.
@@ -850,7 +939,7 @@ def pack_l4_context(
                 complete.add(key)
                 covered.add(item["identity"])
             else:
-                has_evicted = True
+                evicted_count += 1
 
         # 4) Lightweight non-duplicate recent turns window (only for normal hits, strictly within remaining budget).
         recent_items: list[dict] = []
@@ -884,30 +973,30 @@ def pack_l4_context(
         include_contract = bool(admitted)
         answer, sections = build_answer(admitted, recent_items, card_text, include_contract=include_contract)
         while count_tokens_fn(answer) > budget and recent_items:
-            has_evicted = True
+            evicted_count += 1
             recent_items.pop()
             answer, sections = build_answer(admitted, recent_items, card_text, include_contract=include_contract)
         while count_tokens_fn(answer) > budget and any(it["kind"] == "neighbor" for it in admitted):
-            has_evicted = True
+            evicted_count += 1
             for idx in range(len(admitted) - 1, -1, -1):
                 if admitted[idx]["kind"] == "neighbor":
                     admitted.pop(idx)
                     break
             answer, sections = build_answer(admitted, recent_items, card_text, include_contract=include_contract)
         if count_tokens_fn(answer) > budget and card_text:
-            has_evicted = True
+            evicted_count += 1
             card_text, clean_card = "", clear_card()
             answer, sections = build_answer(admitted, recent_items, card_text, include_contract=include_contract)
         if count_tokens_fn(answer) > budget and include_contract:
-            has_evicted = True
+            evicted_count += 1
             include_contract = False
             answer, sections = build_answer(admitted, recent_items, card_text, include_contract=False)
 
         final_toks = count_tokens_fn(answer)
-        return answer, sections, clean_card, final_toks, has_evicted, pass_rb10
+        return answer, sections, clean_card, final_toks, evicted_count, pass_rb10
 
     # Pass 1: Zero-perturbation verbatim pack.
-    answer, sections, clean_card, final_toks, has_evicted, rb10_stats = _run_pack_pass(allow_fold=False)
+    answer, sections, clean_card, final_toks, evicted_count, rb10_stats = _run_pack_pass(allow_fold=False)
 
     # Pass 2 (Budget-Pressure Gating): Trigger RB-10.1 long-assistant folding ONLY when
     # total tokens approach/exceed budget pressure threshold OR candidate evidence was evicted.
@@ -918,13 +1007,18 @@ def pack_l4_context(
         and _has_budget_pressure(
             estimated_total_tokens=final_toks,
             budget=budget,
-            has_evicted_candidates=has_evicted,
+            has_evicted_candidates=(evicted_count > 0),
         )
     ):
-        answer, sections, clean_card, final_toks, _ev2, rb10_stats = _run_pack_pass(allow_fold=True)
+        answer, sections, clean_card, final_toks, evicted_count, rb10_stats = _run_pack_pass(allow_fold=True)
 
     return answer, {
         "tokens": final_toks,
         "sections": sections,
         "rb10_distill_bala": rb10_stats,
+        "runtime_trace": build_runtime_trace(
+            memory_tokens=final_toks,
+            evicted_count=evicted_count,
+            rb10_stats=rb10_stats,
+        ),
     }, clean_card

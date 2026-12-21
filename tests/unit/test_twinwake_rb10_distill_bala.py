@@ -213,3 +213,49 @@ def test_search_pack_wrapper_forwards_query_under_pressure(monkeypatch):
     assert assembly["rb10_distill_bala"]["long_assistants_folded"] >= 1
     assert assembly["tokens"] <= 4500
     assert "[...]" in answer
+    rt = assembly["runtime_trace"]
+    assert isinstance(rt["reme_commit"], str) and len(rt["reme_commit"]) >= 7
+    assert rt["rb10_enabled"] is True
+    assert rt["rb10_triggered"] is True
+    assert rt["skipped_reason"] is None
+    assert rt["memory_tokens"] == assembly["tokens"]
+    assert isinstance(rt["evicted_count"], int) and rt["evicted_count"] >= 0
+    assert rt["folded_blocks"] == assembly["rb10_distill_bala"]["long_assistants_folded"]
+    assert rt["saved_tokens"] == assembly["rb10_distill_bala"]["saved_tokens"]
+    assert rt["fallback_error"] is None
+
+
+def test_runtime_trace_and_fallback_error_recorded_on_fold_exception(monkeypatch):
+    """When RB-10.1 fold raises an exception, pack_l4_context falls back cleanly and records fallback_error."""
+    import reme.twinwake.rb_v10_distill_bala as rb10_mod
+
+    monkeypatch.setenv("REME_TWINWAKE_RB10_PRUNER", "1")
+    evidence, selected, _user_line = _make_high_pressure_evidence(count=16)
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("simulated_fold_failure")
+
+    monkeypatch.setattr(rb10_mod, "fold_transcript_assistants", _boom)
+
+    answer, assembly, _card = pack_l4_context(
+        evidence,
+        selected,
+        clear_card(),
+        {},
+        lambda _s: "1.0",
+        count_tokens_approx,
+        budget=4500,
+        query="What is the hotel cost?",
+    )
+    stats = assembly["rb10_distill_bala"]
+    assert stats["enabled"] is True
+    assert stats["triggered"] is True
+    assert stats["fallback_count"] >= 1
+    assert stats["fallback_error"] == "RuntimeError: simulated_fold_failure"
+    assert stats["long_assistants_folded"] == 0
+    rt = assembly["runtime_trace"]
+    assert rt["fallback_error"] == "RuntimeError: simulated_fold_failure"
+    assert rt["rb10_triggered"] is True
+    assert rt["folded_blocks"] == 0
+    assert assembly["tokens"] <= 4500
+    assert LONG_ASSISTANT in answer
