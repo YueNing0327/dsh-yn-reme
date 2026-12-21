@@ -25,6 +25,7 @@ DEFAULT_SHORT_ASSISTANT_LIMIT = 120
 DEFAULT_TARGET_RATIO = 0.62
 MEMANCHOR_TARGET_RATIO = 0.50
 ORIG_MEMCELL_MIN_HEADROOM = 85
+DEFAULT_PRESSURE_THRESHOLD = 3800
 MAPREDUCE_HEADER_PREFIX = "[Cross-Period Thematic Fact Timeline"
 
 # Temporal cue detector aligned with raap_v1 (relative + absolute dates/times/durations)
@@ -68,6 +69,30 @@ class FoldStats:
     orig_tokens: int = 0
     new_tokens: int = 0
     saved_tokens: int = 0
+
+
+def has_budget_pressure(
+    *,
+    estimated_total_tokens: int,
+    budget: int = 4500,
+    has_evicted_candidates: bool = False,
+    pressure_threshold: int | None = None,
+) -> bool:
+    """Universal budget-pressure gate (zero benchmark/category peeking).
+
+    Returns True only when total context approaches/exceeds the pressure threshold
+    or when candidate evidence (hits, neighbors, or evidence card) was evicted/truncated
+    due to budget scarcity. When the packet fits comfortably within budget with no
+    evicted evidence, folding is skipped to preserve verbatim assistant details.
+    """
+    if has_evicted_candidates:
+        return True
+    thresh = (
+        int(pressure_threshold)
+        if pressure_threshold is not None
+        else min(DEFAULT_PRESSURE_THRESHOLD, int(budget * 0.85))
+    )
+    return int(estimated_total_tokens) > thresh
 
 
 def select_v2_guard_policy(

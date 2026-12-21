@@ -657,21 +657,22 @@ def pack_l4_context(
         if not primary_keys:
             return "", {"tokens": 0, "sections": []}, clear_card()
 
-    admitted: list[dict] = []  # each item: {key, kind, status, start, end, body, score_label, derived_dates}
-    complete: set[str] = set()
-    covered: set[tuple] = set()
-    rb10_active = rb10_pruner_enabled()
-    rb10_stats = {"enabled": rb10_active, "long_assistants_seen": 0, "long_assistants_folded": 0, "saved_tokens": 0}
-    _rb10_fold = None
-    if rb10_active:
-        try:
-            from .rb_v10_distill_bala import fold_transcript_assistants as _rb10_fold
-        except Exception:
-            _rb10_fold = None
-            rb10_stats["enabled"] = False
-
     contract_text = ANTI_FABRICATION_CONTRACT
     contract_reserve = count_tokens_fn(contract_text) + 4 if contract_text else 0
+
+    rb10_active = rb10_pruner_enabled()
+    _rb10_fold = None
+    _has_budget_pressure = None
+    if rb10_active:
+        try:
+            from .rb_v10_distill_bala import (
+                fold_transcript_assistants as _rb10_fold,
+                has_budget_pressure as _has_budget_pressure,
+            )
+        except Exception:
+            _rb10_fold = None
+            _has_budget_pressure = None
+            rb10_active = False
 
     def render_memory_item(item: dict, is_update: bool) -> str:
         entry = evidence[item["key"]]
@@ -724,163 +725,206 @@ def pack_l4_context(
         ]
         return "\n\n".join(parts), sections
 
-    def make_item(key: str, kind: str) -> dict | None:
-        entry = evidence[key]
-        src = entry.source
-        path, start, end = src["path"], src["start_line"], src["end_line"]
-        identity = (path, start, end, entry.body)
-        if identity in covered:
-            complete.add(key)
-            return None
-        score_label = format_score(scored[key].scores) if key in scored else "original"
-        annotated, derived_dates = annotate_entry_body_with_dates(
-            entry.body,
-            entry.first_time,
-            entry.last_time,
-            tz_offset_minutes=tz_offset_minutes,
-        )
-        if _rb10_fold is not None and annotated:
-            try:
-                folded_text, f_stats = _rb10_fold(
-                    annotated,
-                    question=query,
-                    token_counter=count_tokens_fn,
-                )
-                if f_stats.long_assistants_seen > 0:
-                    rb10_stats["long_assistants_seen"] += f_stats.long_assistants_seen
-                    rb10_stats["long_assistants_folded"] += f_stats.long_assistants_folded
-                    rb10_stats["saved_tokens"] += f_stats.saved_tokens
-                    if f_stats.long_assistants_folded > 0:
-                        annotated = folded_text
-            except Exception:
-                pass
-        return dict(
-            key=key,
-            kind=kind,
-            status="packed",
-            start=start,
-            end=end,
-            body=annotated,
-            raw_body=entry.body,
-            derived_dates=derived_dates,
-            score_label=score_label,
-            identity=identity,
-        )
+    def _run_pack_pass(*, allow_fold: bool) -> tuple[str, list[dict], dict, int, bool, dict]:
+        admitted: list[dict] = []
+        complete: set[str] = set()
+        covered: set[tuple] = set()
+        has_evicted = False
+        pass_rb10 = {
+            "enabled": rb10_active,
+            "triggered": bool(allow_fold and rb10_active and _rb10_fold is not None),
+            "skipped_reason": None if allow_fold else ("no_budget_pressure" if rb10_active else "disabled"),
+            "long_assistants_seen": 0,
+            "long_assistants_folded": 0,
+            "saved_tokens": 0,
+        }
 
-    # 1) Admit core hits (or explicit bounded fallback_ids) in ranked order, reserving space for contract.
-    for key in primary_keys:
-        item = make_item(key, primary_kind)
-        if item is None:
-            continue
-        trial, _ = build_answer([*admitted, item], [], "", include_contract=True)
-        if count_tokens_fn(trial) <= budget:
-            admitted.append(item)
-            complete.add(key)
-            covered.add(item["identity"])
-        elif not admitted:
-            # Oversized first block: retain literal prefix within budget (leaving room for contract if possible).
+        def make_item(key: str, kind: str) -> dict | None:
             entry = evidence[key]
-            path, start, end = entry.source["path"], entry.source["start_line"], entry.source["end_line"]
-            target_budget = max(64, budget - contract_reserve - 16)
-            header = f"========== {path}:{start}-{end} [{item['score_label']}] ==========\n"
-            body_text = item["body"]
-            lo, hi = 0, len(body_text)
-            while lo < hi:
-                mid = (lo + hi + 1) // 2
-                if count_tokens_fn("【相关记忆】\n" + header + body_text[:mid]) <= target_budget:
-                    lo = mid
-                else:
-                    hi = mid - 1
-            excerpt = body_text[:lo]
-            stop = end if path.endswith(".jsonl") else min(end, start + excerpt.count("\n"))
-            if excerpt.strip():
-                partial = {**item, "end": stop, "body": excerpt, "status": "partial"}
-                trial_p, _ = build_answer([partial], [], "", include_contract=True)
-                if count_tokens_fn(trial_p) <= budget:
-                    admitted.append(partial)
-                else:
-                    trial_nc, _ = build_answer([partial], [], "", include_contract=False)
-                    if count_tokens_fn(trial_nc) <= budget:
-                        admitted.append(partial)
+            src = entry.source
+            path, start, end = src["path"], src["start_line"], src["end_line"]
+            identity = (path, start, end, entry.body)
+            if identity in covered:
+                complete.add(key)
+                return None
+            score_label = format_score(scored[key].scores) if key in scored else "original"
+            annotated, derived_dates = annotate_entry_body_with_dates(
+                entry.body,
+                entry.first_time,
+                entry.last_time,
+                tz_offset_minutes=tz_offset_minutes,
+            )
+            if allow_fold and _rb10_fold is not None and annotated:
+                try:
+                    folded_text, f_stats = _rb10_fold(
+                        annotated,
+                        question=query,
+                        token_counter=count_tokens_fn,
+                    )
+                    if f_stats.long_assistants_seen > 0:
+                        pass_rb10["long_assistants_seen"] += f_stats.long_assistants_seen
+                        pass_rb10["long_assistants_folded"] += f_stats.long_assistants_folded
+                        pass_rb10["saved_tokens"] += f_stats.saved_tokens
+                        if f_stats.long_assistants_folded > 0:
+                            annotated = folded_text
+                except Exception:
+                    pass
+            return dict(
+                key=key,
+                kind=kind,
+                status="packed",
+                start=start,
+                end=end,
+                body=annotated,
+                raw_body=entry.body,
+                derived_dates=derived_dates,
+                score_label=score_label,
+                identity=identity,
+            )
 
-    # 2) Render evidence card (after hits, with structured event-bound computable-date avoid guard).
-    has_date_hint = any(bool(it["derived_dates"]) for it in admitted)
-    annotated_bodies = [it["body"] for it in admitted]
-    card_text, clean_card = render_card(
-        card, complete, has_computable_date=has_date_hint, annotated_bodies=annotated_bodies
-    )
-    if card_text:
-        trial_c, _ = build_answer(admitted, [], card_text, include_contract=True)
-        if count_tokens_fn(trial_c) > budget:
-            card_text, clean_card = "", clear_card()
-
-    # 3) Admit capped neighbor chunks without crowding out hits, card, or contract.
-    for key in select_neighbors(
-        selected,
-        evidence,
-        count_tokens_fn,
-        max_per_source=max_neighbors_per_source,
-        max_tokens_per_source=max_neighbor_tokens_per_source,
-        max_total_tokens=max_total_neighbor_tokens,
-    ):
-        item = make_item(key, "neighbor")
-        if item is None:
-            continue
-        trial_n, _ = build_answer([*admitted, item], [], card_text, include_contract=True)
-        if count_tokens_fn(trial_n) <= budget:
-            admitted.append(item)
-            complete.add(key)
-            covered.add(item["identity"])
-
-    # 4) Lightweight non-duplicate recent turns window (only for normal hits, strictly within remaining budget).
-    recent_items: list[dict] = []
-    if admitted and primary_kind == "hit" and recent_max_turns > 0 and recent_max_tokens > 0:
-        recent_candidates = [
-            entry
-            for cid, entry in evidence.items()
-            if cid not in complete
-            and (entry.source.get("turn") is not None or entry.first_time is not None)
-            and (entry.source["path"], entry.source["start_line"], entry.source["end_line"], entry.body) not in covered
-        ]
-        recent_candidates.sort(key=_chronological_key, reverse=True)
-        used_recent_tokens = 0
-        for entry in recent_candidates:
-            if len(recent_items) >= recent_max_turns:
-                break
-            cid = entry.chunk.id
-            item = make_item(cid, "recent")
+        # 1) Admit core hits (or explicit bounded fallback_ids) in ranked order, reserving space for contract.
+        for key in primary_keys:
+            item = make_item(key, primary_kind)
             if item is None:
                 continue
-            item_tokens = count_tokens_fn(item["body"]) + 16
-            if used_recent_tokens + item_tokens > recent_max_tokens:
-                continue
-            trial_r, _ = build_answer(admitted, [*recent_items, item], card_text, include_contract=True)
-            if count_tokens_fn(trial_r) <= budget:
-                recent_items.append(item)
+            trial, _ = build_answer([*admitted, item], [], "", include_contract=True)
+            if count_tokens_fn(trial) <= budget:
+                admitted.append(item)
+                complete.add(key)
                 covered.add(item["identity"])
-                used_recent_tokens += item_tokens
+            else:
+                has_evicted = True
+                if not admitted:
+                    # Oversized first block: retain literal prefix within budget (leaving room for contract if possible).
+                    entry = evidence[key]
+                    path, start, end = entry.source["path"], entry.source["start_line"], entry.source["end_line"]
+                    target_budget = max(64, budget - contract_reserve - 16)
+                    header = f"========== {path}:{start}-{end} [{item['score_label']}] ==========\n"
+                    body_text = item["body"]
+                    lo, hi = 0, len(body_text)
+                    while lo < hi:
+                        mid = (lo + hi + 1) // 2
+                        if count_tokens_fn("【相关记忆】\n" + header + body_text[:mid]) <= target_budget:
+                            lo = mid
+                        else:
+                            hi = mid - 1
+                    excerpt = body_text[:lo]
+                    stop = end if path.endswith(".jsonl") else min(end, start + excerpt.count("\n"))
+                    if excerpt.strip():
+                        partial = {**item, "end": stop, "body": excerpt, "status": "partial"}
+                        trial_p, _ = build_answer([partial], [], "", include_contract=True)
+                        if count_tokens_fn(trial_p) <= budget:
+                            admitted.append(partial)
+                        else:
+                            trial_nc, _ = build_answer([partial], [], "", include_contract=False)
+                            if count_tokens_fn(trial_nc) <= budget:
+                                admitted.append(partial)
 
-    # 5) Final assembly + hard budget safeguard.
-    include_contract = bool(admitted)
-    answer, sections = build_answer(admitted, recent_items, card_text, include_contract=include_contract)
-    while count_tokens_fn(answer) > budget and recent_items:
-        recent_items.pop()
+        # 2) Render evidence card (after hits, with structured event-bound computable-date avoid guard).
+        has_date_hint = any(bool(it["derived_dates"]) for it in admitted)
+        annotated_bodies = [it["body"] for it in admitted]
+        card_text, clean_card = render_card(
+            card, complete, has_computable_date=has_date_hint, annotated_bodies=annotated_bodies
+        )
+        if card_text:
+            trial_c, _ = build_answer(admitted, [], card_text, include_contract=True)
+            if count_tokens_fn(trial_c) > budget:
+                has_evicted = True
+                card_text, clean_card = "", clear_card()
+
+        # 3) Admit capped neighbor chunks without crowding out hits, card, or contract.
+        for key in select_neighbors(
+            selected,
+            evidence,
+            count_tokens_fn,
+            max_per_source=max_neighbors_per_source,
+            max_tokens_per_source=max_neighbor_tokens_per_source,
+            max_total_tokens=max_total_neighbor_tokens,
+        ):
+            item = make_item(key, "neighbor")
+            if item is None:
+                continue
+            trial_n, _ = build_answer([*admitted, item], [], card_text, include_contract=True)
+            if count_tokens_fn(trial_n) <= budget:
+                admitted.append(item)
+                complete.add(key)
+                covered.add(item["identity"])
+            else:
+                has_evicted = True
+
+        # 4) Lightweight non-duplicate recent turns window (only for normal hits, strictly within remaining budget).
+        recent_items: list[dict] = []
+        if admitted and primary_kind == "hit" and recent_max_turns > 0 and recent_max_tokens > 0:
+            recent_candidates = [
+                entry
+                for cid, entry in evidence.items()
+                if cid not in complete
+                and (entry.source.get("turn") is not None or entry.first_time is not None)
+                and (entry.source["path"], entry.source["start_line"], entry.source["end_line"], entry.body) not in covered
+            ]
+            recent_candidates.sort(key=_chronological_key, reverse=True)
+            used_recent_tokens = 0
+            for entry in recent_candidates:
+                if len(recent_items) >= recent_max_turns:
+                    break
+                cid = entry.chunk.id
+                item = make_item(cid, "recent")
+                if item is None:
+                    continue
+                item_tokens = count_tokens_fn(item["body"]) + 16
+                if used_recent_tokens + item_tokens > recent_max_tokens:
+                    continue
+                trial_r, _ = build_answer(admitted, [*recent_items, item], card_text, include_contract=True)
+                if count_tokens_fn(trial_r) <= budget:
+                    recent_items.append(item)
+                    covered.add(item["identity"])
+                    used_recent_tokens += item_tokens
+
+        # 5) Final assembly + hard budget safeguard.
+        include_contract = bool(admitted)
         answer, sections = build_answer(admitted, recent_items, card_text, include_contract=include_contract)
-    while count_tokens_fn(answer) > budget and any(it["kind"] == "neighbor" for it in admitted):
-        for idx in range(len(admitted) - 1, -1, -1):
-            if admitted[idx]["kind"] == "neighbor":
-                admitted.pop(idx)
-                break
-        answer, sections = build_answer(admitted, recent_items, card_text, include_contract=include_contract)
-    if count_tokens_fn(answer) > budget and card_text:
-        card_text, clean_card = "", clear_card()
-        answer, sections = build_answer(admitted, recent_items, card_text, include_contract=include_contract)
-    if count_tokens_fn(answer) > budget and include_contract:
-        include_contract = False
-        answer, sections = build_answer(admitted, recent_items, card_text, include_contract=False)
+        while count_tokens_fn(answer) > budget and recent_items:
+            has_evicted = True
+            recent_items.pop()
+            answer, sections = build_answer(admitted, recent_items, card_text, include_contract=include_contract)
+        while count_tokens_fn(answer) > budget and any(it["kind"] == "neighbor" for it in admitted):
+            has_evicted = True
+            for idx in range(len(admitted) - 1, -1, -1):
+                if admitted[idx]["kind"] == "neighbor":
+                    admitted.pop(idx)
+                    break
+            answer, sections = build_answer(admitted, recent_items, card_text, include_contract=include_contract)
+        if count_tokens_fn(answer) > budget and card_text:
+            has_evicted = True
+            card_text, clean_card = "", clear_card()
+            answer, sections = build_answer(admitted, recent_items, card_text, include_contract=include_contract)
+        if count_tokens_fn(answer) > budget and include_contract:
+            has_evicted = True
+            include_contract = False
+            answer, sections = build_answer(admitted, recent_items, card_text, include_contract=False)
+
+        final_toks = count_tokens_fn(answer)
+        return answer, sections, clean_card, final_toks, has_evicted, pass_rb10
+
+    # Pass 1: Zero-perturbation verbatim pack.
+    answer, sections, clean_card, final_toks, has_evicted, rb10_stats = _run_pack_pass(allow_fold=False)
+
+    # Pass 2 (Budget-Pressure Gating): Trigger RB-10.1 long-assistant folding ONLY when
+    # total tokens approach/exceed budget pressure threshold OR candidate evidence was evicted.
+    if (
+        rb10_active
+        and _rb10_fold is not None
+        and _has_budget_pressure is not None
+        and _has_budget_pressure(
+            estimated_total_tokens=final_toks,
+            budget=budget,
+            has_evicted_candidates=has_evicted,
+        )
+    ):
+        answer, sections, clean_card, final_toks, _ev2, rb10_stats = _run_pack_pass(allow_fold=True)
 
     return answer, {
-        "tokens": count_tokens_fn(answer),
+        "tokens": final_toks,
         "sections": sections,
         "rb10_distill_bala": rb10_stats,
     }, clean_card

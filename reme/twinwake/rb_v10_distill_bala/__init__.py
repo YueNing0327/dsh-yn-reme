@@ -5,6 +5,7 @@ from .json_tree import PureJsonGBDT, PureJsonStackedGBDT
 from .sentence_split import SentenceSpan, count_tokens_approx, split_sentences
 from .stacked_features import STAGE2_FEATURE_NAMES, build_stage2_block_features
 from .v2_guard import (
+    DEFAULT_PRESSURE_THRESHOLD,
     DEFAULT_SHORT_ASSISTANT_LIMIT,
     DEFAULT_TARGET_RATIO,
     DEFAULT_WEIGHTS_PATH,
@@ -15,6 +16,7 @@ from .v2_guard import (
     RB10GuardPolicy,
     fold_long_assistant_text,
     fold_transcript_assistants,
+    has_budget_pressure,
     is_short_user_reply,
     is_temporal_anchor_sentence,
     load_default_pruner,
@@ -23,6 +25,7 @@ from .v2_guard import (
 
 __all__ = [
     "CPU_FEATURE_NAMES",
+    "DEFAULT_PRESSURE_THRESHOLD",
     "DEFAULT_SHORT_ASSISTANT_LIMIT",
     "DEFAULT_TARGET_RATIO",
     "DEFAULT_WEIGHTS_PATH",
@@ -44,6 +47,7 @@ __all__ = [
     "extract_block_features",
     "fold_long_assistant_text",
     "fold_transcript_assistants",
+    "has_budget_pressure",
     "has_time_anchor",
     "is_short_user_reply",
     "is_temporal_anchor_sentence",
