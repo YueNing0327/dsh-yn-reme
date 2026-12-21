@@ -8,8 +8,8 @@ const repoDir = path.resolve(siteDir, "..");
 const outputDir = path.join(siteDir, ".generated", "site");
 
 const externalDocuments = [
-  ["zh/overview.md", "README_ZH.md"],
-  ["en/overview.md", "README.md"],
+  ["zh/overview.md", "github-pages/upstream/README_ZH.md"],
+  ["en/overview.md", "github-pages/upstream/README.md"],
   ["en/integrations/claude-code.md", "integrations/claude_code/README.md"],
   ["zh/integrations/claude-code.md", "integrations/claude_code/README_ZH.md"],
   ["en/integrations/codex.md", "integrations/codex/README.md"],
@@ -54,19 +54,19 @@ const externalDocumentRewrites = {
     ["(../../benchmark/beam/README.md#", "(../benchmarks/beam#"],
     ["(../../benchmark/longmemeval/README.md#", "(../benchmarks/longmemeval#"],
   ],
-  "README.md": [
-    ['href="./LICENSE"', 'href="https://github.com/agentscope-ai/ReMe/blob/main/LICENSE"'],
+  "github-pages/upstream/README.md": [
+    ['href="../../LICENSE"', 'href="https://github.com/agentscope-ai/ReMe/blob/main/LICENSE"'],
     ['href="./README.md"', 'href="/en/overview"'],
     ['href="./README_ZH.md"', 'href="/zh/overview"'],
-    ['src="docs/figure/', 'src="../figure/'],
-    ["(docs/en/", "(./"],
+    ['src="../../docs/figure/', 'src="../figure/'],
+    ["(../../docs/en/", "(./"],
   ],
-  "README_ZH.md": [
-    ['href="./LICENSE"', 'href="https://github.com/agentscope-ai/ReMe/blob/main/LICENSE"'],
+  "github-pages/upstream/README_ZH.md": [
+    ['href="../../LICENSE"', 'href="https://github.com/agentscope-ai/ReMe/blob/main/LICENSE"'],
     ['href="./README.md"', 'href="/en/overview"'],
     ['href="./README_ZH.md"', 'href="/zh/overview"'],
-    ['src="docs/figure/', 'src="../figure/'],
-    ["(docs/zh/", "(./"],
+    ['src="../../docs/figure/', 'src="../figure/'],
+    ["(../../docs/zh/", "(./"],
   ],
   "integrations/claude_code/README.md": [
     ["(./README_ZH.md)", "(/zh/integrations/claude-code)"],
@@ -120,8 +120,8 @@ const externalDocumentRewrites = {
 };
 
 const externalDocumentPreambles = {
-  "README.md": "---\ntitle: ReMe Overview\ndescription: A local-first, self-evolving personal knowledge base for AI agents.\n---\n\n# ReMe Overview\n\n",
-  "README_ZH.md": "---\ntitle: ReMe 项目介绍\ndescription: 面向 AI Agent 的 local-first 自进化个人知识库。\n---\n\n# ReMe 项目介绍\n\n",
+  "github-pages/upstream/README.md": "---\ntitle: ReMe Overview\ndescription: A local-first, self-evolving personal knowledge base for AI agents.\n---\n\n# ReMe Overview\n\n",
+  "github-pages/upstream/README_ZH.md": "---\ntitle: ReMe 项目介绍\ndescription: 面向 AI Agent 的 local-first 自进化个人知识库。\n---\n\n# ReMe 项目介绍\n\n",
 };
 
 const groupNames = {

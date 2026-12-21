@@ -51,8 +51,8 @@ test("generates every required bilingual guide", async () => {
 
 test("maps mirrored pages back to their canonical repository sources", async () => {
   const sourceMap = JSON.parse(await readFile(path.join(generatedDir, ".source-map.json"), "utf8"));
-  assert.equal(sourceMap["zh/overview.md"], "README_ZH.md");
-  assert.equal(sourceMap["en/overview.md"], "README.md");
+  assert.equal(sourceMap["zh/overview.md"], "github-pages/upstream/README_ZH.md");
+  assert.equal(sourceMap["en/overview.md"], "github-pages/upstream/README.md");
   assert.equal(sourceMap["en/integrations/dsh.md"], "integrations/dsh/README.md");
   assert.equal(sourceMap["zh/integrations/openclaw.md"], "integrations/openclaw/README_ZH.md");
   assert.equal(sourceMap["en/integrations/claude-code.md"], "integrations/claude_code/README.md");
@@ -104,9 +104,10 @@ test("publishes the canonical benchmark chart for both blog languages", async ()
   assert.equal(published, source);
 });
 
-test("publishes the root READMEs as localized project overviews", async () => {
+test("publishes the upstream READMEs as localized project overviews", async () => {
   const english = await readFile(path.join(generatedDir, "en/overview.md"), "utf8");
   const chinese = await readFile(path.join(generatedDir, "zh/overview.md"), "utf8");
+  assert.doesNotMatch(english + chinese, /# dsh-yn-steno/);
   assert.match(english, /^---\ntitle: ReMe Overview/m);
   assert.match(chinese, /^---\ntitle: ReMe 项目介绍/m);
   assert.match(english, /href="\/zh\/overview"/);
