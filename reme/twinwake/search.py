@@ -437,7 +437,7 @@ def _neighbors(selected, evidence):
     return _select_neighbors(selected, evidence, count_tokens, neighbor_seeds=_NEIGHBOR_SEEDS)
 
 
-def _pack(evidence, selected, card, scored, format_score, *, tz_offset_minutes=None):
+def _pack(evidence, selected, card, scored, format_score, *, tz_offset_minutes=None, query=""):
     return pack_l4_context(
         evidence,
         selected,
@@ -447,6 +447,7 @@ def _pack(evidence, selected, card, scored, format_score, *, tz_offset_minutes=N
         count_tokens,
         budget=BUDGET,
         tz_offset_minutes=tz_offset_minutes,
+        query=query,
     )
 
 
@@ -691,6 +692,7 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
         scored,
         lambda scores: step._format_scores(scores, hybrid),
         tz_offset_minutes=tz_offset_minutes,
+        query=query,
     )
     if not selected:
         response.metadata["empty_result"] = {

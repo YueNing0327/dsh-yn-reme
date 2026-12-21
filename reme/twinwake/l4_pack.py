@@ -33,6 +33,12 @@ def r2_guard_enabled() -> bool:
     val = os.environ.get("REME_TWINWAKE_R2_GUARD", "1").strip().lower()
     return val not in ("0", "false", "off", "no")
 
+
+def rb10_pruner_enabled() -> bool:
+    """Return whether RB-10.1 pure-CPU Stacked-GBDT + Bala long-assistant folding is enabled (default True)."""
+    val = os.environ.get("REME_TWINWAKE_RB10_PRUNER", "1").strip().lower()
+    return val not in ("0", "false", "off", "no")
+
 _WEEKDAY_NAMES = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 _WEEKDAY_INDEX = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "日": 6, "天": 6}
 _CN_DIGITS = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
@@ -634,6 +640,7 @@ def pack_l4_context(
     fallback_ids: list[str] | tuple[str, ...] | None = None,
     max_fallback_items: int = 4,
     tz_offset_minutes: int | None = None,
+    query: str = "",
 ) -> tuple[str, dict, dict]:
     """Assemble L4 answer under strict token budget:
     1. 【相关记忆】 (chronological, inline relative-date notes, [后续更新·以此为准])
@@ -653,6 +660,15 @@ def pack_l4_context(
     admitted: list[dict] = []  # each item: {key, kind, status, start, end, body, score_label, derived_dates}
     complete: set[str] = set()
     covered: set[tuple] = set()
+    rb10_active = rb10_pruner_enabled()
+    rb10_stats = {"enabled": rb10_active, "long_assistants_seen": 0, "long_assistants_folded": 0, "saved_tokens": 0}
+    _rb10_fold = None
+    if rb10_active:
+        try:
+            from .rb_v10_distill_bala import fold_transcript_assistants as _rb10_fold
+        except Exception:
+            _rb10_fold = None
+            rb10_stats["enabled"] = False
 
     contract_text = ANTI_FABRICATION_CONTRACT
     contract_reserve = count_tokens_fn(contract_text) + 4 if contract_text else 0
@@ -723,6 +739,21 @@ def pack_l4_context(
             entry.last_time,
             tz_offset_minutes=tz_offset_minutes,
         )
+        if _rb10_fold is not None and annotated:
+            try:
+                folded_text, f_stats = _rb10_fold(
+                    annotated,
+                    question=query,
+                    token_counter=count_tokens_fn,
+                )
+                if f_stats.long_assistants_seen > 0:
+                    rb10_stats["long_assistants_seen"] += f_stats.long_assistants_seen
+                    rb10_stats["long_assistants_folded"] += f_stats.long_assistants_folded
+                    rb10_stats["saved_tokens"] += f_stats.saved_tokens
+                    if f_stats.long_assistants_folded > 0:
+                        annotated = folded_text
+            except Exception:
+                pass
         return dict(
             key=key,
             kind=kind,
@@ -848,4 +879,8 @@ def pack_l4_context(
         include_contract = False
         answer, sections = build_answer(admitted, recent_items, card_text, include_contract=False)
 
-    return answer, {"tokens": count_tokens_fn(answer), "sections": sections}, clean_card
+    return answer, {
+        "tokens": count_tokens_fn(answer),
+        "sections": sections,
+        "rb10_distill_bala": rb10_stats,
+    }, clean_card
