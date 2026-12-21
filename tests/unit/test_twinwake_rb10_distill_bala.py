@@ -147,3 +147,53 @@ def test_search_pack_wrapper_forwards_query(monkeypatch):
     assert assembly["rb10_distill_bala"]["long_assistants_folded"] == 1
     assert assembly["tokens"] <= 4500
     assert "[...]" in answer
+
+
+def test_training_toolkit_zero_heavy_deps_import_and_helpers():
+    from reme.twinwake.rb_v10_distill_bala.training import (
+        label_teacher_xprovence as labeler,
+        train_stacked_pruner as trainer,
+    )
+
+    # CLI parsers work without torch/lightgbm installed
+    p1 = labeler.build_arg_parser()
+    a1 = p1.parse_args(["--input", "raw.jsonl", "--output", "labeled.jsonl"])
+    assert a1.input == ["raw.jsonl"]
+    assert a1.output == "labeled.jsonl"
+
+    p2 = trainer.build_arg_parser()
+    a2 = p2.parse_args(["--input", "labeled.jsonl", "--output-weights", "out.json"])
+    assert a2.input == ["labeled.jsonl"]
+    assert a2.output_weights == "out.json"
+
+    # Pure helper functions
+    assert labeler.normalize_query("Hello, World!  123?") == "hello world 123"
+    rec = labeler.prepare_sample_record(
+        {"question": "Check cost?", "assistant_text": LONG_ASSISTANT}, index=0
+    )
+    assert rec["sample_id"] == "sample_000000"
+    assert rec["domain"] == "default"
+    assert len(rec["sentences"]) >= 5
+
+    # VRAM-safe adaptive batching respects caps and token budget
+    lengths = [200, 300, 600, 1000, 1600, 2500]
+    order = list(range(len(lengths)))
+    batches = labeler.make_vram_safe_batches(order, lengths, max_padded_tokens=8192, max_batch_size=16)
+    assert [idx for b in batches for idx in b] == order
+    assert batches[-1] == [5]  # >2200 tokens isolated to batch size 1
+
+    # Zero-param rule baseline produces bounded scores
+    scores = trainer.score_sentences_rule("hotel cost?", [s["text"] for s in rec["sentences"]])
+    assert len(scores) == len(rec["sentences"])
+    assert all(0.0 <= s <= 1.0 for s in scores)
+
+
+def test_rb10_package_has_no_hardcoded_local_paths():
+    pkg_dir = DEFAULT_WEIGHTS_PATH.parent.parent
+    forbidden = ("C:\\Users\\", "D:\\", "E:\\", "F:\\", "/Users/", "/home/")
+    for path in pkg_dir.rglob("*"):
+        if path.is_file() and path.suffix in {".py", ".md"}:
+            text = path.read_text(encoding="utf-8")
+            for token in forbidden:
+                assert token not in text, f"Forbidden path token {token!r} found in {path}"
+
