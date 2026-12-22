@@ -1030,6 +1030,7 @@ def pack_l4_context(
         complete: set[str] = set()
         covered: set[tuple] = set()
         evicted_count = 0
+        primary_evicted_count = 0
         pass_rb10 = {
             "enabled": rb10_active,
             "triggered": bool(allow_fold and rb10_active and _rb10_fold is not None),
@@ -1106,6 +1107,7 @@ def pack_l4_context(
                 covered.add(item["identity"])
             else:
                 evicted_count += 1
+                primary_evicted_count += 1
                 if not admitted:
                     # Oversized first block: retain literal prefix within budget (leaving room for contract if possible).
                     entry = evidence[key]
@@ -1216,10 +1218,12 @@ def pack_l4_context(
             answer, sections = build_answer(admitted, recent_items, card_text, include_contract=False)
 
         final_toks = count_tokens_fn(answer)
-        return answer, sections, clean_card, final_toks, evicted_count, pass_rb10
+        return answer, sections, clean_card, final_toks, evicted_count, primary_evicted_count, pass_rb10
 
     # Pass 1: Zero-perturbation verbatim pack.
-    answer, sections, clean_card, final_toks, evicted_count, rb10_stats = _run_pack_pass(allow_fold=False)
+    answer, sections, clean_card, final_toks, evicted_count, primary_evicted_count, rb10_stats = _run_pack_pass(
+        allow_fold=False
+    )
     pass1_evicted_count = evicted_count
 
     # Pass 2 (Budget-Pressure Gating): Trigger RB-10.1 long-assistant folding ONLY when
@@ -1234,7 +1238,9 @@ def pack_l4_context(
             has_evicted_candidates=(evicted_count > 0),
         )
     ):
-        answer, sections, clean_card, final_toks, evicted_count, rb10_stats = _run_pack_pass(allow_fold=True)
+        answer, sections, clean_card, final_toks, evicted_count, primary_evicted_count, rb10_stats = _run_pack_pass(
+            allow_fold=True
+        )
 
     post_rb10_evicted_count = evicted_count
     v11_active = v11_knapsack_enabled()
@@ -1252,7 +1258,7 @@ def pack_l4_context(
             decision = _v11_gate(
                 budget=budget,
                 estimated_total_tokens=final_toks,
-                has_evicted_candidates=(evicted_count > 0),
+                has_evicted_candidates=(primary_evicted_count > 0),
                 tight_headroom=max(0, budget - final_toks),
             )
             v11_stats["pressure_gated"] = bool(decision.trigger_knapsack)

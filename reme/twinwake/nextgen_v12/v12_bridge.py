@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from hashlib import blake2b
 import math
+import os
 import re
 import threading
 import time
@@ -509,6 +510,90 @@ def _make_trace(
     }
 
 
+def _resolve_adagres_alpha(env: Mapping[str, str] | None = None) -> float:
+    src = os.environ if env is None else env
+    raw = src.get("REME_TWINWAKE_V12_ADAGRES_ALPHA")
+    if raw is None or not str(raw).strip():
+        return 0.20
+    try:
+        val = float(str(raw).strip())
+        return val if math.isfinite(val) and val >= 0.0 else 0.0
+    except ValueError:
+        return 0.20
+
+
+def _apply_adagres_dedup(
+    candidates: Sequence[Mapping[str, Any]] | None,
+    scores: Sequence[float] | None,
+    turn_vecs: Any,
+    *,
+    top_k: int,
+    alpha: float,
+) -> list[int] | None:
+    """Apply closed-form AdaGReS semantic redundancy penalty over V12 candidates (pure CPU, O(KN))."""
+    if alpha <= 0.0 or top_k <= 1 or candidates is None or scores is None:
+        return None
+    if len(candidates) <= 1 or len(candidates) != len(scores):
+        return None
+    if turn_vecs is None or not _HAS_NUMPY or np is None:
+        return None
+    try:
+        mat = np.asarray(turn_vecs, dtype=np.float32)
+        if mat.ndim != 2 or mat.shape[0] == 0 or mat.shape[1] == 0:
+            return None
+        n = len(candidates)
+        if n <= 1:
+            return None
+        score_arr = np.asarray([float(x) for x in scores], dtype=np.float64)
+        order = np.argsort(-score_arr, kind="stable")
+        tids = [int(candidates[int(i)]["tid"]) for i in order]
+        score_arr = score_arr[order]
+        idxs = [tid - 1 for tid in tids]
+        if any(idx < 0 or idx >= mat.shape[0] for idx in idxs):
+            return None
+        vecs = mat[idxs]
+        norms = np.linalg.norm(vecs, axis=1, keepdims=True)
+        norms = np.where(norms > 1e-12, norms, 1.0)
+        vecs = vecs / norms
+        sim_mat = np.clip(vecs @ vecs.T, -1.0, 1.0)
+
+        s_hi = float(score_arr[0])
+        s_lo = float(score_arr[min(n - 1, 29)])
+        norm_scores = np.clip((score_arr - s_lo) / max(1e-6, s_hi - s_lo), 0.0, 1.0)
+
+        n_top = min(n, 30)
+        if n_top < 3:
+            return tids[:top_k]
+        tri = sim_mat[:n_top, :n_top][np.triu_indices(n_top, k=1)]
+        sim_std = float(np.std(tri))
+        beta_star = (
+            min(1.0, max(0.0, float(np.std(norm_scores[:n_top])) / max(0.05, sim_std)))
+            if sim_std > 1e-6
+            else 0.0
+        )
+        beta = alpha * beta_star
+        if beta <= 1e-9:
+            return tids[:top_k]
+
+        limit = min(int(top_k), n)
+        used = np.zeros(n, dtype=bool)
+        max_sim = np.zeros(n, dtype=np.float32)
+        chosen: list[int] = []
+        for step in range(limit):
+            if step == 0:
+                best = 0
+            else:
+                vals = norm_scores + 1e-4 * score_arr - beta * max_sim
+                vals = np.where(used, -1e18, vals)
+                best = int(np.argmax(vals))
+            chosen.append(tids[best])
+            used[best] = True
+            np.maximum(max_sim, sim_mat[:, best], out=max_sim)
+        return chosen
+    except Exception:
+        return None
+
+
 def run_v12_retrieval_bridge(
     *,
     query: str,
@@ -612,9 +697,22 @@ def run_v12_retrieval_bridge(
                 snapshot_cache_hit=snapshot_cache_hit,
             )
 
+        raw_top_tids = res.get("top_k_tids") or ()
+        adagres_alpha = _resolve_adagres_alpha(env)
+        if isinstance(eff_adapter, ReMeTwinWakeV12Adapter) and adagres_alpha > 0.0:
+            deduped_tids = _apply_adagres_dedup(
+                res.get("candidates"),
+                res.get("scores"),
+                getattr(snapshot.mp_index, "_raw_turn_vecs", None),
+                top_k=retrieve_top_k,
+                alpha=adagres_alpha,
+            )
+            if deduped_tids:
+                raw_top_tids = deduped_tids
+
         mapped: list[str] = []
         seen_cids: set[str] = set()
-        for raw_tid in res.get("top_k_tids") or ():
+        for raw_tid in raw_top_tids:
             cid = tid_to_cid.get(int(raw_tid))
             if cid is not None and cid in evidence and cid not in seen_cids:
                 seen_cids.add(cid)
