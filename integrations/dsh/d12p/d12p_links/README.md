@@ -4,7 +4,7 @@
 
 ## 直接使用
 
-~~~python
+```python
 from d12p_links import extract_records, bind_records, validate_records, rank_records
 
 packet = {
@@ -29,7 +29,7 @@ bound = bind_records(packet, notes)
 checked = validate_records(packet, bound)
 view = rank_records(packet, checked)
 assert view["summary"] == [8, 17]
-~~~
+```
 
 提取阶段不读问题。每条节点只用用户自己的文字片段，标题最多 80 个字符，正文最多 256 个字符，完整发言和真实轮号保留在宿主的 `turns` 中。仅当用户明确重复事项主体并陈述修改、补充、取消等动作，且前一条指向唯一时，才自动建立关联。普通标题须同会话。跨会话要求完整主体重复且含带分隔符的明确编号。仅名字相似、重复描述、疑问、假设、多句和无法分辨的指代可能不连边。词面规则仍会漏连或误连，不能代替人工核准或经过评估的语义写入器。
 
@@ -37,7 +37,7 @@ assert view["summary"] == [8, 17]
 
 宿主可直接传已审核、使用**本次包内轮号**的标准记录。每条包含 `domain`、`id`、`item`、`text`、`publish_seq`、`known_at`、`source_ids`、`target`、`op`、`src`。下面演示分两次提供写入结果。
 
-~~~python
+```python
 from d12p_links import append_records
 
 first = dict(
@@ -53,7 +53,7 @@ revision = dict(
 previous = append_records(packet, None, [first])
 current = append_records(packet, previous, [revision])
 assert len(validate_records(packet, current)) == 2
-~~~
+```
 
 - `target`、`op`、`src` 按位置一一对应。独立记录用 new 或 none，目标为空。add、edit、confirm、cancel、replace、drop 指向同域、更早发布且标题相同的获准节点。
 - 各动作的证据合集必须等于 `source_ids`。轮号和发布时间须指向当前获准历史，不能引用助手、未来、撤回或其他域的信息。原写入器导出的正整数字符串也可识别。校验只证明结构和来源可追溯，无法独立证明外部写入器对语义的每次判断都正确。
@@ -62,7 +62,7 @@ assert len(validate_records(packet, current)) == 2
 
 ## 接入完整读取
 
-~~~python
+```python
 from d12p_full_date import render_baseline
 from d12p_links import enrich
 
@@ -70,7 +70,7 @@ base = render_baseline(dict(packet, selected=[17], contract="请依据原话回�
 prepared = enrich(base, records=current)  # 省略 records 即使用本地提取
 assert prepared["accepted"] == [8, 17]
 assert prepared["upstream_audit"]["added_turns"] == [8]
-~~~
+```
 
 `prepared` 可直接交给已配置的完整读取器。按当前问题对可见事项标题和正文做 BM25 排名。英文按词、中文按相邻双字切分，最多取十个完整事项。没有为摘要固定分配比例，也不把摘要文字插入答题内容。
 
@@ -82,8 +82,8 @@ D12P 先找第一组可完整装入、有已交付出处、没有残缺来源的
 
 在同时包含各适配包的目录运行以下命令。
 
-~~~sh
+```sh
 python -B -m unittest discover -s tests -p test_d12p_links.py -v
-~~~
+```
 
 没有核心包或已验证词表时，渲染测试会明确跳过。该结果仅能证明事务提取、校验与排名，不能宣称完整读取已通过。所有示例均为合成历史。

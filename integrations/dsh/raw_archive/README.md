@@ -6,10 +6,10 @@
 
 要求 Python 3.12（图形界面需 Tk），无需安装 ReMe、模型或向量库。在包含本目录的 integrations/dsh 目录下：
 
-~~~powershell
+```powershell
 python -I -S -B -X utf8 raw_archive/entry.py --self-test
 python -I -S -B -X utf8 raw_archive/entry.py
-~~~
+```
 
 1. 可先点「合成自检」，仅在临时目录使用自造内容。安装到 Windows 桌面的版本也可以从快捷方式打开。
 2. 「备份一份日志」：仅选择自己有权保存且已经停止写入的单个 session.v4.jsonl.zstd，或用于演示的 conversation.json。选择一个**新建**的 .w11.db，放在自己控制的私有目录，不要放在配置目录、共享盘、云同步或代码仓库。上限 64 MiB，采用两次读取对照，不提供跨文件原子快照。选中的是原始日志，可能包括工具事件和历史修订。**本地库和导出文件均未加密。**
@@ -30,9 +30,9 @@ python -I -S -B -X utf8 raw_archive/entry.py
 
 ## 验证与回退
 
-~~~powershell
+```powershell
 python -I -S -B -X utf8 -m unittest discover -s raw_archive -t . -p 'test*.py'
 python -I -S -B -X utf8 raw_archive/entry.py --test-ui
-~~~
+```
 
 第二条在有图形环境时构建隐藏窗口并实际执行合成自检。测试使用临时目录，既不需要也不应提供真实对话。回退只需停用独立入口；不要删除个人备份。此版本不修改 ReMe 的模型、摘要、检索参数或桌面插件。

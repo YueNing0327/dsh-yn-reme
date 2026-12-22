@@ -48,7 +48,7 @@ following can establish a same-day link to a granted original.
 ```yaml
 ---
 session_id: session-one
-source_conversation: '[[session/dialog/session-one.jsonl]]'
+source_conversation: "[[session/dialog/session-one.jsonl]]"
 ---
 ```
 

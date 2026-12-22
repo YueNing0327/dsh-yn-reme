@@ -14,7 +14,7 @@ A record contains source, session, id, positive integer version, role, time in U
 
 Start the archive lookup while the original scoped search runs. At merge time give the private worker the original result over a local, non-logging channel. Keep the old result unchanged. Pass its verified cl100k_base tokenizer for count_tokens and the desktop package's enhance_packet as enhance. Use only a trusted local provider under the same active grant. Enhancement is off by default. An authorized host can continue to return its original citations with the switch off.
 
-~~~python
+```python
 from d12p_archive import begin
 
 pending = begin(request=arguments, authority=caller, backend=archive, enabled=opt_in)
@@ -22,7 +22,7 @@ base = ordinary_scoped_search()
 result = pending.finish(base, count_tokens=tokenizer, enhance=reader, provider=provider)
 if still_authorized() and result["suffix"]:
     base = "\n\n".join(filter(None, (base, result["suffix"])))
-~~~
+```
 
 Only the suffix and content-free status counts are returned. Exact duplicates in the original text are omitted. Eligible old excerpts have priority, at most three excerpts, two per source, up to 420 characters each. The supplement is limited to 8,192 UTF-16 units. Time and source headers count toward the combined 4,500-token budget. An over-limit original result remains the host's responsibility and receives no supplement. Extra related sources pass as a complete group or are omitted. Generated response prose is never published by this adapter. A rejected reader result leaves only the still-authorized original quotes.
 
@@ -30,9 +30,9 @@ Only the suffix and content-free status counts are returned. Exact duplicates in
 
 Run the first command from the package root for verification or the second for the archive test alone. All records, identities and responses are fictional. The test meter is deterministic and does not load production data.
 
-~~~text
+```text
 python -I -S -B -X utf8 verify.py
 python -B -S -X utf8 tests/test_route.py
-~~~
+```
 
 License is Apache-2.0 under the repository's main license. Host mappings, user databases, credentials and production paths are excluded from this package.
