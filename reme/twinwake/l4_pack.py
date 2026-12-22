@@ -42,6 +42,12 @@ def rb10_pruner_enabled() -> bool:
     return val not in ("0", "false", "off", "no")
 
 
+def v11_knapsack_enabled() -> bool:
+    """Return whether NextGen V11 pressure-gated Knapsack v2 observability/hook is enabled (default True)."""
+    val = os.environ.get("REME_TWINWAKE_V11_KNAPSACK", "1").strip().lower()
+    return val not in ("0", "false", "off", "no")
+
+
 @lru_cache(maxsize=1)
 def _resolve_reme_commit() -> str:
     """Resolve current ReMe short git commit hash without spawning a subprocess."""
@@ -80,8 +86,10 @@ def build_runtime_trace(
     memory_tokens: int,
     evicted_count: int,
     rb10_stats: dict,
+    v11_stats: dict | None = None,
 ) -> dict:
     """Build concise, uniform runtime_trace metadata for retrieval/packing observability."""
+    v11 = v11_stats or {}
     return {
         "reme_commit": _resolve_reme_commit(),
         "rb10_enabled": bool(rb10_stats.get("enabled", False)),
@@ -92,6 +100,9 @@ def build_runtime_trace(
         "folded_blocks": int(rb10_stats.get("long_assistants_folded", 0)),
         "saved_tokens": int(rb10_stats.get("saved_tokens", 0)),
         "fallback_error": rb10_stats.get("fallback_error"),
+        "v11_knapsack_enabled": bool(v11.get("enabled", v11_knapsack_enabled())),
+        "v11_pressure_gated": bool(v11.get("pressure_gated", False)),
+        "v11_gate_reason": v11.get("gate_reason"),
     }
 
 _WEEKDAY_NAMES = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
@@ -1012,13 +1023,36 @@ def pack_l4_context(
     ):
         answer, sections, clean_card, final_toks, evicted_count, rb10_stats = _run_pack_pass(allow_fold=True)
 
+    v11_active = v11_knapsack_enabled()
+    v11_stats = {
+        "enabled": v11_active,
+        "pressure_gated": False,
+        "gate_reason": "disabled" if not v11_active else "light_pressure_passthrough",
+    }
+    if v11_active:
+        try:
+            from .nextgen_v11 import should_enable_knapsack_v2 as _v11_gate
+
+            decision = _v11_gate(
+                budget=budget,
+                estimated_total_tokens=final_toks,
+                has_evicted_candidates=(evicted_count > 0),
+                tight_headroom=max(0, budget - final_toks),
+            )
+            v11_stats["pressure_gated"] = bool(decision.trigger_knapsack)
+            v11_stats["gate_reason"] = str(decision.reason)
+        except Exception as exc:
+            v11_stats["gate_reason"] = f"fallback:{type(exc).__name__}"
+
     return answer, {
         "tokens": final_toks,
         "sections": sections,
         "rb10_distill_bala": rb10_stats,
+        "nextgen_v11": v11_stats,
         "runtime_trace": build_runtime_trace(
             memory_tokens=final_toks,
             evicted_count=evicted_count,
             rb10_stats=rb10_stats,
+            v11_stats=v11_stats,
         ),
     }, clean_card
