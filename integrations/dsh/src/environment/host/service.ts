@@ -800,20 +800,22 @@ function healthFromResult(result: ReMeHealthResult): ServiceHealth {
       error: result.error || "The endpoint could not be reached",
       code: "unreachable",
     };
-  if (!result.ok) {
-    // The client reports an HTTP failure and a ReMe-reported error the same
-    // way; only the status tells them apart.
-    const code = status >= 200 && status < 300 ? "reme-error" : "http-status";
+  if (status < 200 || status >= 300)
     return {
       ok: false,
       version: "",
-      error:
-        code === "http-status" ? `HTTP ${status}` : "ReMe reported an error",
-      code,
+      error: `HTTP ${status}`,
+      code: "http-status",
     };
-  }
-  // A 200 response is not a healthy ReMe: the health report has to parse.
-  if (!result.health)
+  if (result.reportedFailure)
+    return {
+      ok: false,
+      version: "",
+      error: "ReMe reported an error",
+      code: "reme-error",
+    };
+  // A 2xx response alone confirms neither the ReMe envelope nor its health report.
+  if (!result.ok || !result.health)
     return {
       ok: false,
       version: "",

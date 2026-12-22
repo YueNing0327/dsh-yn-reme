@@ -793,9 +793,22 @@ test("real IO accepts only a ReMe health report", async (t) => {
           metadata: { health: { version: "0.4.2.1" } },
         }),
       );
+    else if (path === "/malformed") response.end('{"success":');
+    else if (path === "/no-content") {
+      response.statusCode = 204;
+      response.end();
+    } else if (path === "/invalid-flag")
+      response.end(
+        JSON.stringify({
+          success: "false",
+          metadata: {
+            health: { version: "0.4.2.1", healthy: true, components: {} },
+          },
+        }),
+      );
     else if (path === "/failing") {
       response.statusCode = 503;
-      response.end("{}");
+      response.end(JSON.stringify({ success: false }));
     } else if (path === "/unhappy")
       response.end(JSON.stringify({ success: false }));
     else if (path === "/guarded") {
@@ -821,10 +834,18 @@ test("real IO accepts only a ReMe health report", async (t) => {
   assert.equal(partial.ok, false);
   assert.equal(partial.code, "not-reme");
 
+  for (const path of ["malformed", "no-content", "invalid-flag"]) {
+    const unexpected = await io.fetchHealth(`${base}/${path}`, "");
+    assert.equal(unexpected.ok, false, path);
+    assert.equal(unexpected.code, "not-reme", path);
+  }
+
   const httpError = await io.fetchHealth(`${base}/failing`, "");
+  assert.equal(httpError.ok, false);
   assert.equal(httpError.code, "http-status");
 
   const reported = await io.fetchHealth(`${base}/unhappy`, "");
+  assert.equal(reported.ok, false);
   assert.equal(reported.code, "reme-error");
 
   // The Authorization header is actually sent when a token is configured.

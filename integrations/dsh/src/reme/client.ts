@@ -231,6 +231,7 @@ export class ReMeClient {
       const ok = response.ok && !parseFailed && body.success === true;
       return {
         ok,
+        ...(body.success === false ? { reportedFailure: true } : {}),
         status: response.status,
         answer: body.answer ?? "",
         metadata: isRecord(body.metadata) ? body.metadata : {},
@@ -242,8 +243,8 @@ export class ReMeClient {
                 (parseFailed
                   ? `Invalid JSON response (HTTP ${response.status})`
                   : response.ok
-                    ? `Unconfirmed response (HTTP ${response.status})`
-                    : `HTTP ${response.status}`),
+                  ? `Unconfirmed response (HTTP ${response.status})`
+                  : `HTTP ${response.status}`),
             ),
       };
     } catch (error) {

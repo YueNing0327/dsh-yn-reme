@@ -13,6 +13,8 @@ export interface ReMeClientConfig {
 /** Normalized response returned by the ReMe HTTP client. */
 export interface ReMeResult {
   ok: boolean;
+  /** The response explicitly said success: false, rather than failing to confirm success. */
+  reportedFailure?: boolean;
   status?: number;
   answer?: unknown;
   metadata?: Record<string, unknown>;
