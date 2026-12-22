@@ -11,7 +11,7 @@ HERE=Path(__file__).resolve().parent
 @cache
 def load():
     raw=(reader_root() / "core" / "evidence_v3" / "model.json").read_bytes()
-    if sha256(raw).hexdigest()!='6b623bad82cee6b6973296360dc8be982b4c1a3c99bc2018a0f5ee910687679f':
+    if sha256(raw).hexdigest()!='02b53ace06f6a36530931603d5123d530342d7371a44b665d967ad50f85174aa':
         raise ValueError("Changed score model")
     result=json.loads(raw)
     if result["features_sha"]!=sha256((HERE/"semantics.py").read_bytes().replace(b'from d12p_full_date.',b'from ')).hexdigest():

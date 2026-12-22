@@ -39,7 +39,7 @@ def public_files() -> dict[str, bytes]:
     """Check exact file bytes. The trusted checkout supplies this inventory."""
     manifest = _safe_path(INDEX).read_bytes()
     data = json.loads(manifest, object_pairs_hook=_json_object)
-    _require(data["version"] == "4.0.0", "unexpected reader version")
+    _require(data["version"] == "4.1.0", "unexpected reader version")
     table = data["files"]
     _require(len(table) == len({name.casefold() for name in table}), "name collision")
     _require(INDEX not in table, "inventory cannot list itself")
@@ -53,12 +53,17 @@ def public_files() -> dict[str, bytes]:
             compile(raw, name, "exec")
         raw_files[name] = raw
     weights = json.loads(raw_files["d12p_vectors/external_weights.json"], object_pairs_hook=_json_object)
-    excluded = {"d12p_vectors/reader/" + name for name in weights["files"]}
-    _require(len(excluded) == 21 and not excluded.intersection(table), "unexpected checkpoint in public package")
-    _require(
-        not {item["sha256"] for item in weights["files"].values()}.intersection(table.values()),
-        "checkpoint contents in public bundle",
-    )
+    prefix = "d12p_vectors/reader/"
+    expected_files = {prefix + name for name in weights["files"]}
+    model_files = {name for name in table if name.startswith(prefix) and name.endswith(".json")}
+    model_files.discard(prefix + "t11/files.json")
+    _require(weights["version"] == 1 and len(expected_files) == 21 and expected_files == model_files,
+             "unexpected inference inventory")
+    for name, item in weights["files"].items():
+        path = prefix + name
+        _require(len(raw_files[path]) == item["bytes"] and table[path] == item["sha256"],
+                 f"inference artifact mismatch: {name}")
+        json.loads(raw_files[path], object_pairs_hook=_json_object)
     return raw_files
 
 
@@ -73,7 +78,7 @@ def export_files(files: dict[str, bytes], target: Path) -> None:
             output.write(body)
 
 
-def run_without_weights(folder: Path, require_tokenizer: bool = False) -> None:
+def run_offline(folder: Path, require_tokenizer: bool = False) -> None:
     def offline(event, _args):
         if event in ("socket.connect", "socket.bind", "socket.getaddrinfo"):
             raise PermissionError("the public smoke tests must not use a network")
@@ -112,7 +117,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="d12p-public-") as temporary:
         clean = Path(temporary).resolve() / "source"
         export_files(files, clean)
-        run_without_weights(clean, args.with_tokenizer)
+        run_offline(clean, args.with_tokenizer)
     if args.export is not None:
         target = Path(os.path.abspath(args.export))
         _require(
@@ -120,7 +125,7 @@ def main() -> None:
             "choose a new directory without links",
         )
         export_files(files, target)
-    print(f"OK: {len(files)} public files verified; no research weights required.")
+    print(f"OK: {len(files)} public files verified, including all 21 D12P inference parameters.")
 
 
 if __name__ == "__main__":

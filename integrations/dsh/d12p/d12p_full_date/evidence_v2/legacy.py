@@ -10,7 +10,7 @@ from math import exp
 from . import contrast,projection
 
 ROOT=Path(__file__).resolve().parent
-MODEL_SHA="1388089ff9e55fa5942cf3260ae513f57b1b33fad55d75f71963a5bcaafb61ae"
+MODEL_SHA="5b1953f76bceadfb6f6be5e8d57eeba094295f970db9aebe38e41da218a654f8"
 
 @cache
 def model():

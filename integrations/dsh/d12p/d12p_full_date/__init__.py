@@ -4,4 +4,4 @@ from .shared.vocabulary import configure_tokenizer
 from .reader import open_reader,render_baseline
 
 __all__=("block","count_tokens","coverage","render","restore","configure_tokenizer","open_reader","render_baseline")
-__version__="4.0.0"
+__version__="4.1.0"

@@ -12,7 +12,7 @@ import numpy as np
 HERE=Path(__file__).resolve().parent
 VERSION="v2-span-content-focus-1"
 SPAN_SHA="c08b014663afbbf938a0dd372d5b0edcee35f2fffebb31c0bc010a232ba18158"
-FROZEN_SHA="855b595165ba56cbe6d1acd63b47143a67eefa02e6921c29ff68b94797a839fb"
+FROZEN_SHA="a5b17d8ae833fd5641a2dca928f0a64cae845980dc9bb9f1289c65240f3ebe30"
 
 
 def require(condition,message):

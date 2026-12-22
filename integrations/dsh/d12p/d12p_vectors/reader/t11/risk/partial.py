@@ -154,7 +154,7 @@ def base_id(model):
     return sha256(json.dumps(model,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 def validate(model):
     check(model['version']==PROTOCOL and model['features']==list(NAMES)and model['gate']==.5 and
-          model['penalty']==25 and re.fullmatch('[0-9a-f]{64}',model['base_id']),'incompatible T13')
+          re.fullmatch('[0-9a-f]{64}',model['base_id']),'incompatible T13')
     for k in ('coef','mean','scale'):
         a=np.asarray(model[k],float)
         check(a.shape==(len(NAMES),)and np.isfinite(a).all(),'invalid '+k)

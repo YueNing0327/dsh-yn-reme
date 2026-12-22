@@ -126,7 +126,7 @@ def features(base,blocks,vectors):
 def validate(model,held=None):
     require(model["version"]==VERSION and model["features"]==list(COLUMNS),"wrong model schema")
     require(model["encoder_weight_sha256"]==ENCODER and model["dim"]==WIDTH,"encoder mismatch")
-    require(model["usage"]==("development_only"if held is None else "oof"),"wrong role")
+    require(model["usage"]==("new_history"if held is None else "oof"),"wrong role")
     require(model["excluded"]==([]if held is None else [held]),"wrong fold")
     require(model["rate"]==.1 and len(model["trees"])==72,"wrong model size")
     for nodes in model["trees"]:

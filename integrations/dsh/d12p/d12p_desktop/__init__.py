@@ -2,7 +2,7 @@
 from .packet import enhance_packet
 
 __all__ = ("enhance_packet", "install")
-__version__ = "4.0.0"
+__version__ = "4.1.0"
 
 
 def install(app, *, domain, memory_root, authorize, provider=None, timeout=5.0):

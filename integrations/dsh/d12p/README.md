@@ -2,9 +2,9 @@
 
 这个可选模块在宿主检索后处理一份已授权的记忆上下文。它核对同一件事的修改和取消记录，检查证据是否充足，必要时补入带出处的用户原话。符合日期条件的事项才会显示在回答上下文中。模块本身不推送提醒、不写入历史，也不代替宿主生成最终回答。
 
-**开箱试用**只需要 Python 3.11 或更高版本。公开源码包含事务关联、日期候选、读取器、向量接口和宿主适配。完整研究配置还需要 21 份单独授权的参数文件、分词词表和本地嵌入服务。这些文件和服务由安装者提供。未装参数时，读取器保留传入的原始上下文，返回 `weights_unavailable`。
+**开箱试用**只需要 Python 3.11 或更高版本。4.1 的源码和 wheel 均包含 [21 份 D12P 推理参数](d12p_vectors/external_weights.json)，无需另行索取。完整语义读取还需安装推理依赖、自备 cl100k_base 词表并配置本地 Qwen3-Embedding-4B 服务。参数缺失或校验失败时返回原始上下文，原因是 `weights_unavailable`。
 
-This optional desktop reader traces updates to their original messages and can show verified date cues. The offline demo uses fictional records. The public source includes a checked fallback and separate import tools for authorized weights. It contains no model checkpoints, conversations, or embedding caches. See the [reader API](d12p_full_date/README.md) and [local model setup](d12p_vectors/README.md).
+The source bundle and wheel include the 21 D12P inference parameter files. No embedding model, tokenizer vocabulary, training data or training pipeline is included. See the [reader API](d12p_full_date/README.md) and [local service setup](d12p_vectors/README.md).
 
 ## 本地试用
 
@@ -17,11 +17,11 @@ python -I -S -B -X utf8 verify.py
 
 示例中的摄影课从周三改到周五，第 2 条记录会指回第 1 条。第 3 条是归还折叠椅的提醒，只在约定当天成为日期候选。提前一天、已展示或撤回的情况下，候选为空。输出最后的 `reader` 段说明完整读取器实际走了哪条路径。日期候选和最终展示分开统计。
 
-`verify.py` 检查 [公开文件清单](PUBLIC.json)，复制清单中的文件到临时目录，并在禁用联网、没有研究权重的情况下运行合成测试。此命令可直接用作 CI 检查。标准库模式会跳过需要 PyYAML 或分词词表的测试。设置好可信词表并安装推理依赖后，可另运行 `python -I -B -X utf8 verify.py --with-tokenizer` 执行全部检查。
+`verify.py` 检查 [公开文件清单](PUBLIC.json)，复制清单中的文件到临时目录，并在禁用联网的情况下校验推理权重并运行合成测试。此命令可直接用作 CI 检查。标准库模式会跳过需要 PyYAML 或分词词表的测试。设置好可信词表并安装推理依赖后，可另运行 `python -I -B -X utf8 verify.py --with-tokenizer` 执行全部检查。
 
 ## 安装到隔离环境
 
-先进入本分支的 `integrations/dsh/d12p` 目录，在准备使用的独立 Python 环境中运行以下命令。导出目录必须不存在。请在安装权重前完成打包。
+先进入本分支的 `integrations/dsh/d12p` 目录，在准备使用的独立 Python 环境中运行以下命令。导出目录必须不存在。从 4.0 升级请用新环境，不要混用旧参数文件。
 
 ```console
 python -I -S -B -X utf8 verify.py --export ../../../../d12p-public
@@ -36,16 +36,11 @@ python -m pip wheel --no-index --no-build-isolation --no-deps --wheel-dir ../../
 
 ### 显式加载本地资源
 
-1. 在源码目录以外，切换到刚才安装的 Python 环境。已有本地授权参数时，将下面命令中的 `SOURCE` 替换为含 `core`、`t06`、`t11` 的参数目录。导入器先检查 [21 个文件的相对路径、长度和 SHA-256](d12p_vectors/external_weights.json)，不覆盖冲突文件。校验值用于标识参数，不授予使用或再分发许可。
+1. 在源码目录以外，切换到安装好的 Python 环境，运行 `python -m d12p_vectors.weights verify`。应显示 21 个文件全部通过校验。无需先执行 install。
 2. 将 `D12P_CL100K_PATH` 指向已有的 `cl100k_base` 词表，或用 `TIKTOKEN_CACHE_DIR` 指定可信缓存目录。读取器只接受校验一致的词表。
 3. 如需语义检索，为每个授权域配置独立的本地向量适配器。默认适配器连接回环地址上的 Qwen3-Embedding-4B 服务，要求返回 1,024 维归一化向量。使用前核对本地服务及其日志策略。详见[服务接口与分段规则](d12p_vectors/README.md)。
 
-```console
-python -m d12p_vectors.weights install SOURCE
-python -m d12p_vectors.weights verify
-```
-
-没有授权参数时可一直使用离线示例，或只使用[事务关联](d12p_links/README.md)等不依赖权重的模块。完整读取路径需要外部资源就绪。已安装参数的环境和运行时缓存应始终留在本地。
+用 `python -B -S -X utf8 demo.py` 时只有标准库，能看到事务关联、日期候选和原文回退（`tokenizer_or_runtime_unavailable`）。安装推理依赖并配置词表后，运行 `python -B -X utf8 demo.py` 可在关闭向量的模式下验证 `full_date`。桌面语义检索还需接入前述向量服务。
 
 ## 启动与回退
 
@@ -77,4 +72,4 @@ finally:
 
 ## 许可
 
-本分支的新增代码采用 [Apache-2.0](LICENSE)。[第三方说明](d12p_full_date/NOTICE)列出保留的源码归属和修改范围，包括 [TwinWake](licenses/TwinWake-MIT.txt)、[农历数据](d12p_full_date/clockwork/calendar_zh/calendar_data.py)、tiktoken 和[辅助读取逻辑](d12p_vectors/reader/t11/Ornn-LICENSE.txt)的 MIT 声明。另行获取的模型、词表和数据各自遵循其来源许可。
+本项目自研代码及随附的 21 份推理参数采用 [MITNC-1.0](LICENSE)，不改变上游组件的许可。[第三方说明](d12p_full_date/NOTICE)列出保留的源码归属和修改范围，包括 [TwinWake](licenses/TwinWake-MIT.txt)、[农历数据](d12p_full_date/clockwork/calendar_zh/calendar_data.py)、tiktoken 和[辅助读取逻辑](d12p_vectors/reader/t11/Ornn-LICENSE.txt)的 MIT 声明。另行获取的模型、词表和数据各自遵循其来源许可。

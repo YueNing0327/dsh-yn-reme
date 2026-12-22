@@ -4,9 +4,9 @@ This adapter calls an existing loopback-only Qwen3-Embedding-4B service. It does
 
 ## Local checkpoint verification
 
-The public code excludes the reader's 21 trained or calibrated parameter files, all embedding weights, training records, service logs and vector caches. An authorized local copy of the exact parameter set is required for full model inference. A matching checksum confirms file identity. It does not grant a license. Earlier training materials include Ornn, LoCoMo and separately controlled research examples. Do not redistribute the private parameter pack.
+The source bundle and wheel include [21 D12P inference files](external_weights.json) under `reader/`. The manifest name is retained for compatibility. The files are covered by the package's MITNC-1.0 notice. This does not relicense Ornn code or external models.
 
-To check an existing installation, run `python -m d12p_vectors.weights verify`. To import existing authorized files, run `python -m d12p_vectors.weights install SOURCE`, replacing SOURCE with the local reader directory that contains core, t06 and t11. This copies only the exact JSON files listed in [external_weights.json](external_weights.json). It verifies all inputs before copying and refuses to overwrite a different destination file. Run the command from the environment that owns the installed package, outside any public source tree. Never package that local installation for redistribution.
+Run `python -m d12p_vectors.weights verify`. No initial import is required. Use a clean environment when upgrading from 4.0; older external files are not byte-compatible. For offline repair, `python -m d12p_vectors.weights install SOURCE` accepts the matching 4.1 `reader` directory and adds missing files only. It checks each input before copying and never replaces conflicting content. If a file is damaged, reinstall the clean wheel.
 
 ## Embedding contract
 

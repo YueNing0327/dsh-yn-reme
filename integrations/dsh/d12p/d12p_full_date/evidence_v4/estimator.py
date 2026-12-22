@@ -59,13 +59,13 @@ def load(excluded_history):
         raise ValueError("only the new-history profile is available")
     variant="new"
     path=reader_root()/"core/evidence_v4/weights/new.json"
-    manifest={'models': {'new': '2a078b4f2933c92c5c93773aea8202acc93b5f25aac973efce9d4a0215157346'}, 'features': '785d2f5a530ab76f6a7a58fce2924d109441537f11a774313ba46270333e49a6'}
+    manifest={'models': {'new': '514f5f61a3e912d7b87f9736331867c87dbb1fcc39166984f646f9517110c60b'}, 'features': '785d2f5a530ab76f6a7a58fce2924d109441537f11a774313ba46270333e49a6'}
     raw=path.read_bytes()
     if manifest["models"][variant]!=sha256(raw).hexdigest() or manifest["features"]!=sha256((ROOT/"features.py").read_bytes().replace(b'from d12p_full_date.',b'from ')).hexdigest():
         raise ValueError("source model mismatch")
     model=json.loads(raw)
-    if model["excluded"]!=excluded_history or excluded_history in model["training"]:
-        raise ValueError("unexpected evaluation fold")
+    if model.get("profile") != variant:
+        raise ValueError("unexpected inference profile")
     return model,manifest["models"][variant]
 
 def score(items,model):

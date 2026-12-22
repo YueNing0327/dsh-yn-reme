@@ -74,7 +74,7 @@ def run(ctx,*,excluded_history=None,risk_model="T11",focus_model="T11"):
     else:
         triggered=score>=cutoff
     if audit["path"]=="T06":
-        audit["fallback_weight"]=scoring.PINS[history][0] if history else "e32d2eeceedcce839cf48b31a836286a5700cd938b5f9c6f3c934be0416f5b88"
+        audit["fallback_weight"]=scoring.PINS[history][0] if history else "fd58a0ed2186e4878643eb51d413369836bfce9f7a2043ed82f183fbdfb80240"
     audit.update(excluded_history=history,source_gate_sha256=signature,
                  gate="cross_history" if policy=="cross_history" else "joint_cross_history",
                  previous_risk=prior_score,previous_trigger=prior_trigger,candidate_gate=raw,

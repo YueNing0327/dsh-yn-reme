@@ -1,4 +1,42 @@
 {
+  "bundled_core_models": {
+    "evidence/calibration.json": {
+      "bundled": true,
+      "license": "LicenseRef-MITNC-1.0",
+      "origin": "Calibrated confidence thresholds",
+      "sha256": "dd70ff37467e9c3c938edc5c866882edc5cd0de63cedc890df2127cb9a12243d"
+    },
+    "evidence/model.json": {
+      "bundled": true,
+      "license": "LicenseRef-MITNC-1.0",
+      "origin": "Initial lightweight scoring parameters",
+      "sha256": "46c97db457f9d0c6a75ee351b9b503279a748e3e169787acb9abc82ac0bc9511"
+    },
+    "evidence_v2/contrast_model.json": {
+      "bundled": true,
+      "license": "LicenseRef-MITNC-1.0",
+      "origin": "Candidate contrast estimator",
+      "sha256": "5b1953f76bceadfb6f6be5e8d57eeba094295f970db9aebe38e41da218a654f8"
+    },
+    "evidence_v3/adaptive.json": {
+      "bundled": true,
+      "license": "LicenseRef-MITNC-1.0",
+      "origin": "Candidate-count calibration",
+      "sha256": "2e1706b7a6475eb9836f4732d16fec5436e607a2014d56252c96e7ee411d73e4"
+    },
+    "evidence_v3/model.json": {
+      "bundled": true,
+      "license": "LicenseRef-MITNC-1.0",
+      "origin": "Semantic gap estimator",
+      "sha256": "02b53ace06f6a36530931603d5123d530342d7371a44b665d967ad50f85174aa"
+    },
+    "evidence_v4/weights/new.json": {
+      "bundled": true,
+      "license": "LicenseRef-MITNC-1.0",
+      "origin": "New-history confidence estimator",
+      "sha256": "514f5f61a3e912d7b87f9736331867c87dbb1fcc39166984f646f9517110c60b"
+    }
+  },
   "date_layer_sha256": "d903030c4d9e22e2d3944ea2959b621ac909003dd9c2d9eba5be77d99bd936ea",
   "default": "full_date",
   "dependencies": [
@@ -15,59 +53,21 @@
     "examples": false,
     "training_labels": false,
     "vectors": false,
-    "weights": false
-  },
-  "external_required_models": {
-    "evidence/calibration.json": {
-      "bundled": false,
-      "license": "separate authorization required",
-      "origin": "Calibrated confidence thresholds",
-      "sha256": "cd27e41045ec6485bfe7a4877c8eaaf719542f84378d20ab61d357e55e217360"
-    },
-    "evidence/model.json": {
-      "bundled": false,
-      "license": "separate authorization required",
-      "origin": "Initial lightweight scoring parameters",
-      "sha256": "46c97db457f9d0c6a75ee351b9b503279a748e3e169787acb9abc82ac0bc9511"
-    },
-    "evidence_v2/contrast_model.json": {
-      "bundled": false,
-      "license": "separate authorization required",
-      "origin": "Candidate contrast estimator",
-      "sha256": "1388089ff9e55fa5942cf3260ae513f57b1b33fad55d75f71963a5bcaafb61ae"
-    },
-    "evidence_v3/adaptive.json": {
-      "bundled": false,
-      "license": "separate authorization required",
-      "origin": "Candidate-count calibration",
-      "sha256": "e69053bcc100b99599372962fa790c1a5ba532959a12fe59b59e668898da2e15"
-    },
-    "evidence_v3/model.json": {
-      "bundled": false,
-      "license": "separate authorization required",
-      "origin": "Semantic gap estimator",
-      "sha256": "6b623bad82cee6b6973296360dc8be982b4c1a3c99bc2018a0f5ee910687679f"
-    },
-    "evidence_v4/weights/new.json": {
-      "bundled": false,
-      "license": "separate authorization required",
-      "origin": "New-history confidence estimator",
-      "sha256": "2a078b4f2933c92c5c93773aea8202acc93b5f25aac973efce9d4a0215157346"
-    }
+    "weights": true
   },
   "files": {
     "NOTICE": {
-      "bytes": 14458,
+      "bytes": 14593,
       "license": "MIT AND Apache-2.0",
-      "sha256": "33196295544adeed325e57640ff86bac88505f071fc0f38f1d62ce199616d182",
+      "sha256": "c4bdc7bc4044802993beda8ef6eacbf03ef18471015bf50d7a8d63cea58f4d35",
       "source": {
         "origin": "D12P portable integration"
       }
     },
     "README.md": {
-      "bytes": 5132,
+      "bytes": 5015,
       "license": "Apache-2.0",
-      "sha256": "3ad718bdd46983034ab5b74c0e059632e56bec081b88e2f6a678420e478d5bbd",
+      "sha256": "9360b7016b599a75495e0892fac785b6f25011684e324f4b2bdde696d33725c0",
       "source": {
         "origin": "D12P portable integration"
       }
@@ -75,7 +75,7 @@
     "__init__.py": {
       "bytes": 380,
       "license": "Apache-2.0",
-      "sha256": "e9b77c427a1f09d5a8de4a4414de4ee000dc34ee09aa39e1ace9df707ab41632",
+      "sha256": "43ab7540622481f82c32e35db7c73366555a5427ae66bea0ad23836e55ef8670",
       "source": {
         "origin": "D12P portable integration"
       }
@@ -301,7 +301,7 @@
     "evidence/legacy.py": {
       "bytes": 4013,
       "license": "Apache-2.0",
-      "sha256": "0f52bd93217f8c97be30543981bb50913db99a7f1cecc3e31b82c30026861822",
+      "sha256": "716dff6b681f0ca83a71fae046a7191344b16d263b6bd3f252132321a6b0e1af",
       "source": {
         "origin": "D12P frozen new-history reader",
         "source_hash": "85882dfd7569799dfccf3de009dff04e45c7791f2ca4d68fc046001a662d11a7"
@@ -337,7 +337,7 @@
     "evidence_v2/legacy.py": {
       "bytes": 3308,
       "license": "Apache-2.0",
-      "sha256": "58baf8fbd5bcfdd3318db696afcb26853fd17efa182c1256ab7633931d4ff33f",
+      "sha256": "511b23b7faced5ddcde95610275699111c051538b0e57bb72d785899e72a0624",
       "source": {
         "origin": "D12P frozen new-history reader",
         "source_hash": "ac11f1bf32194af1c1f1c5bd2a5d92292c35e721d039111a22d82a153e2193e5"
@@ -371,9 +371,9 @@
       }
     },
     "evidence_v3/adaptive.py": {
-      "bytes": 2109,
+      "bytes": 2110,
       "license": "Apache-2.0",
-      "sha256": "51fba68749c33115bd6d8814f5dff583e588dd2b6ecac4d71c6b3ed9cc34e916",
+      "sha256": "2804092e38b88802f7b547590d27294595807ffbabeb13042456d2d4d7f10643",
       "source": {
         "origin": "D12P frozen new-history reader",
         "source_hash": "28621cf4f628e59fffa5bec74e17cf05d68473e22e626e95e0ede0a430e22032"
@@ -382,7 +382,7 @@
     "evidence_v3/legacy.py": {
       "bytes": 4308,
       "license": "Apache-2.0",
-      "sha256": "15c535e07f4122216b3f34feb0f36052f1a3d9bf1914edfac7d21a1cdaa444b5",
+      "sha256": "c95699592475e0f9f4d742fb85d5acfb7a8c01c96fee99484cada2112a618345",
       "source": {
         "origin": "D12P frozen new-history reader",
         "source_hash": "e6efa68995468392c85c8c1110904691c2f3baa9f318672143f6cd9c12214fe6"
@@ -391,7 +391,7 @@
     "evidence_v3/model.py": {
       "bytes": 1419,
       "license": "Apache-2.0",
-      "sha256": "ed043c229025f20ce22b2d817d5f3d6479872cb761361b94ce18bafcbaaa5c39",
+      "sha256": "bc632997f8003dbc13e7f6c80b9a7d7a324766afa40b732a941dd54e13d229ac",
       "source": {
         "origin": "D12P frozen new-history reader",
         "source_hash": "2b120125ac68397c559b742a42d8562bd23044a503b4c11adceec6efd5f7c406"
@@ -416,9 +416,9 @@
       }
     },
     "evidence_v4/estimator.py": {
-      "bytes": 4018,
+      "bytes": 3975,
       "license": "Apache-2.0",
-      "sha256": "41496d4f3d8ad71c7fb805b5579a123d4c695e93b24678909da4e0c890fe9220",
+      "sha256": "e421145b00a7b744a497cea0ff098299bd562a43a732b07681648ea2e1119d65",
       "source": {
         "origin": "D12P frozen new-history reader",
         "source_hash": "30bf6415619b4f9a4a390a0cb396df14ac05bbe04d4c0be4a8fd771ceafcb5cf"
@@ -436,7 +436,7 @@
     "evidence_v4/legacy.py": {
       "bytes": 5403,
       "license": "Apache-2.0",
-      "sha256": "8173997431f7e6312ac9705b0e546fdef10fc5b818a7f98d31e651f8d81664f9",
+      "sha256": "f98f2e30512ce4a6f22118465ab54e10fbb29ff74d86d99d872f8f3cd2387d3b",
       "source": {
         "origin": "D12P frozen new-history reader",
         "source_hash": "afef143e568a89ac7149bd567aab99021e3f2d212ed4171e2424c9e9848dad0d"
@@ -885,6 +885,6 @@
   "frozen_parent_sha256": "cc5960ec80f68d7551644247a5b93ee315aae9968507763a92abbd2cf4269604",
   "new_history_profile_sha256": "1a711ff32fe8a4b9ea58050a1f917cbbb3103ce589ce9d80377911f1fd2faed8",
   "package": "d12p_full_date",
-  "parameter_source": "local-authorized-only",
-  "version": "4.0.0"
+  "parameter_source": "bundled-inference",
+  "version": "4.1.0"
 }

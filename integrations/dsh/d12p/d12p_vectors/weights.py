@@ -1,4 +1,4 @@
-"""Install and verify separately authorized local JSON weights. No downloads and no executable imports."""
+"""Verify or restore bundled D12P inference parameters. No downloads and no executable imports."""
 from __future__ import annotations
 
 import argparse
@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 
 PACKAGE=Path(__file__).resolve().parent
-MANIFEST_SHA256="67296641ea687d2819a175f923529301f13ad1f3eb355600b5b196db7259c4ec"
+MANIFEST_SHA256="42d9707f8e9512c320aa47aedadae188b7b1eb62050779287ee6d0ca9757b724"
 
 class WeightsUnavailable(RuntimeError):
     """The complete approved checkpoint set is absent or unverified."""
@@ -88,10 +88,10 @@ def install(source) -> int:
     return len(destinations)
 
 def main():
-    parser=argparse.ArgumentParser(description="Verify or import authorized local D12P weights. No download is performed.")
+    parser=argparse.ArgumentParser(description="Verify or restore bundled D12P inference parameters. No download is performed.")
     commands=parser.add_subparsers(dest="command",required=True)
     commands.add_parser("verify",help="verify all local weights")
-    incoming=commands.add_parser("install",help="import an independently licensed checkpoint set")
+    incoming=commands.add_parser("install",help="restore absent parameters from the same release")
     incoming.add_argument("source",help="local reader folder containing core, t06 and t11")
     args=parser.parse_args()
     try:

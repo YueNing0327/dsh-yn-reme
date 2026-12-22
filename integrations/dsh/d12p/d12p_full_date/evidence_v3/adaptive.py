@@ -47,12 +47,12 @@ def reference_score(summary,size,study,method):
 @cache
 def load():
     raw=(reader_root() / "core" / "evidence_v3" / "adaptive.json").read_bytes()
-    if sha256(raw).hexdigest()!='e69053bcc100b99599372962fa790c1a5ba532959a12fe59b59e668898da2e15':
+    if sha256(raw).hexdigest()!='2e1706b7a6475eb9836f4732d16fec5436e607a2014d56252c96e7ee411d73e4':
         raise ValueError("calibration mismatch")
     package=json.loads(raw)
-    if package["base_model"]!='6b623bad82cee6b6973296360dc8be982b4c1a3c99bc2018a0f5ee910687679f':
+    if package["base_model"]!='02b53ace06f6a36530931603d5123d530342d7371a44b665d967ad50f85174aa':
         raise ValueError("base evidence model changed")
-    return package["study"]
+    return package["tables"]
 
 def evaluate(raw,method="hybrid"):
     return reference_score(summaries(raw),len(raw),load(),method)

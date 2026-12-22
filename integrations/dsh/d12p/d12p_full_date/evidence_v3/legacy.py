@@ -18,7 +18,7 @@ def run(ctx,*,excluded_history=None,risk_model="T11",focus_model="T11"):
     audit=result["audit"]
     audit["excluded_history"]=history
     if audit["path"]=="T06":
-        audit["fallback_weight"]=old_models.PINS[history][0] if history else "e32d2eeceedcce839cf48b31a836286a5700cd938b5f9c6f3c934be0416f5b88"
+        audit["fallback_weight"]=old_models.PINS[history][0] if history else "fd58a0ed2186e4878643eb51d413369836bfce9f7a2043ed82f183fbdfb80240"
     result["coverage"]={}
     audit.update(previous_gate=audit["gate"],previous_trigger=result["insufficient"],previous_risk=result["risk"],
                  evidence_policy=policy)

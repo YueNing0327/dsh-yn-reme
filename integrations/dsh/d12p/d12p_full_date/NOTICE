@@ -3,9 +3,10 @@ D12P full-date memory reader
 Project-owned reader sources are supplied under the repository MIT + NO CLAUDE License (MITNC-1.0; SPDX: LicenseRef-MITNC-1.0; Copyright (c) 2026 YueNing0327).
 The implementation adapts the existing D12P source formatting, local relevance
 signals, source-backed calendar rules and question-time evidence filtering.
-Portable integration changes include package-scoped imports, externalized model
+Portable integration changes include package-scoped imports, bundled inference
 parameters, locally configured token counting, and reversible date display.
-This package does not grant rights to model parameters or training materials.
+The bundled Steno inference parameters are covered by MITNC-1.0.
+No rights in separately obtained resources are granted by this package.
 
 ReMe is used under the Apache License, Version 2.0.
 TwinWake's relative date handling was adapted to work on isolated source spans.

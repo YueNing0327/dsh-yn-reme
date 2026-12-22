@@ -64,7 +64,8 @@ licenses, including:
 - TwinWake vendored library (`**/upstream/vendor/twinwake/**`):
   MIT License — Copyright (c) 2026 TwinWake Contributors
   (see `reme/twinwake/LICENSE` and `integrations/dsh/d12p/licenses/TwinWake-MIT.txt`)
-- Ornn (`integrations/dsh/d12p/d12p_vectors/reader/t11/`):
+- Ornn upstream code in `integrations/dsh/d12p/d12p_vectors/reader/t11/`
+  (not the Steno inference weights listed in d12p_vectors/external_weights.json):
   MIT License — Copyright (c) 2026 Ornn8
   (see `integrations/dsh/d12p/d12p_vectors/reader/t11/Ornn-LICENSE.txt`)
 - `lunar-python` calendar data & `tiktoken` regex excerpt:

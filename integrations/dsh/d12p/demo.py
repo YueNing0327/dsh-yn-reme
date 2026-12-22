@@ -81,8 +81,9 @@ def calendar_preview() -> dict:
 
 def demonstrate() -> dict:
     packet = linked_packet()
+    requested = "full_date"
     with open_reader(vector_mode="off") as read:
-        result = read(packet)
+        result = read(packet, arm=requested)
     sources = {node["id"]: node["source_ids"] for node in packet["nodes"]}
     return {
         "originals": {turn["id"]: turn["user"] for turn in packet["turns"]},
@@ -97,9 +98,9 @@ def demonstrate() -> dict:
         ],
         "calendar_candidate_turns": calendar_preview(),
         "reader": {
-            "requested": result["audit"]["requested_arm"],
+            "requested": requested,
             "active": result["arm"],
-            "reason": result["audit"]["reason"],
+            "reason": result["audit"].get("reason"),
             "added_turns": result["added"],
             "original_preserved": result["memory"].encode("utf-8") == packet["memory"].encode("utf-8"),
         },

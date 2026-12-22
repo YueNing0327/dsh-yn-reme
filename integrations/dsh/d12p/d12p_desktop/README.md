@@ -1,8 +1,8 @@
 # Single-domain ReMe search integration
 
 Install the reader package with its dependencies in the same Python environment
-as the matching ReMe host. Provision a verified local cl100k vocabulary and
-authorized model files separately. The public package carries no trained weights.
+as the matching ReMe host. D12P 4.1 includes the inference parameters.
+Provide the verified cl100k vocabulary and local embedding service separately.
 Use the normal authenticated service. This adapter adds no endpoint or model-facing
 permission parameters.
 

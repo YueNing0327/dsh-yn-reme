@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dsh-d12p-reader"
-version = "4.0.0"
+version = "4.1.0"
 description = "Local, source-backed memory reader for desktop ReMe hosts"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -30,4 +30,29 @@ include = ["d12p_*"]
 [tool.setuptools.package-data]
 "*" = ["README.md", "public_manifest.json"]
 d12p_full_date = ["NOTICE"]
-d12p_vectors = ["external_weights.json", "reader/t11/files.json", "reader/t11/Ornn-LICENSE.txt"]
+d12p_vectors = [
+  "external_weights.json",
+  "reader/t11/files.json",
+  "reader/t11/Ornn-LICENSE.txt",
+  "reader/core/evidence/calibration.json",
+  "reader/core/evidence/model.json",
+  "reader/core/evidence_v2/contrast_model.json",
+  "reader/core/evidence_v3/adaptive.json",
+  "reader/core/evidence_v3/model.json",
+  "reader/core/evidence_v4/weights/new.json",
+  "reader/t06/run/models/full.json",
+  "reader/t11/focus/F10.json",
+  "reader/t11/focus/F11.json",
+  "reader/t11/focus/P10.json",
+  "reader/t11/focus/P11.json",
+  "reader/t11/focus/T10.json",
+  "reader/t11/focus/T11.json",
+  "reader/t11/focus/retained.json",
+  "reader/t11/risk/F10.json",
+  "reader/t11/risk/F11.json",
+  "reader/t11/risk/P10.json",
+  "reader/t11/risk/P11.json",
+  "reader/t11/risk/T10.json",
+  "reader/t11/risk/T11.json",
+  "reader/t11/risk/partial.json",
+]

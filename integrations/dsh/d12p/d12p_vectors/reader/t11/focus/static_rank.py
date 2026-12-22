@@ -33,7 +33,7 @@ def _module(name,digest):
     return module
 
 
-adapter=_module("span_rank.py","c6853fb226e94c1c22055c2c1ecc6ab99584c2f2ed1332db96ab6cabd6cf7648")
+adapter=_module("span_rank.py","8a2734a06ade20cba0e79075bc0bc081287ab9f4234dc0e1717dad3610286e07")
 project=_module("project.py","7872fa78f3600d93a62e8b817d1636ba619d16b46607287834d4da3207d8e200").project
 ranker=adapter.frozen
 ENCODER=adapter.ENCODER

@@ -1,7 +1,8 @@
 MIT + NO CLAUDE License (MITNC-1.0) & Third-Party Notice for dsh-d12p-reader
 ============================================================================
 
-Project-owned source code and documentation in `integrations/dsh/d12p/`
+Project-owned code, documentation and the 21 inference parameter files
+listed in `d12p_vectors/external_weights.json` in `integrations/dsh/d12p/`
 (Copyright (c) 2026 YueNing0327) are licensed under the MIT + NO CLAUDE
 License (`MITNC-1.0`, SPDX: `LicenseRef-MITNC-1.0`), matching the repository
 root `LICENSE-MITNC`.
@@ -9,7 +10,7 @@ root `LICENSE-MITNC`.
 Third-party and upstream components referenced or bundled within this package
 remain under their respective original licenses:
 - TwinWake: MIT License (see `licenses/TwinWake-MIT.txt`)
-- Ornn: MIT License (see `d12p_vectors/reader/t11/Ornn-LICENSE.txt`)
+- Ornn upstream code (not Steno inference parameters): MIT License (see `d12p_vectors/reader/t11/Ornn-LICENSE.txt`)
 - lunar-python calendar data & tiktoken regex excerpt: MIT License
   (see `d12p_full_date/NOTICE`)
 - Upstream ReMe components: Apache License 2.0 (see repository root

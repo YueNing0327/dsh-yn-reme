@@ -5,9 +5,8 @@ import numpy as np
 
 HERE=Path(__file__).resolve().parent
 VERSION="v2-t11-residual-1"
-T11_FULL="272e2ad418ea8d0aea4fc26b9b5d64ed54439cead1064b9975b9e27c49b8b33f"
-PARAMS=dict(trees=24,depth=3,bins=32,rate=.05,l2=1.,min_rows=20,min_hessian=.2,min_gain=1e-12,leaf_limit=1.)
-PENALTY=.05
+T11_FULL="c0692951b1032b84a239b9e01908c6ad5a979875a615c0a3315f49dfc31be0dc"
+RESIDUAL_RATE=.05
 
 
 def require(value,why):
@@ -30,8 +29,8 @@ def _module(name,digest):
     return mod
 
 
-base_api=_module("span_rank.py","c6853fb226e94c1c22055c2c1ecc6ab99584c2f2ed1332db96ab6cabd6cf7648")
-static_api=_module("static_rank.py","69507590648e40114b68c7c2590a06ca8072ed8d89b0bcc1484c7ecadbc5cbda")
+base_api=_module("span_rank.py","8a2734a06ade20cba0e79075bc0bc081287ab9f4234dc0e1717dad3610286e07")
+static_api=_module("static_rank.py","e6e70bacd7fb3b0c88bf6c7bb640443170a23a75e231a98cd20c76516659d95a")
 frozen=base_api.frozen
 COLUMNS=frozen.COLUMNS
 ENCODER=frozen.ENCODER
@@ -43,12 +42,12 @@ static_inputs=static_api.inputs
 def validate(model,held=None,*,base_sha256=None):
     require(type(model)is dict and model["version"]==VERSION and model["features"]==list(COLUMNS),"protocol")
     require(model["encoder_weight_sha256"]==ENCODER and model["dim"]==WIDTH,"encoder")
-    require(model["usage"]==("development_only"if held is None else"oof")and
+    require(model["usage"]==("new_history"if held is None else"oof")and
             model["excluded"]==([]if held is None else[held]),"wrong evaluation role")
-    require(model["parameters"]==PARAMS and model["penalty"]==PENALTY,"wrong residual parameters")
+    require(model["rate"]==RESIDUAL_RATE,"wrong residual parameters")
     original=model["base"]
     if held is None:
-        require(base_sha256 in (None,T11_FULL),"unexpected development base")
+        require(base_sha256 in (None,T11_FULL),"unexpected new-history base")
         base_sha256=T11_FULL
     require(model["base_sha256"]==base_sha256==sha(canonical(original)),"unverified T11 model")
     reference_held=next(iter(original["excluded"]),None)
@@ -89,7 +88,7 @@ def load_model(file=None,expected_sha256=None):
 
 def _scores(model,x):
     baseline=frozen._scores(model["base"],x)
-    adjust=frozen._scores(dict(trees=model["residual"],rate=model["parameters"]["rate"]),x)
+    adjust=frozen._scores(dict(trees=model["residual"],rate=model["rate"]),x)
     require(all(abs(v)<=1.2000000001 for v in adjust),"residual out of bounds")
     return [a+b for a,b in zip(baseline,adjust,strict=True)]
 

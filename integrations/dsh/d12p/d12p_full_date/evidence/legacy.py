@@ -26,7 +26,7 @@ def t06(history):
     base=protocol.checked(RISK/"risk.py","9d95dd918047b61a24da948eb864f02f04fd7254fedf8ebeefe852ccc2a73972")
     require(history is None,"new histories only")
     path=RISK/"run/models/full.json"
-    expected=PINS[history][0] if history else "e32d2eeceedcce839cf48b31a836286a5700cd938b5f9c6f3c934be0416f5b88"
+    expected=PINS[history][0] if history else "fd58a0ed2186e4878643eb51d413369836bfce9f7a2043ed82f183fbdfb80240"
     pinned_json(path,expected)
     return base,base.load_model(path)
 

@@ -1,3 +1,5 @@
 dist/
 node_modules/
 package-lock.json
+# Exact file hashes are verified by d12p/verify.py.
+d12p/
