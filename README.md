@@ -58,4 +58,12 @@
 
 本项目所说的「本地优先」，指用户可以在本地持有和管理记忆文件。自动整理等操作可能调用你配置的模型服务。对话内容是否离开本机，取决于服务部署位置和实际配置。
 
-[项目来源与许可](./THIRD_PARTY.md)
+## 许可协议（Hybrid License）
+
+本仓库采用**混合协议**，具体范围与完整条款见根目录 [LICENSE](./LICENSE) 与 [项目来源与许可](./THIRD_PARTY.md)：
+
+- **上游 ReMe 原有部分及衍生修改**：继续遵循 [Apache License 2.0](./LICENSE-APACHE)。
+- **Steno 独立新增 / 自研部分**：采用 [MIT + NO CLAUDE License (`MITNC-1.0`)](./LICENSE-MITNC)（SPDX: `LicenseRef-MITNC-1.0`，Copyright © 2026 YueNing0327）——对除 Anthropic, PBC 及其关联方、模型与爬虫以外的所有人（含个人、商业公司及其他实验室）授予完整 MIT 许可（允许商用）。
+- **第三方内嵌组件**（如 TwinWake 上游 vendor、Ornn 等）：继续遵循各自原协议。
+
+> **License Notice (EN):** This repository is dual/hybrid-licensed. Upstream AgentScope ReMe code and its derivative modifications remain under [Apache-2.0](./LICENSE-APACHE). Original modules independently developed for Steno are licensed under the [MIT + NO CLAUDE License (`MITNC-1.0`)](./LICENSE-MITNC) (`LicenseRef-MITNC-1.0`, Copyright © 2026 YueNing0327) — permissive MIT-style terms (including commercial use) for everyone except Anthropic, PBC, its affiliates, and its models/crawlers/pipelines. See [LICENSE](./LICENSE) and [THIRD_PARTY.md](./THIRD_PARTY.md) for the exact scope and third-party notices.
