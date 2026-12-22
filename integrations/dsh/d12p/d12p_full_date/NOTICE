@@ -1,6 +1,6 @@
 D12P full-date memory reader
 
-Project-owned reader sources are supplied under the repository Apache-2.0 license.
+Project-owned reader sources are supplied under the repository MIT Non-Commercial License (MITNC; Copyright (c) 2026 YueNing0327).
 The implementation adapts the existing D12P source formatting, local relevance
 signals, source-backed calendar rules and question-time evidence filtering.
 Portable integration changes include package-scoped imports, externalized model
