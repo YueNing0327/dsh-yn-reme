@@ -13,8 +13,11 @@ from . import settings_for
 from .l4_pack import (
     clear_card as _clear_card,
     pack_l4_context,
-    render_card as _render_card,
     select_neighbors as _select_neighbors,
+)
+from .nextgen_v12.v12_bridge import (
+    is_v12_retrieval_enabled,
+    run_v12_retrieval_bridge,
 )
 from .projection import (
     Evidence,
@@ -62,7 +65,9 @@ def _source_content_hash(source: dict) -> str:
     h.update(b"|")
     h.update(str(source.get("path", "")).encode("utf-8", errors="replace"))
     h.update(b"|")
-    h.update(f"{source.get('start_line')}-{source.get('end_line')}|{source.get('turn')}|{source.get('time')}".encode("ascii"))
+    h.update(
+        f"{source.get('start_line')}-{source.get('end_line')}|{source.get('turn')}|{source.get('time')}".encode("ascii")
+    )
     for utt in source.get("utterances") or ():
         h.update(b"\x00")
         h.update(str(utt.get("speaker")).encode("ascii", errors="replace"))
@@ -85,7 +90,9 @@ def _project_chunks_cached(chunks, *, session_dir, visibility, now):
         ):
             continue
         trail = chunk.metadata.get("section_path")
-        trail_key = tuple(trail) if isinstance(trail, (tuple, list)) and all(isinstance(p, str) for p in trail) else None
+        trail_key = (
+            tuple(trail) if isinstance(trail, (tuple, list)) and all(isinstance(p, str) for p in trail) else None
+        )
         text = chunk.text or ""
         if not text.strip():
             continue
@@ -121,15 +128,15 @@ def _project_chunks_cached(chunks, *, session_dir, visibility, now):
                 if not any(entry["text"].strip() for entry in utterances):
                     cached = False
                 else:
-                    source = dict(
-                        source_id=chunk.id,
-                        path=path,
-                        start_line=chunk.start_line,
-                        end_line=chunk.end_line,
-                        turn=None,
-                        time=start_time.isoformat() if start_time is not None and start_time == end_time else None,
-                        utterances=utterances,
-                    )
+                    source = {
+                        "source_id": chunk.id,
+                        "path": path,
+                        "start_line": chunk.start_line,
+                        "end_line": chunk.end_line,
+                        "turn": None,
+                        "time": start_time.isoformat() if start_time is not None and start_time == end_time else None,
+                        "utterances": utterances,
+                    }
                     cached = (source, body, start_time, end_time, _source_content_hash(source))
             _CHUNK_PROJ_CACHE[proj_key] = cached
             if len(_CHUNK_PROJ_CACHE) > _CHUNK_PROJ_CACHE_LIMIT:
@@ -319,25 +326,17 @@ async def _scoped_retrieval(step, query, search_filter, settings, now):
     session_dir = step.config_value("session_dir")
     filter_key = _filter_cache_key(search_filter)
     vis = settings.visibility
-    vis_key = (
-        (vis.now.isoformat(), vis.cutoff_turn, vis.paths, vis.profile)
-        if vis is not None
-        else None
-    )
+    vis_key = (vis.now.isoformat(), vis.cutoff_turn, vis.paths, vis.profile) if vis is not None else None
 
     r1_opt = os.getenv("REME_TWINWAKE_R1_OPT", "1") != "0"
 
     # All bundled backends derive from LocalFileStore. Freeze membership, then
     # release the maintenance guard before invoking the selector.
-    async with store._maintenance_guard():
-        store._require_readable_index()
+    async with store._maintenance_guard():  # pylint: disable=protected-access
+        store._require_readable_index()  # pylint: disable=protected-access
         store_sig = _fast_store_snapshot_signature(store)
         cache = _snapshot_cache_for(store)
-        cache_key = (
-            (store_sig, session_dir, filter_key, vis_key, r1_opt)
-            if filter_key is not _UNHASHABLE
-            else None
-        )
+        cache_key = (store_sig, session_dir, filter_key, vis_key, r1_opt) if filter_key is not _UNHASHABLE else None
         cached = cache.get(cache_key) if cache_key is not None else None
         # For live (visibility is None) queries, reuse cached snapshot ONLY if:
         # 1) no future-dated chunk was hidden when building the snapshot,
@@ -346,11 +345,7 @@ async def _scoped_retrieval(step, query, search_filter, settings, now):
         if cached is not None and vis is None:
             built_now = cached["built_now"]
             max_ev_time = cached["max_evidence_time"]
-            if (
-                cached["has_future_chunks"]
-                or now < built_now
-                or (max_ev_time is not None and max_ev_time > now)
-            ):
+            if cached["has_future_chunks"] or now < built_now or (max_ev_time is not None and max_ev_time > now):
                 cached = None
 
         if cached is not None:
@@ -363,7 +358,7 @@ async def _scoped_retrieval(step, query, search_filter, settings, now):
             snapshot_cache_hit = True
             bm25_rebuilt = False
         else:
-            matches = store._prepare_search_filter(search_filter)
+            matches = store._prepare_search_filter(search_filter)  # pylint: disable=protected-access
             matched_chunks = [chunk for chunk in store.file_chunks.values() if matches(chunk)]
             evidence, hash_by_id = _project_chunks_cached(
                 matched_chunks,
@@ -373,9 +368,8 @@ async def _scoped_retrieval(step, query, search_filter, settings, now):
             )
             bm25_rebuilt = False
             if r1_opt:
-                all_visible_unfiltered = (
-                    len(evidence) == len(matched_chunks)
-                    and len(matched_chunks) == len(store.file_chunks)
+                all_visible_unfiltered = len(evidence) == len(matched_chunks) and len(matched_chunks) == len(
+                    store.file_chunks
                 )
                 if all_visible_unfiltered or (vis is None and len(evidence) == len(matched_chunks)):
                     if (
@@ -497,9 +491,7 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
     total_start = monotonic()
     now = settings.visibility.now if settings.visibility else datetime.now(timezone.utc)
     prepare_start = monotonic()
-    evidence, vector, keyword, fused, snapshot_meta = await _scoped_retrieval(
-        step, query, search_filter, settings, now
-    )
+    evidence, vector, keyword, fused, snapshot_meta = await _scoped_retrieval(step, query, search_filter, settings, now)
     prepare_ms = round((monotonic() - prepare_start) * 1000.0, 2)
 
     hybrid = bool(vector and keyword)
@@ -513,16 +505,14 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
     ordered_sources = snapshot_meta["ordered_sources"]
     ordered_hashes = snapshot_meta["ordered_hashes"]
     if tool_context_id:
-        _, details = step._dedupe_tool_context([], tool_context_id, 0)
-        seen = step._tool_context_store(tool_context_id)[step.SEARCH_SEEN_KEY]
+        _, details = step._dedupe_tool_context([], tool_context_id, 0)  # pylint: disable=protected-access
+        seen = step._tool_context_store(tool_context_id)[step.SEARCH_SEEN_KEY]  # pylint: disable=protected-access
         if seen:
             eligible = [key for key in eligible if key not in seen]
             evidence = {key: entry for key, entry in evidence.items() if key not in seen}
             cap = min(cap, len(eligible))
             filtered_pairs = [
-                (src, h)
-                for src, h in zip(ordered_sources, ordered_hashes)
-                if src["source_id"] not in seen
+                (src, h) for src, h in zip(ordered_sources, ordered_hashes) if src["source_id"] not in seen
             ]
             ordered_sources = [p[0] for p in filtered_pairs]
             ordered_hashes = [p[1] for p in filtered_pairs]
@@ -549,11 +539,51 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
     enhance = os.getenv("REME_TWINWAKE_ENHANCE") == "1"
     if enhance:
         enhancement = {"applied": False, "reason": "empty_candidates", "count": 0}
-    if candidate_ids:
+
+    v12_applied = False
+    v12_trace = None
+    if is_v12_retrieval_enabled():
+        q_vec = None
+        get_q_emb = getattr(step.file_store, "_get_query_embedding", None)
+        if callable(get_q_emb):
+            try:
+                q_vec = await get_q_emb(query)
+            except Exception:
+                q_vec = None
+        v12_top_k = min(limit, _MAX_SELECTED, len(evidence))
+        v12_selected, v12_trace = run_v12_retrieval_bridge(
+            query=query,
+            evidence=evidence,
+            native_selected=selected,
+            now=now,
+            top_k=v12_top_k,
+            q_vec=q_vec,
+            daily_dir=daily_dir,
+        )
+        if not v12_trace["v12_fallback"] and v12_selected:
+            selected = v12_selected
+            candidate_ids = list(v12_selected)
+            v12_applied = True
+            trace = {
+                "selection_path": "v12_retrieval",
+                "fallback_reason": None,
+                "model_called": False,
+                "timing": {
+                    "prepare_ms": prepare_ms,
+                    "bridge_ms": 0.0,
+                    "model_ms": 0.0,
+                    "v12_ms": v12_trace["latency_ms"],
+                    "snapshot_cache_hit": snapshot_meta["snapshot_cache_hit"],
+                    "bm25_rebuilt": snapshot_meta["bm25_rebuilt"],
+                },
+                "v12_retrieval": v12_trace,
+            }
+
+    if candidate_ids and not v12_applied:
         # Reserve slots inside the observed union so R18 has room to admit
         # clue matches while preserving the native leading result window.
         reserve = min(_MAX_APPEND, cap - max_selected) if min_score <= 0 else 0
-        base = candidate_ids[:cap - reserve]
+        base = candidate_ids[: cap - reserve]
         if enhance:
             order, reason = _enhance_base(query, evidence, base)
             enhancement = {"applied": order != base, "reason": reason, "count": len(base)}
@@ -564,22 +594,22 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
         try:
             from .twinwake_core import BridgeProcessError, BridgeTimeoutError, retrieve
 
-            request = dict(
-                schema_version=1,
-                request_id=request_id,
-                question=query,
-                now=now.isoformat(),
-                cutoff_turn=settings.visibility.cutoff_turn if settings.visibility else None,
-                sources=ordered_sources,
-                base_candidate_ids=base,
-                limits=dict(
-                    max_append=reserve,
-                    max_candidates=cap,
-                    max_selected=max_selected,
-                    max_model_tokens=_MODEL_TOKENS,
-                ),
-                profile=settings.visibility.profile if settings.visibility else "short",
-            )
+            request = {
+                "schema_version": 1,
+                "request_id": request_id,
+                "question": query,
+                "now": now.isoformat(),
+                "cutoff_turn": settings.visibility.cutoff_turn if settings.visibility else None,
+                "sources": ordered_sources,
+                "base_candidate_ids": base,
+                "limits": {
+                    "max_append": reserve,
+                    "max_candidates": cap,
+                    "max_selected": max_selected,
+                    "max_model_tokens": _MODEL_TOKENS,
+                },
+                "profile": settings.visibility.profile if settings.visibility else "short",
+            }
             # Bridge preparation/finalization timeout is decoupled from selector model_timeout.
             result = await retrieve(
                 request,
@@ -588,12 +618,17 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
                 bridge_timeout=bridge_timeout,
                 timing_out=bridge_timing,
             )
-            proposed, additions, from_model = (result[key] for key in (
-                "candidate_source_ids", "appended_source_ids", "selected_source_ids"))
-            if not (len(proposed) == len(set(proposed)) <= cap and proposed == base + additions
-                    and len(additions) <= reserve and set(proposed) <= evidence.keys()
-                    and len(from_model) == len(set(from_model)) <= max_selected
-                    and set(from_model) <= set(proposed)):
+            proposed, additions, from_model = (
+                result[key] for key in ("candidate_source_ids", "appended_source_ids", "selected_source_ids")
+            )
+            if not (
+                len(proposed) == len(set(proposed)) <= cap
+                and proposed == base + additions
+                and len(additions) <= reserve
+                and set(proposed) <= evidence.keys()
+                and len(from_model) == len(set(from_model)) <= max_selected
+                and set(from_model) <= set(proposed)
+            ):
                 raise ValueError("TwinWake returned evidence outside the request limits")
             candidate_ids, appended, trace = proposed, additions, dict(result["trace"])
             trace["timing"] = {
@@ -602,9 +637,7 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
                 "upserted_count": bridge_timing.get("upserted_count", 0),
                 "bridge_prepare_ms": bridge_timing.get("bridge_prepare_ms", 0.0),
                 "bridge_finalize_ms": bridge_timing.get("bridge_finalize_ms", 0.0),
-                "bridge_ms": round(
-                    bridge_timing.get("sync_ms", 0.0) + bridge_timing.get("bridge_ms", 0.0), 2
-                ),
+                "bridge_ms": round(bridge_timing.get("sync_ms", 0.0) + bridge_timing.get("bridge_ms", 0.0), 2),
                 "model_ms": bridge_timing.get("model_ms", 0.0),
                 "snapshot_cache_hit": snapshot_meta["snapshot_cache_hit"],
                 "bm25_rebuilt": snapshot_meta["bm25_rebuilt"],
@@ -642,9 +675,7 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
                 fallback_reason = "invalid_core_result"
             else:
                 fallback_reason = "core_error"
-            bridge_ms = round(
-                bridge_timing.get("sync_ms", 0.0) + bridge_timing.get("bridge_ms", 0.0), 2
-            )
+            bridge_ms = round(bridge_timing.get("sync_ms", 0.0) + bridge_timing.get("bridge_ms", 0.0), 2)
             model_ms = bridge_timing.get("model_ms", 0.0)
             # Keep logs free of request payloads or credentials while preserving diagnostic signals.
             stderr_preview = stderr_tail[-400:] if stderr_tail else ""
@@ -675,22 +706,31 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
             if stderr_preview:
                 trace["stderr_tail"] = stderr_preview
 
+    if v12_trace is not None and "v12_retrieval" not in trace:
+        trace["v12_retrieval"] = v12_trace
     if enhance:
         trace["enhancement"] = enhancement
     trace.setdefault("timing", {})["total_ms"] = round((monotonic() - total_start) * 1000.0, 2)
 
     response = step.context.response
     if details is not None:
-        _, committed = step._dedupe_tool_context([evidence[key].chunk for key in selected], tool_context_id, len(selected))
-        response.metadata["dedup"] = {**details, "skipped_seen": len(scored) - len(eligible),
-                                      "seen_after": committed["seen_after"]}
+        _, committed = step._dedupe_tool_context(  # pylint: disable=protected-access
+            [evidence[key].chunk for key in selected],
+            tool_context_id,
+            len(selected),
+        )
+        response.metadata["dedup"] = {
+            **details,
+            "skipped_seen": len(scored) - len(eligible),
+            "seen_after": committed["seen_after"],
+        }
     tz_offset_minutes = int(now.utcoffset().total_seconds() // 60) if now.utcoffset() is not None else 480
     response.answer, assembly, card = _pack(
         evidence,
         selected,
         card,
         scored,
-        lambda scores: step._format_scores(scores, hybrid),
+        lambda scores: step._format_scores(scores, hybrid),  # pylint: disable=protected-access
         tz_offset_minutes=tz_offset_minutes,
         query=query,
     )
@@ -704,13 +744,23 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
         runtime_trace=assembly.get("runtime_trace"),
         link_expansion={},
         counts={
-            "vector": len(vector), "keyword": len(keyword), "returned": len(selected), "hybrid": hybrid,
+            "vector": len(vector),
+            "keyword": len(keyword),
+            "returned": len(selected),
+            "hybrid": hybrid,
         },
-        results=[scored.get(key, evidence[key].chunk).model_dump(exclude_none=True, exclude={"embedding"})
-                 for key in selected],
+        results=[
+            scored.get(key, evidence[key].chunk).model_dump(exclude_none=True, exclude={"embedding"})
+            for key in selected
+        ],
         twinwake={
-            "request_id": request_id, "candidate_capacity": cap, "candidate_source_ids": candidate_ids,
-            "appended_source_ids": appended, "selected_source_ids": selected, "card": card, "trace": trace,
+            "request_id": request_id,
+            "candidate_capacity": cap,
+            "candidate_source_ids": candidate_ids,
+            "appended_source_ids": appended,
+            "selected_source_ids": selected,
+            "card": card,
+            "trace": trace,
         },
     )
     return response
