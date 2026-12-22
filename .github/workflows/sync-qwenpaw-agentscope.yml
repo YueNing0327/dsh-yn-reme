@@ -1,8 +1,7 @@
 name: Sync AgentScope with QwenPaw
 
+# Manual-only: upstream sync must not open pull requests on a timer.
 on:
-  schedule:
-    - cron: "30 1 * * *" # 09:30 Asia/Shanghai
   workflow_dispatch:
 
 permissions:

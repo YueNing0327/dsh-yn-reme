@@ -24,29 +24,122 @@ concurrency:
 permissions:
   contents: read
 
+# Each check is its own job on purpose: a failing lint, typecheck, test, or
+# package check must not skip the others, and formatting must never block
+# functional validation. The format job auto-fixes instead of failing, so a
+# purely cosmetic diff cannot turn CI red; it still fails if Prettier cannot
+# parse a file.
 jobs:
-  package:
-    name: Validate DSH plugin
+  format:
+    name: Format (auto-fix)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: integrations/dsh
-
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24.16.0"
           cache: npm
           cache-dependency-path: integrations/dsh/package-lock.json
-
       - run: npm ci
-      - run: npm run format:check
+      - name: Auto-fix formatting
+        run: npm run format:fix
+      - name: Report what the auto-fix changed
+        run: |
+          if git diff --quiet; then
+            echo "Formatting already clean."
+          else
+            git diff --stat
+            {
+              echo "### Formatting was auto-fixed"
+              echo ""
+              echo "Prettier rewrote the files below. Run npm run format:fix locally and commit the result."
+              echo ""
+              echo '```'
+              git diff --stat
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Verify every file is formattable
+        run: npm run format:check
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: integrations/dsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.16.0"
+          cache: npm
+          cache-dependency-path: integrations/dsh/package-lock.json
+      - run: npm ci
       - run: npm run lint
+
+  typecheck:
+    name: Typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: integrations/dsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.16.0"
+          cache: npm
+          cache-dependency-path: integrations/dsh/package-lock.json
+      - run: npm ci
       - run: npm run typecheck
+
+  test:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: integrations/dsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.16.0"
+          cache: npm
+          cache-dependency-path: integrations/dsh/package-lock.json
+      - run: npm ci
       - run: npm test
+
+  test-package:
+    name: Package install
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: integrations/dsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.16.0"
+          cache: npm
+          cache-dependency-path: integrations/dsh/package-lock.json
+      - run: npm ci
       - run: npm run test:package

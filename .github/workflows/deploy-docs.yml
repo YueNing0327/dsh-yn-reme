@@ -1,37 +1,7 @@
 name: Deploy / Documentation
 
+# Manual-only: documentation is deployed only on request.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "github-pages/**"
-      - "docs/**"
-      - "reme/config/default.yaml"
-      - "integrations/claude_code/README.md"
-      - "integrations/claude_code/README_ZH.md"
-      - "integrations/codex/README.md"
-      - "integrations/codex/README_ZH.md"
-      - "integrations/codex/figures/**"
-      - "integrations/qoder/README.md"
-      - "integrations/qoder/README_ZH.md"
-      - "integrations/zcode/README.md"
-      - "integrations/zcode/README_ZH.md"
-      - "integrations/hermes_agent/README.md"
-      - "integrations/hermes_agent/figures/**"
-      - "README.md"
-      - "README_ZH.md"
-      - "integrations/dsh/README*.md"
-      - "integrations/dsh/figures/**"
-      - "integrations/openclaw/README*.md"
-      - "integrations/openclaw/figures/**"
-      - "plugins/*/README*.md"
-      - "benchmark/*/README*.md"
-      - "benchmark/memlens/docs/**"
-      - "benchmark/mobilemem/docs/**"
-      - "benchmark/toolmemory/gitcha.png"
-      - "AGENTS.md"
-      - ".github/workflows/deploy-docs.yml"
-      - ".github/workflows/_build-docs.yml"
   workflow_dispatch:
 
 permissions:
