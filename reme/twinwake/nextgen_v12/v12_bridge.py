@@ -14,14 +14,20 @@ to `ReMeTwinWakeV12Adapter` with:
 
 from __future__ import annotations
 
+import array
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from hashlib import blake2b
 import math
 import re
+import threading
 import time
 from typing import Any
 
 from ...steps.index._ranking import is_daily_index_path
+from .multipath_recall import MultiPathRecallIndex, _HAS_NUMPY, np
 from .reme_adapter import (
     ENV_TOGGLE_NAME,
     ReMeTwinWakeV12Adapter,
@@ -31,22 +37,64 @@ from .retrieval_engine import MODEL_VERSION
 
 _PATH_DATE_RE = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)")
 _DEFAULT_ADAPTER: ReMeTwinWakeV12Adapter | None = None
+_ADAPTER_LOCK = threading.Lock()
+_SNAPSHOT_CACHE_MAXSIZE = 8
+_SNAPSHOT_CACHE_LOCK = threading.Lock()
+
+
+@dataclass(frozen=True)
+class _CachedV12Snapshot:
+    mp_index: MultiPathRecallIndex
+    tid_to_cid: dict[int, str]
+    cid_to_tid: dict[str, int]
+    has_dense_vecs: bool
+    built_now_utc: datetime
+    built_now_str: str
+    has_clamped_time: bool
+
+
+_V12_SNAPSHOT_CACHE: OrderedDict[tuple[Any, ...], _CachedV12Snapshot] = OrderedDict()
+_V12_SNAPSHOT_CACHE_STATS: dict[str, int] = {"hits": 0, "misses": 0, "evictions": 0}
 
 
 def get_v12_adapter() -> ReMeTwinWakeV12Adapter:
     """Return the process-wide cached `ReMeTwinWakeV12Adapter` instance."""
     global _DEFAULT_ADAPTER
-    if _DEFAULT_ADAPTER is None:
-        _DEFAULT_ADAPTER = ReMeTwinWakeV12Adapter()
-    return _DEFAULT_ADAPTER
+    with _ADAPTER_LOCK:
+        if _DEFAULT_ADAPTER is None:
+            _DEFAULT_ADAPTER = ReMeTwinWakeV12Adapter()
+        return _DEFAULT_ADAPTER
+
+
+def clear_v12_snapshot_cache() -> None:
+    """Clear the process-wide V12 index snapshot LRU cache."""
+    with _SNAPSHOT_CACHE_LOCK:
+        _V12_SNAPSHOT_CACHE.clear()
+        _V12_SNAPSHOT_CACHE_STATS["hits"] = 0
+        _V12_SNAPSHOT_CACHE_STATS["misses"] = 0
+        _V12_SNAPSHOT_CACHE_STATS["evictions"] = 0
+
+
+def get_v12_snapshot_cache_stats() -> dict[str, int]:
+    """Return current V12 index snapshot LRU cache size and hit/miss/eviction counters."""
+    with _SNAPSHOT_CACHE_LOCK:
+        return {
+            "size": len(_V12_SNAPSHOT_CACHE),
+            "maxsize": _SNAPSHOT_CACHE_MAXSIZE,
+            "hits": _V12_SNAPSHOT_CACHE_STATS["hits"],
+            "misses": _V12_SNAPSHOT_CACHE_STATS["misses"],
+            "evictions": _V12_SNAPSHOT_CACHE_STATS["evictions"],
+        }
 
 
 def reset_v12_adapter() -> None:
-    """Reset the process-wide cached adapter (useful for tests or weight reload)."""
+    """Reset the process-wide cached adapter and snapshot cache (useful for tests or weight reload)."""
     global _DEFAULT_ADAPTER
-    if _DEFAULT_ADAPTER is not None:
-        _DEFAULT_ADAPTER.reset_engine()
-    _DEFAULT_ADAPTER = None
+    with _ADAPTER_LOCK:
+        if _DEFAULT_ADAPTER is not None:
+            _DEFAULT_ADAPTER.reset_engine()
+        _DEFAULT_ADAPTER = None
+    clear_v12_snapshot_cache()
 
 
 def _to_utc(dt: datetime) -> datetime:
@@ -76,6 +124,13 @@ def _extract_path_date_utc(path: str, now_utc: datetime) -> datetime | None:
 def _coerce_finite_vec(raw: Any) -> list[float] | None:
     if raw is None:
         return None
+    if _HAS_NUMPY and isinstance(raw, np.ndarray):
+        if raw.ndim != 1 or raw.shape[0] == 0 or raw.dtype.kind not in ("i", "u", "f"):
+            return None
+        arr = np.asarray(raw, dtype=np.float64)
+        if not bool(np.all(np.isfinite(arr))):
+            return None
+        return arr.tolist()
     tolist = getattr(raw, "tolist", None)
     if callable(tolist):
         raw = tolist()
@@ -93,6 +148,89 @@ def _coerce_finite_vec(raw: Any) -> list[float] | None:
             return None
         out.append(val)
     return out
+
+
+def _coerce_finite_vec_fast(raw: Any, expected_dim: int) -> Any:
+    """Fast-path 1D vector validation returning a 1D np.ndarray (when NumPy is available) or list[float]."""
+    if raw is None:
+        return None
+    if _HAS_NUMPY and isinstance(raw, np.ndarray):
+        if raw.ndim != 1 or raw.shape[0] != expected_dim or raw.dtype.kind not in ("i", "u", "f"):
+            return None
+        if not bool(np.all(np.isfinite(raw))):
+            return None
+        return raw
+    vec = _coerce_finite_vec(raw)
+    if vec is None or len(vec) != expected_dim:
+        return None
+    return vec
+
+
+def _hash_embedding(hasher: Any, raw: Any) -> None:
+    if raw is None:
+        hasher.update(b"\x00N")
+        return
+    if _HAS_NUMPY and isinstance(raw, np.ndarray):
+        hasher.update(b"\x00A")
+        hasher.update(raw.dtype.str.encode("ascii"))
+        hasher.update(f":{raw.shape}:".encode("ascii"))
+        arr = raw if raw.flags.c_contiguous else np.ascontiguousarray(raw)
+        hasher.update(memoryview(arr))
+        return
+    if isinstance(raw, (list, tuple)):
+        hasher.update(b"\x00L")
+        hasher.update(f"{len(raw)}:".encode("ascii"))
+        try:
+            buf = array.array("d", raw)
+            hasher.update(memoryview(buf))
+            return
+        except (TypeError, ValueError, OverflowError):
+            pass
+    hasher.update(b"\x00R")
+    hasher.update(repr(raw).encode("utf-8", errors="replace"))
+
+
+def _compute_evidence_snapshot_key(
+    evidence: Mapping[str, Any],
+    *,
+    now_utc: datetime,
+    q_dim: int | None,
+) -> tuple[str, int | None, str]:
+    """Build a strict content+scope+vector+date fingerprint for visible `evidence`."""
+    h = blake2b(digest_size=24)
+    h.update(f"{len(evidence)}|{q_dim}|".encode("ascii"))
+    include_vecs = q_dim is not None
+    for cid, entry in evidence.items():
+        h.update(b"\x1e")
+        h.update(str(cid).encode("utf-8", errors="replace"))
+        source = getattr(entry, "source", None)
+        path = str(source.get("path", "")) if isinstance(source, Mapping) else ""
+        h.update(b"\x1f")
+        h.update(path.encode("utf-8", errors="replace"))
+        first_time = getattr(entry, "first_time", None)
+        last_time = getattr(entry, "last_time", None)
+        h.update(b"\x1f")
+        if isinstance(first_time, datetime):
+            h.update(_format_utc_iso(first_time).encode("ascii"))
+        h.update(b"\x1f")
+        if isinstance(last_time, datetime):
+            h.update(_format_utc_iso(last_time).encode("ascii"))
+        utterances = source.get("utterances") if isinstance(source, Mapping) else None
+        if isinstance(utterances, Sequence):
+            for utt in utterances:
+                if not isinstance(utt, Mapping):
+                    continue
+                h.update(b"\x1d")
+                h.update(str(utt.get("speaker") or "").encode("ascii", errors="replace"))
+                h.update(b":")
+                h.update(str(utt.get("text") or "").encode("utf-8", errors="replace"))
+        else:
+            h.update(b"\x1c")
+            h.update(str(getattr(entry, "body", "") or "").encode("utf-8", errors="replace"))
+        if include_vecs:
+            chunk = getattr(entry, "chunk", None)
+            _hash_embedding(h, getattr(chunk, "embedding", None))
+    return (h.hexdigest(), q_dim, now_utc.date().isoformat())
 
 
 def _extract_turn_texts(entry: Any) -> tuple[str, str]:
@@ -200,6 +338,152 @@ def project_evidence_to_v12_turns(
     return turns, turn_vecs, eff_q_vec, tid_to_cid, cid_to_tid, now_str
 
 
+def _project_evidence_for_snapshot(
+    evidence: Mapping[str, Any],
+    *,
+    now_utc: datetime,
+    clean_q_vec: list[float] | None,
+) -> tuple[list[dict[str, Any]], Any, list[float] | None, dict[int, str], dict[str, int], str, bool]:
+    now_str = _format_utc_iso(now_utc)
+    anchor_utc = now_utc - timedelta(seconds=1)
+
+    turns: list[dict[str, Any]] = []
+    tid_to_cid: dict[int, str] = {}
+    cid_to_tid: dict[str, int] = {}
+
+    q_dim = len(clean_q_vec) if clean_q_vec is not None else None
+    candidate_vecs: list[Any] | None = [] if q_dim is not None else None
+    has_clamped_time = False
+
+    for tid, (cid, entry) in enumerate(evidence.items(), start=1):
+        tid_to_cid[tid] = cid
+        cid_to_tid[cid] = tid
+
+        source = getattr(entry, "source", None)
+        path = str(source.get("path", "")) if isinstance(source, Mapping) else ""
+        first_time = getattr(entry, "first_time", None)
+        last_time = getattr(entry, "last_time", None)
+
+        if isinstance(first_time, datetime):
+            ft_utc = _to_utc(first_time)
+            if ft_utc > now_utc:
+                has_clamped_time = True
+            spoken_dt = min(ft_utc, now_utc)
+        elif isinstance(last_time, datetime):
+            lt_utc = _to_utc(last_time)
+            if lt_utc > now_utc:
+                has_clamped_time = True
+            spoken_dt = min(lt_utc, now_utc)
+        else:
+            spoken_dt = _extract_path_date_utc(path, now_utc) or anchor_utc
+
+        if isinstance(last_time, datetime):
+            lt_utc = _to_utc(last_time)
+            if lt_utc > now_utc:
+                has_clamped_time = True
+            known_dt = max(min(lt_utc, now_utc), spoken_dt)
+        else:
+            known_dt = spoken_dt
+
+        spoken_str = _format_utc_iso(spoken_dt)
+        known_str = _format_utc_iso(known_dt)
+        user_text, asst_text = _extract_turn_texts(entry)
+
+        turns.append(
+            {
+                "id": tid,
+                "user": user_text,
+                "assistant": asst_text,
+                "spoken_at": spoken_str,
+                "known_at": known_str,
+                "time": spoken_str,
+                "date": spoken_str[:10],
+                "session_id": path or f"chunk_{tid}",
+                "authorized": True,
+            },
+        )
+
+        if candidate_vecs is not None and q_dim is not None:
+            chunk = getattr(entry, "chunk", None)
+            emb = _coerce_finite_vec_fast(getattr(chunk, "embedding", None), q_dim)
+            if emb is not None:
+                candidate_vecs.append(emb)
+            else:
+                candidate_vecs = None
+
+    if candidate_vecs is None or len(candidate_vecs) != len(turns):
+        turn_vecs: Any = None
+        eff_q_vec: list[float] | None = None
+    elif _HAS_NUMPY:
+        turn_vecs = np.asarray(candidate_vecs, dtype=np.float64)
+        eff_q_vec = clean_q_vec
+    else:
+        turn_vecs = candidate_vecs
+        eff_q_vec = clean_q_vec
+
+    return turns, turn_vecs, eff_q_vec, tid_to_cid, cid_to_tid, now_str, has_clamped_time
+
+
+def _get_or_build_v12_snapshot(
+    evidence: Mapping[str, Any],
+    *,
+    now: datetime,
+    q_vec: Any,
+) -> tuple[_CachedV12Snapshot, list[float] | None, str, bool]:
+    now_utc = _to_utc(now)
+    now_str = _format_utc_iso(now_utc)
+    clean_q_vec = _coerce_finite_vec(q_vec)
+    q_dim = len(clean_q_vec) if clean_q_vec is not None else None
+    cache_key = _compute_evidence_snapshot_key(evidence, now_utc=now_utc, q_dim=q_dim)
+
+    with _SNAPSHOT_CACHE_LOCK:
+        cached = _V12_SNAPSHOT_CACHE.get(cache_key)
+        if cached is not None:
+            time_ok = (
+                now_str == cached.built_now_str
+                if cached.has_clamped_time
+                else now_utc >= cached.built_now_utc
+            )
+            if time_ok:
+                _V12_SNAPSHOT_CACHE.move_to_end(cache_key)
+                _V12_SNAPSHOT_CACHE_STATS["hits"] += 1
+                eff_q_vec = clean_q_vec if cached.has_dense_vecs else None
+                return cached, eff_q_vec, now_str, True
+
+    turns, turn_vecs, eff_q_vec, tid_to_cid, cid_to_tid, built_now_str, has_clamped_time = (
+        _project_evidence_for_snapshot(
+            evidence,
+            now_utc=now_utc,
+            clean_q_vec=clean_q_vec,
+        )
+    )
+    mp_index = MultiPathRecallIndex.from_visible_subset(
+        turns,
+        turn_vecs,
+        list(range(len(turns))),
+        now_str=built_now_str,
+    )
+    snapshot = _CachedV12Snapshot(
+        mp_index=mp_index,
+        tid_to_cid=tid_to_cid,
+        cid_to_tid=cid_to_tid,
+        has_dense_vecs=turn_vecs is not None,
+        built_now_utc=now_utc,
+        built_now_str=built_now_str,
+        has_clamped_time=has_clamped_time,
+    )
+
+    with _SNAPSHOT_CACHE_LOCK:
+        _V12_SNAPSHOT_CACHE_STATS["misses"] += 1
+        _V12_SNAPSHOT_CACHE[cache_key] = snapshot
+        _V12_SNAPSHOT_CACHE.move_to_end(cache_key)
+        while len(_V12_SNAPSHOT_CACHE) > _SNAPSHOT_CACHE_MAXSIZE:
+            _V12_SNAPSHOT_CACHE.popitem(last=False)
+            _V12_SNAPSHOT_CACHE_STATS["evictions"] += 1
+
+    return snapshot, eff_q_vec, now_str, False
+
+
 def _make_trace(
     *,
     v12_enabled: bool,
@@ -210,6 +494,7 @@ def _make_trace(
     latency_ms: float,
     backend: str,
     model_version: str = MODEL_VERSION,
+    snapshot_cache_hit: bool = False,
 ) -> dict[str, Any]:
     return {
         "v12_enabled": v12_enabled,
@@ -220,6 +505,7 @@ def _make_trace(
         "latency_ms": round(float(latency_ms), 4),
         "backend": str(backend),
         "model_version": str(model_version),
+        "snapshot_cache_hit": bool(snapshot_cache_hit),
     }
 
 
@@ -267,27 +553,51 @@ def run_v12_retrieval_bridge(
         )
 
     try:
-        turns, turn_vecs, eff_q_vec, tid_to_cid, cid_to_tid, now_str = project_evidence_to_v12_turns(
-            evidence,
-            now=now,
-            q_vec=q_vec,
-        )
         eff_adapter = adapter if adapter is not None else get_v12_adapter()
-        native_tids = [cid_to_tid[cid] for cid in native_list if cid in cid_to_tid]
         daily_index_count = sum(
             1 for entry in evidence.values() if is_daily_index_path(entry.chunk.path, daily_dir)
         )
-        retrieve_top_k = min(len(turns), int(top_k) + daily_index_count)
-        res = eff_adapter.retrieve(
-            turns,
-            turn_vecs,
-            query,
-            eff_q_vec,
-            now_str,
-            top_k=retrieve_top_k,
-            enabled=True,
-            fallback_fn=lambda: native_tids,
-        )
+        snapshot_cache_hit = False
+        if isinstance(eff_adapter, ReMeTwinWakeV12Adapter):
+            snapshot, eff_q_vec, now_str, snapshot_cache_hit = _get_or_build_v12_snapshot(
+                evidence,
+                now=now,
+                q_vec=q_vec,
+            )
+            tid_to_cid = snapshot.tid_to_cid
+            cid_to_tid = snapshot.cid_to_tid
+            native_tids = [cid_to_tid[cid] for cid in native_list if cid in cid_to_tid]
+            retrieve_top_k = min(len(tid_to_cid), int(top_k) + daily_index_count)
+            res = eff_adapter.retrieve(
+                None,
+                None,
+                query,
+                eff_q_vec,
+                now_str,
+                mp_index=snapshot.mp_index,
+                top_k=retrieve_top_k,
+                enabled=True,
+                fallback_fn=lambda: native_tids,
+                compute_baseline_diff=False,
+            )
+        else:
+            turns, turn_vecs, eff_q_vec, tid_to_cid, cid_to_tid, now_str = project_evidence_to_v12_turns(
+                evidence,
+                now=now,
+                q_vec=q_vec,
+            )
+            native_tids = [cid_to_tid[cid] for cid in native_list if cid in cid_to_tid]
+            retrieve_top_k = min(len(turns), int(top_k) + daily_index_count)
+            res = eff_adapter.retrieve(
+                turns,
+                turn_vecs,
+                query,
+                eff_q_vec,
+                now_str,
+                top_k=retrieve_top_k,
+                enabled=True,
+                fallback_fn=lambda: native_tids,
+            )
         rt = res.get("runtime_trace") or {}
         if rt.get("v12_fallback", True):
             return native_list, _make_trace(
@@ -299,6 +609,7 @@ def run_v12_retrieval_bridge(
                 latency_ms=(time.perf_counter() - t0) * 1000.0,
                 backend=str(rt.get("backend") or "native_rrf_fallback"),
                 model_version=str(rt.get("model_version") or MODEL_VERSION),
+                snapshot_cache_hit=snapshot_cache_hit,
             )
 
         mapped: list[str] = []
@@ -319,6 +630,7 @@ def run_v12_retrieval_bridge(
                 latency_ms=(time.perf_counter() - t0) * 1000.0,
                 backend="native_rrf_fallback",
                 model_version=str(rt.get("model_version") or MODEL_VERSION),
+                snapshot_cache_hit=snapshot_cache_hit,
             )
 
         mapped = sorted(
@@ -335,6 +647,7 @@ def run_v12_retrieval_bridge(
             latency_ms=(time.perf_counter() - t0) * 1000.0,
             backend=str(rt.get("backend") or "pure_python"),
             model_version=str(rt.get("model_version") or MODEL_VERSION),
+            snapshot_cache_hit=snapshot_cache_hit,
         )
     except Exception as exc:
         return native_list, _make_trace(
@@ -350,7 +663,9 @@ def run_v12_retrieval_bridge(
 
 __all__ = [
     "ENV_TOGGLE_NAME",
+    "clear_v12_snapshot_cache",
     "get_v12_adapter",
+    "get_v12_snapshot_cache_stats",
     "is_v12_retrieval_enabled",
     "project_evidence_to_v12_turns",
     "reset_v12_adapter",

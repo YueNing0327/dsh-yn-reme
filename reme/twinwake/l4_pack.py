@@ -43,7 +43,7 @@ def rb10_pruner_enabled() -> bool:
 
 
 def v11_knapsack_enabled() -> bool:
-    """Return whether NextGen V11 pressure-gated Knapsack v2 observability/hook is enabled (default True)."""
+    """Return whether NextGen V11 pressure-gated Dynamic Knapsack v2 allocator is enabled (default True)."""
     val = os.environ.get("REME_TWINWAKE_V11_KNAPSACK", "1").strip().lower()
     return val not in ("0", "false", "off", "no")
 
@@ -103,6 +103,108 @@ def build_runtime_trace(
         "v11_knapsack_enabled": bool(v11.get("enabled", v11_knapsack_enabled())),
         "v11_pressure_gated": bool(v11.get("pressure_gated", False)),
         "v11_gate_reason": v11.get("gate_reason"),
+        "v11_allocator_called": bool(v11.get("allocator_called", False)),
+        "v11_allocator_adopted": bool(v11.get("allocator_adopted", False)),
+        "v11_allocated_changed": bool(v11.get("allocated_changed", False)),
+        "v11_saved_tokens": int(v11.get("saved_tokens", 0)),
+        "v11_recovered_blocks": int(v11.get("recovered_blocks", 0)),
+        "v11_fallback_reason": v11.get("fallback_reason"),
+    }
+
+
+_V11_TRANSCRIPT_ROLE_RE = re.compile(
+    r"(?m)^(?P<header>\[(?P<role>user|assistant|system)(?:\s*@\s*[^\]]+)?\])(?P<sep>[ \t]*)"
+)
+_V11_WORD_RE = re.compile(r"[a-z0-9_]+|[\u4e00-\u9fff]")
+
+
+def _parse_transcript_segments(text: str) -> tuple[str, list[tuple[str, str, str, str, str, str]]] | None:
+    """Split a multi-turn transcript body into (prefix, [(role, header, sep, lead_ws, content, trail_ws), ...])."""
+    if not text:
+        return None
+    matches = list(_V11_TRANSCRIPT_ROLE_RE.finditer(text))
+    if not matches:
+        return None
+    prefix = text[: matches[0].start()]
+    blocks: list[tuple[str, str, str, str, str, str]] = []
+    for idx, m in enumerate(matches):
+        role = m.group("role")
+        header = m.group("header")
+        sep = m.group("sep")
+        body_start = m.end()
+        body_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+        raw_seg = text[body_start:body_end]
+        lead_len = len(raw_seg) - len(raw_seg.lstrip())
+        trail_len = len(raw_seg) - len(raw_seg.rstrip())
+        lead_ws = raw_seg[:lead_len]
+        trail_ws = raw_seg[len(raw_seg) - trail_len :] if trail_len > 0 else ""
+        content = raw_seg.strip()
+        blocks.append((role, header, sep, lead_ws, content, trail_ws))
+    return prefix, blocks
+
+
+def _fallback_sentence_scores(query: str, spans) -> list[float]:
+    """Deterministic stdlib fallback sentence scorer if Stacked-GBDT weights are unavailable."""
+    q_toks = set(_V11_WORD_RE.findall((query or "").lower()))
+    n = len(spans)
+    out: list[float] = []
+    for idx, sp in enumerate(spans):
+        txt = sp.text if hasattr(sp, "text") else str(sp)
+        s_toks = set(_V11_WORD_RE.findall(txt.lower()))
+        overlap = (len(q_toks & s_toks) / max(1, len(q_toks))) if q_toks else 0.0
+        boundary_bonus = 0.20 if (idx == 0 or idx == n - 1) else 0.0
+        num_bonus = 0.10 if any(ch.isdigit() for ch in txt) else 0.0
+        score = min(0.95, 0.25 + 0.55 * overlap + boundary_bonus + num_bonus)
+        out.append(round(score, 5))
+    return out
+
+
+def _extract_numeric_rank_score(scored_obj, rank_idx: int, total: int) -> float:
+    """Extract a deterministic scalar rank score from `scored[key]` or rank position."""
+    if scored_obj is not None:
+        raw = getattr(scored_obj, "scores", None)
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            return float(raw)
+        if isinstance(raw, dict):
+            for field in ("fused", "score", "final", "hybrid", "vector", "keyword"):
+                val = raw.get(field)
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    return float(val)
+    return 1.0 - (float(rank_idx) / float(max(1, total)))
+
+
+def _make_v11_stats(
+    *,
+    enabled: bool,
+    gate_reason: str,
+    pass1_evicted_count: int = 0,
+    post_rb10_evicted_count: int = 0,
+    tokens_before: int = 0,
+) -> dict:
+    """Create a canonical, honest V11 Knapsack v2 status dict (four-state split)."""
+    return {
+        "enabled": bool(enabled),
+        "pressure_gated": False,
+        "gate_reason": gate_reason,
+        "allocator_called": False,
+        "allocator_adopted": False,
+        "allocated_changed": False,
+        "repack_mode": None,
+        "tokens_before": int(tokens_before),
+        "tokens_after": int(tokens_before),
+        "saved_tokens": 0,
+        "compressed_orig_saved_tokens": 0,
+        "recovered_blocks": 0,
+        "reallocated_blocks": 0,
+        "kept_slots": 0,
+        "zeroed_slots": 0,
+        "knapsack_selected_sents": 0,
+        "temporal_locked_sents": 0,
+        "fidelity_failures": 0,
+        "pass1_evicted_count": int(pass1_evicted_count),
+        "post_rb10_evicted_count": int(post_rb10_evicted_count),
+        "fallback": False,
+        "fallback_reason": None,
     }
 
 _WEEKDAY_NAMES = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
@@ -825,6 +927,7 @@ def pack_l4_context(
             primary_kind = "fallback"
         if not primary_keys:
             rb10_flag = rb10_pruner_enabled()
+            v11_flag = v11_knapsack_enabled()
             empty_rb10 = {
                 "enabled": rb10_flag,
                 "triggered": False,
@@ -835,14 +938,20 @@ def pack_l4_context(
                 "fallback_count": 0,
                 "fallback_error": None,
             }
+            empty_v11 = _make_v11_stats(
+                enabled=v11_flag,
+                gate_reason="empty_candidates" if v11_flag else "disabled",
+            )
             return "", {
                 "tokens": 0,
                 "sections": [],
                 "rb10_distill_bala": empty_rb10,
+                "nextgen_v11": empty_v11,
                 "runtime_trace": build_runtime_trace(
                     memory_tokens=0,
                     evicted_count=0,
                     rb10_stats=empty_rb10,
+                    v11_stats=empty_v11,
                 ),
             }, clear_card()
 
@@ -1111,6 +1220,7 @@ def pack_l4_context(
 
     # Pass 1: Zero-perturbation verbatim pack.
     answer, sections, clean_card, final_toks, evicted_count, rb10_stats = _run_pack_pass(allow_fold=False)
+    pass1_evicted_count = evicted_count
 
     # Pass 2 (Budget-Pressure Gating): Trigger RB-10.1 long-assistant folding ONLY when
     # total tokens approach/exceed budget pressure threshold OR candidate evidence was evicted.
@@ -1126,12 +1236,15 @@ def pack_l4_context(
     ):
         answer, sections, clean_card, final_toks, evicted_count, rb10_stats = _run_pack_pass(allow_fold=True)
 
+    post_rb10_evicted_count = evicted_count
     v11_active = v11_knapsack_enabled()
-    v11_stats = {
-        "enabled": v11_active,
-        "pressure_gated": False,
-        "gate_reason": "disabled" if not v11_active else "light_pressure_passthrough",
-    }
+    v11_stats = _make_v11_stats(
+        enabled=v11_active,
+        gate_reason="disabled" if not v11_active else "light_pressure_passthrough",
+        pass1_evicted_count=pass1_evicted_count,
+        post_rb10_evicted_count=post_rb10_evicted_count,
+        tokens_before=final_toks,
+    )
     if v11_active:
         try:
             from .nextgen_v11 import should_enable_knapsack_v2 as _v11_gate
@@ -1146,6 +1259,519 @@ def pack_l4_context(
             v11_stats["gate_reason"] = str(decision.reason)
         except Exception as exc:
             v11_stats["gate_reason"] = f"fallback:{type(exc).__name__}"
+            v11_stats["fallback"] = True
+            v11_stats["fallback_reason"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+
+        if v11_stats["pressure_gated"]:
+            prev_answer = answer
+            prev_sections = sections
+            prev_clean_card = clean_card
+            prev_tokens = final_toks
+            prev_primary_ids = {
+                s["source_id"]
+                for s in prev_sections
+                if s.get("kind") in ("hit", "fallback")
+            }
+            try:
+                from .nextgen_v11 import dynamic_knapsack_allocator_v2 as _v11_knapsack_mod
+                from .rb_v10_distill_bala.bala_packer import (
+                    render_kept_spans as _render_kept_spans,
+                    verify_substring_fidelity as _verify_substring_fidelity,
+                )
+                from .rb_v10_distill_bala.sentence_split import split_sentences as _split_sentences
+
+                # Optional Stacked-GBDT sentence scorer (graceful stdlib fallback if weights missing).
+                _v11_pruner = None
+                _v11_extract_feats = None
+                try:
+                    from .rb_v10_distill_bala.features import extract_block_features as _v11_extract_feats
+                    from .rb_v10_distill_bala.v2_guard import load_default_pruner as _load_v11_pruner
+
+                    _v11_pruner = _load_v11_pruner()
+                except Exception:
+                    _v11_pruner = None
+                    _v11_extract_feats = None
+
+                # Build adaptive config matching caller budget (identical to defaults at budget=4500).
+                short_limit = min(120, max(32, int(budget * 0.15))) if budget < 1200 else 120
+                slot_cap_min = min(250, max(40, int(budget * 0.25))) if budget < 1200 else 250
+                slot_cap_max = min(650, max(80, int(budget * 0.55))) if budget < 1200 else 650
+                knapsack_cfg = _v11_knapsack_mod.DynamicBudgetConfigV2(
+                    budget_tokens=budget,
+                    short_assistant_limit=short_limit,
+                    slot_cap_min=slot_cap_min,
+                    slot_cap_max=slot_cap_max,
+                )
+
+                # Prepare full primary candidate pool (including candidates evicted in Pass 1/2).
+                parsed_entries: list[dict] = []
+                slots: list = []
+                seen_identities: set[tuple] = set()
+                next_tid = 0
+                orig_slots_tokens = 0
+                total_primary = len(primary_keys)
+
+                for rank_idx, key in enumerate(primary_keys):
+                    entry = evidence[key]
+                    src = entry.source
+                    path, start, end = src["path"], src["start_line"], src["end_line"]
+                    identity = (path, start, end, entry.body)
+                    if identity in seen_identities:
+                        continue
+                    seen_identities.add(identity)
+
+                    score_label = format_score(scored[key].scores) if key in scored else "original"
+                    annotated_raw, derived_dates = annotate_entry_body_with_dates(
+                        entry.body,
+                        entry.first_time,
+                        entry.last_time,
+                        tz_offset_minutes=tz_offset_minutes,
+                    )
+                    rank_score = _extract_numeric_rank_score(scored.get(key), rank_idx, total_primary)
+
+                    parsed_tx = _parse_transcript_segments(annotated_raw)
+                    has_assistant_block = bool(
+                        parsed_tx is not None
+                        and any(role == "assistant" and content for role, *_r, content, _tw in parsed_tx[1])
+                    )
+
+                    if has_assistant_block and parsed_tx is not None:
+                        tx_prefix, tx_blocks = parsed_tx
+                        block_tids: dict[int, int] = {}
+                        for b_idx, (role, _hdr, _sep, _lws, content, _tws) in enumerate(tx_blocks):
+                            if role != "assistant" or not content:
+                                continue
+                            tid = next_tid
+                            next_tid += 1
+                            block_tids[b_idx] = tid
+                            orig_tok = int(count_tokens_fn(content))
+                            orig_slots_tokens += orig_tok
+                            spans = _split_sentences(content)
+                            is_short = (orig_tok <= knapsack_cfg.short_assistant_limit) or (len(spans) <= 1)
+                            if is_short:
+                                sent_scores: list[float] = [1.0]
+                                sent_tokens: list[int] = [max(1, orig_tok)]
+                                slot_spans: list = []
+                            else:
+                                same_user = (
+                                    tx_blocks[b_idx - 1][4]
+                                    if (b_idx > 0 and tx_blocks[b_idx - 1][0] == "user")
+                                    else ""
+                                )
+                                if _v11_pruner is not None and _v11_extract_feats is not None:
+                                    try:
+                                        feats = _v11_extract_feats(query, spans, same_turn_user=same_user)
+                                        pred_scores, _ = _v11_pruner.predict_block(feats)
+                                        sent_scores = [float(x) for x in pred_scores]
+                                    except Exception:
+                                        sent_scores = _fallback_sentence_scores(query, spans)
+                                else:
+                                    sent_scores = _fallback_sentence_scores(query, spans)
+                                sent_tokens = [max(1, int(count_tokens_fn(sp.text))) for sp in spans]
+                                slot_spans = spans
+                            slots.append(
+                                _v11_knapsack_mod.SlotCandidate(
+                                    turn_id=tid,
+                                    session_id=path,
+                                    orig_text=content,
+                                    orig_tokens=orig_tok,
+                                    rank_score=rank_score,
+                                    spans=slot_spans,
+                                    scores=sent_scores,
+                                    sent_tokens=sent_tokens,
+                                    is_short=is_short,
+                                )
+                            )
+                        parsed_entries.append(
+                            {
+                                "mode": "transcript",
+                                "key": key,
+                                "path": path,
+                                "start": start,
+                                "end": end,
+                                "score_label": score_label,
+                                "derived_dates": derived_dates,
+                                "raw_body": entry.body,
+                                "annotated_raw": annotated_raw,
+                                "identity": identity,
+                                "tx_prefix": tx_prefix,
+                                "tx_blocks": tx_blocks,
+                                "block_tids": block_tids,
+                            }
+                        )
+                    else:
+                        tid = next_tid
+                        next_tid += 1
+                        orig_tok = int(count_tokens_fn(annotated_raw))
+                        orig_slots_tokens += orig_tok
+                        spans = _split_sentences(annotated_raw)
+                        is_short = (orig_tok <= knapsack_cfg.short_assistant_limit) or (len(spans) <= 1)
+                        if is_short:
+                            sent_scores = [1.0]
+                            sent_tokens = [max(1, orig_tok)]
+                            slot_spans = []
+                        else:
+                            if _v11_pruner is not None and _v11_extract_feats is not None:
+                                try:
+                                    feats = _v11_extract_feats(query, spans, same_turn_user="")
+                                    pred_scores, _ = _v11_pruner.predict_block(feats)
+                                    sent_scores = [float(x) for x in pred_scores]
+                                except Exception:
+                                    sent_scores = _fallback_sentence_scores(query, spans)
+                            else:
+                                sent_scores = _fallback_sentence_scores(query, spans)
+                            sent_tokens = [max(1, int(count_tokens_fn(sp.text))) for sp in spans]
+                            slot_spans = spans
+                        slots.append(
+                            _v11_knapsack_mod.SlotCandidate(
+                                turn_id=tid,
+                                session_id=path,
+                                orig_text=annotated_raw,
+                                orig_tokens=orig_tok,
+                                rank_score=rank_score,
+                                spans=slot_spans,
+                                scores=sent_scores,
+                                sent_tokens=sent_tokens,
+                                is_short=is_short,
+                            )
+                        )
+                        parsed_entries.append(
+                            {
+                                "mode": "note",
+                                "key": key,
+                                "path": path,
+                                "start": start,
+                                "end": end,
+                                "score_label": score_label,
+                                "derived_dates": derived_dates,
+                                "raw_body": entry.body,
+                                "annotated_raw": annotated_raw,
+                                "identity": identity,
+                                "tid": tid,
+                            }
+                        )
+
+                # Determine protected transcript user-turn base vs available knapsack budget.
+                protected_tx_keys: set[str] = set()
+                fixed_base_tokens = contract_reserve + 16
+                min_knapsack_floor = max(64, min(knapsack_cfg.b_asst_min, budget // 2))
+                for pe in parsed_entries:
+                    if pe["mode"] != "transcript":
+                        continue
+                    user_only_parts = [pe["tx_prefix"]]
+                    for role, hdr, sep, lws, content, tws in pe["tx_blocks"]:
+                        if role != "assistant":
+                            user_only_parts.append(f"{hdr}{sep}{lws}{content}{tws}")
+                    u_tok = int(count_tokens_fn("".join(user_only_parts))) + 24
+                    if fixed_base_tokens + u_tok <= budget - min_knapsack_floor:
+                        protected_tx_keys.add(pe["key"])
+                        fixed_base_tokens += u_tok
+
+                b_asst_avail = max(64, budget - fixed_base_tokens)
+
+                def _rebuild_from_rendered(
+                    rendered_by_tid: dict[int, str],
+                ) -> tuple[list[dict], set[str], set[tuple], str, dict]:
+                    rebuilt_items: list[dict] = []
+                    rebuilt_complete: set[str] = set()
+                    rebuilt_covered: set[tuple] = set()
+                    for pe in parsed_entries:
+                        key = pe["key"]
+                        if pe["mode"] == "note":
+                            tid = pe["tid"]
+                            if tid not in rendered_by_tid:
+                                continue
+                            new_body = rendered_by_tid[tid]
+                            if not new_body or not new_body.strip():
+                                continue
+                            is_full = new_body == pe["annotated_raw"]
+                            rebuilt_items.append(
+                                {
+                                    "key": key,
+                                    "kind": primary_kind,
+                                    "status": "packed" if is_full else "partial",
+                                    "start": pe["start"],
+                                    "end": pe["end"],
+                                    "body": new_body,
+                                    "raw_body": pe["raw_body"],
+                                    "derived_dates": pe["derived_dates"],
+                                    "score_label": pe["score_label"],
+                                    "identity": pe["identity"],
+                                }
+                            )
+                            rebuilt_complete.add(key)
+                            rebuilt_covered.add(pe["identity"])
+                        else:
+                            block_tids = pe["block_tids"]
+                            any_asst_kept = any(
+                                (tid in rendered_by_tid and bool(rendered_by_tid[tid].strip()))
+                                for tid in block_tids.values()
+                            )
+                            if not any_asst_kept and key not in protected_tx_keys:
+                                continue
+                            out_parts = [pe["tx_prefix"]]
+                            all_asst_unchanged = True
+                            for b_idx, (role, hdr, sep, lws, content, tws) in enumerate(pe["tx_blocks"]):
+                                if role != "assistant" or not content:
+                                    out_parts.append(f"{hdr}{sep}{lws}{content}{tws}")
+                                    continue
+                                tid = block_tids.get(b_idx)
+                                if tid is not None and tid in rendered_by_tid and rendered_by_tid[tid].strip():
+                                    r_txt = rendered_by_tid[tid]
+                                    if r_txt != content:
+                                        all_asst_unchanged = False
+                                    out_parts.append(f"{hdr}{sep}{lws}{r_txt}{tws}")
+                                else:
+                                    all_asst_unchanged = False
+                            new_body = "".join(out_parts).strip()
+                            if not new_body:
+                                continue
+                            rebuilt_items.append(
+                                {
+                                    "key": key,
+                                    "kind": primary_kind,
+                                    "status": "packed" if all_asst_unchanged else "partial",
+                                    "start": pe["start"],
+                                    "end": pe["end"],
+                                    "body": new_body,
+                                    "raw_body": pe["raw_body"],
+                                    "derived_dates": pe["derived_dates"],
+                                    "score_label": pe["score_label"],
+                                    "identity": pe["identity"],
+                                }
+                            )
+                            rebuilt_complete.add(key)
+                            rebuilt_covered.add(pe["identity"])
+
+                    has_date = any(bool(it["derived_dates"]) for it in rebuilt_items)
+                    c_text, c_clean = render_card(
+                        card,
+                        rebuilt_complete,
+                        has_computable_date=has_date,
+                        annotated_bodies=[it["body"] for it in rebuilt_items],
+                    )
+                    if c_text:
+                        trial_card, _ = build_answer(
+                            rebuilt_items, [], c_text, include_contract=bool(rebuilt_items)
+                        )
+                        if count_tokens_fn(trial_card) > budget:
+                            c_text, c_clean = "", clear_card()
+                    return rebuilt_items, rebuilt_complete, rebuilt_covered, c_text, c_clean
+
+                def _format_and_count(rendered_by_tid: dict[int, str]) -> tuple[str, int]:
+                    items, _comp, _cov, c_text, _c_clean = _rebuild_from_rendered(rendered_by_tid)
+                    ans_txt, _ = build_answer(items, [], c_text, include_contract=bool(items))
+                    return ans_txt, int(count_tokens_fn(ans_txt))
+
+                v11_stats["allocator_called"] = True
+                knapsack_res = _v11_knapsack_mod.allocate_assistant_knapsack_v2(
+                    slots=slots,
+                    question=query,
+                    b_asst_avail=b_asst_avail,
+                    cfg=knapsack_cfg,
+                    render_spans_fn=_render_kept_spans,
+                    verify_fidelity_fn=_verify_substring_fidelity,
+                    format_and_count_fn=_format_and_count,
+                    target_base_budget=budget,
+                    count_tokens=count_tokens_fn,
+                )
+
+                fidelity_failures = int(knapsack_res.get("fidelity_failures", 0))
+                rendered_by_tid = knapsack_res.get("rendered_by_tid") or {}
+                v11_stats["fidelity_failures"] = fidelity_failures
+                v11_stats["repack_mode"] = str(knapsack_res.get("repack_mode", "dynamic_knapsack_v2"))
+                v11_stats["kept_slots"] = len(knapsack_res.get("kept_a_tids") or [])
+                v11_stats["zeroed_slots"] = len(knapsack_res.get("tier_b_zeroed_tids") or [])
+                v11_stats["knapsack_selected_sents"] = int(knapsack_res.get("knapsack_selected_sents", 0))
+                v11_stats["temporal_locked_sents"] = int(knapsack_res.get("temporal_locked_sents", 0))
+
+                if fidelity_failures > 0:
+                    v11_stats["fallback"] = True
+                    v11_stats["fallback_reason"] = f"fidelity_failure:{fidelity_failures}"
+                else:
+                    k_admitted, k_complete, k_covered, k_card_text, k_clean_card = _rebuild_from_rendered(
+                        rendered_by_tid
+                    )
+                    if not k_admitted:
+                        v11_stats["fallback"] = True
+                        v11_stats["fallback_reason"] = "empty_allocation"
+                    else:
+                        k_evicted = max(0, len(parsed_entries) - len(k_admitted))
+
+                        # Admit capped neighbor chunks within remaining budget.
+                        for n_key in select_neighbors(
+                            selected,
+                            evidence,
+                            count_tokens_fn,
+                            max_per_source=max_neighbors_per_source,
+                            max_tokens_per_source=max_neighbor_tokens_per_source,
+                            max_total_tokens=max_total_neighbor_tokens,
+                        ):
+                            n_entry = evidence[n_key]
+                            n_src = n_entry.source
+                            n_id = (n_src["path"], n_src["start_line"], n_src["end_line"], n_entry.body)
+                            if n_id in k_covered:
+                                k_complete.add(n_key)
+                                continue
+                            n_ann, n_dates = annotate_entry_body_with_dates(
+                                n_entry.body,
+                                n_entry.first_time,
+                                n_entry.last_time,
+                                tz_offset_minutes=tz_offset_minutes,
+                            )
+                            n_item = {
+                                "key": n_key,
+                                "kind": "neighbor",
+                                "status": "packed",
+                                "start": n_src["start_line"],
+                                "end": n_src["end_line"],
+                                "body": n_ann,
+                                "raw_body": n_entry.body,
+                                "derived_dates": n_dates,
+                                "score_label": format_score(scored[n_key].scores) if n_key in scored else "original",
+                                "identity": n_id,
+                            }
+                            trial_n, _ = build_answer(
+                                [*k_admitted, n_item], [], k_card_text, include_contract=True
+                            )
+                            if count_tokens_fn(trial_n) <= budget:
+                                k_admitted.append(n_item)
+                                k_complete.add(n_key)
+                                k_covered.add(n_id)
+                            else:
+                                k_evicted += 1
+
+                        # Admit recent turns within remaining budget.
+                        k_recent: list[dict] = []
+                        if primary_kind == "hit" and recent_max_turns > 0 and recent_max_tokens > 0:
+                            r_cands = [
+                                ent
+                                for cid, ent in evidence.items()
+                                if cid not in k_complete
+                                and (ent.source.get("turn") is not None or ent.first_time is not None)
+                                and (
+                                    ent.source["path"],
+                                    ent.source["start_line"],
+                                    ent.source["end_line"],
+                                    ent.body,
+                                )
+                                not in k_covered
+                            ]
+                            r_cands.sort(key=_chronological_key, reverse=True)
+                            used_r_toks = 0
+                            for r_ent in r_cands:
+                                if len(k_recent) >= recent_max_turns:
+                                    break
+                                r_cid = r_ent.chunk.id
+                                r_src = r_ent.source
+                                r_id = (r_src["path"], r_src["start_line"], r_src["end_line"], r_ent.body)
+                                r_ann, r_dates = annotate_entry_body_with_dates(
+                                    r_ent.body,
+                                    r_ent.first_time,
+                                    r_ent.last_time,
+                                    tz_offset_minutes=tz_offset_minutes,
+                                )
+                                r_item = {
+                                    "key": r_cid,
+                                    "kind": "recent",
+                                    "status": "packed",
+                                    "start": r_src["start_line"],
+                                    "end": r_src["end_line"],
+                                    "body": r_ann,
+                                    "raw_body": r_ent.body,
+                                    "derived_dates": r_dates,
+                                    "score_label": format_score(scored[r_cid].scores) if r_cid in scored else "original",
+                                    "identity": r_id,
+                                }
+                                r_toks = count_tokens_fn(r_item["body"]) + 16
+                                if used_r_toks + r_toks > recent_max_tokens:
+                                    continue
+                                trial_r, _ = build_answer(
+                                    k_admitted, [*k_recent, r_item], k_card_text, include_contract=True
+                                )
+                                if count_tokens_fn(trial_r) <= budget:
+                                    k_recent.append(r_item)
+                                    k_covered.add(r_id)
+                                    used_r_toks += r_toks
+
+                        # Final assembly + strict hard budget safeguard (never exceed `budget`).
+                        k_include_contract = bool(k_admitted)
+                        new_answer, new_sections = build_answer(
+                            k_admitted, k_recent, k_card_text, include_contract=k_include_contract
+                        )
+                        while count_tokens_fn(new_answer) > budget and k_recent:
+                            k_evicted += 1
+                            k_recent.pop()
+                            new_answer, new_sections = build_answer(
+                                k_admitted, k_recent, k_card_text, include_contract=k_include_contract
+                            )
+                        while count_tokens_fn(new_answer) > budget and any(
+                            it["kind"] == "neighbor" for it in k_admitted
+                        ):
+                            k_evicted += 1
+                            for idx in range(len(k_admitted) - 1, -1, -1):
+                                if k_admitted[idx]["kind"] == "neighbor":
+                                    k_admitted.pop(idx)
+                                    break
+                            new_answer, new_sections = build_answer(
+                                k_admitted, k_recent, k_card_text, include_contract=k_include_contract
+                            )
+                        if count_tokens_fn(new_answer) > budget and k_card_text:
+                            k_evicted += 1
+                            k_card_text, k_clean_card = "", clear_card()
+                            new_answer, new_sections = build_answer(
+                                k_admitted, k_recent, k_card_text, include_contract=k_include_contract
+                            )
+                        if count_tokens_fn(new_answer) > budget and k_include_contract:
+                            k_evicted += 1
+                            k_include_contract = False
+                            new_answer, new_sections = build_answer(
+                                k_admitted, k_recent, k_card_text, include_contract=False
+                            )
+                        while count_tokens_fn(new_answer) > budget and len(k_admitted) > 1:
+                            k_evicted += 1
+                            k_admitted.pop()
+                            new_answer, new_sections = build_answer(
+                                k_admitted, k_recent, k_card_text, include_contract=k_include_contract
+                            )
+
+                        new_tokens = int(count_tokens_fn(new_answer))
+                        if new_answer and new_tokens <= budget:
+                            answer = new_answer
+                            sections = new_sections
+                            clean_card = k_clean_card
+                            final_toks = new_tokens
+                            evicted_count = k_evicted
+
+                            new_primary_ids = {
+                                s["source_id"]
+                                for s in new_sections
+                                if s.get("kind") in ("hit", "fallback")
+                            }
+                            asst_new_tok = int(knapsack_res.get("asst_new_tokens", 0))
+                            v11_stats["allocator_adopted"] = True
+                            v11_stats["allocated_changed"] = bool(new_answer != prev_answer)
+                            v11_stats["tokens_after"] = new_tokens
+                            v11_stats["saved_tokens"] = int(prev_tokens - new_tokens)
+                            v11_stats["compressed_orig_saved_tokens"] = max(0, orig_slots_tokens - asst_new_tok)
+                            v11_stats["recovered_blocks"] = len(new_primary_ids - prev_primary_ids)
+                            v11_stats["reallocated_blocks"] = len(new_primary_ids)
+                        else:
+                            answer = prev_answer
+                            sections = prev_sections
+                            clean_card = prev_clean_card
+                            final_toks = prev_tokens
+                            v11_stats["fallback"] = True
+                            v11_stats["fallback_reason"] = (
+                                "budget_exceeded" if new_tokens > budget else "empty_answer"
+                            )
+            except Exception as exc:
+                answer = prev_answer
+                sections = prev_sections
+                clean_card = prev_clean_card
+                final_toks = prev_tokens
+                v11_stats["fallback"] = True
+                v11_stats["fallback_reason"] = f"{type(exc).__name__}: {str(exc)[:160]}"
 
     return answer, {
         "tokens": final_toks,

@@ -245,9 +245,9 @@
       }
     },
     "clockwork_v3/state.py": {
-      "bytes": 20679,
+      "bytes": 20678,
       "license": "Apache-2.0",
-      "sha256": "5b97a09b3b4b295c31faf04196c294b0884dca24f4329467412f7e72299f15b1",
+      "sha256": "9fe78fe60e6f561ed2d0d95b7e2ea4de41b25a67585ca8065dee25bb72f7b6eb",
       "source": {
         "origin": "D12P frozen new-history reader",
         "source_hash": "39ea662cd571e14a16fe4911fcb4228ec0427e70c6e54ee59dcd141c7b0f1fc2"
@@ -353,9 +353,9 @@
       }
     },
     "evidence_v2/vector_bank.py": {
-      "bytes": 798,
+      "bytes": 836,
       "license": "Apache-2.0",
-      "sha256": "65734ae1ad8ff1031f0a25fa3dae52cb7b77c1227a3861b35cec50246b0dcdf9",
+      "sha256": "9cec7ad066f634a35fe4b769f69313bdf0cb4e0c60a1706cffa359634342d2b9",
       "source": {
         "origin": "D12P frozen new-history reader",
         "source_hash": "0d3748392f96f80cfa629c3afc27e8f24ca69ffba781e44a59e62661d11b0cd3"
@@ -560,9 +560,9 @@
       }
     },
     "links_v3/event_index.py": {
-      "bytes": 21468,
+      "bytes": 21484,
       "license": "Apache-2.0",
-      "sha256": "5b2bd5f850d80a8d61aeee603466535376ea4c8dbdc82d9c53309ec8dd19900c",
+      "sha256": "451ff22a99dfa38d6a1a4fe4ce204b7bd6faa9cf152549349114920881bd6540",
       "source": {
         "origin": "D12P frozen new-history reader",
         "source_hash": "ab346b0f2f2eb7721ea248fd1c85fcb3fdf5565d478df36f131ed86487037f8d"
@@ -668,9 +668,9 @@
       }
     },
     "pipeline/host.py": {
-      "bytes": 7636,
+      "bytes": 7841,
       "license": "Apache-2.0",
-      "sha256": "59d01499f6ae0ca1bcb43820ca608ea08c7ba3c73fd153baefd0eee1872c6b4e",
+      "sha256": "4eb7405e22052efd1eb266f1a7bfc3eba5241f51870da4d40930fd49305cdb50",
       "source": {
         "origin": "D12P frozen new-history reader",
         "source_hash": "58ceb8ff69494ef2de9b661512ce8f09a380861a1e40a64ec0fe367fccf1645a"
@@ -686,9 +686,9 @@
       }
     },
     "pipeline/semantic.py": {
-      "bytes": 6715,
+      "bytes": 7471,
       "license": "Apache-2.0",
-      "sha256": "f0e4a72a50c62bfa3b79e132d40e6fe9012e9b54554a6120ecdac4952cb6d064",
+      "sha256": "4118e65ca9060ee1734dec3d04d8458337bc3669fded7db1a905df901790624a",
       "source": {
         "origin": "D12P frozen new-history reader",
         "source_hash": "7feb993dd647045459289a08076d64c910b0ff9890a641bec56ba597429a59f9"

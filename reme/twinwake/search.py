@@ -557,7 +557,8 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
                 except Exception:
                     q_vec = None
         v12_top_k = min(limit, _MAX_SELECTED, len(v12_evidence))
-        v12_selected, v12_trace = run_v12_retrieval_bridge(
+        v12_selected, v12_trace = await asyncio.to_thread(
+            run_v12_retrieval_bridge,
             query=query,
             evidence=v12_evidence,
             native_selected=selected,

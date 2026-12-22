@@ -37,6 +37,7 @@ from .multipath_recall import (
     MultiPathConfig,
     MultiPathRecallIndex,
     _HAS_NUMPY,
+    _VerifiedVisibleSnapshot,
     _py_dot,
     _sanitize_vec_1d,
     _sanitize_vec_2d,
@@ -171,6 +172,41 @@ def _validate_input_contract(
         raw_turns = getattr(mp_index, "_raw_turns", None)
         raw_vecs = getattr(mp_index, "_raw_turn_vecs", None)
         mp_dim = getattr(mp_index, "_dense_dim", None)
+        # Fast path for authentic immutable _VerifiedVisibleSnapshot when no extra
+        # caller turns/turn_vecs are supplied: backing turns and read-only float64
+        # matrix were already strictly validated and frozen at snapshot creation.
+        is_sealed_snapshot = (
+            type(mp_index) is _VerifiedVisibleSnapshot
+            and turns is None
+            and turn_vecs is None
+            and type(raw_turns) is tuple
+            and len(raw_turns) == mp_index.n_docs
+            and (
+                (not getattr(mp_index, "_has_dense_vecs", True) and raw_vecs is None)
+                or (
+                    raw_vecs is getattr(mp_index, "turn_vecs", None)
+                    and (
+                        (
+                            _HAS_NUMPY
+                            and type(raw_vecs) is np.ndarray
+                            and not raw_vecs.flags.writeable
+                            and raw_vecs.dtype == np.float64
+                            and raw_vecs.ndim == 2
+                            and raw_vecs.shape[0] == mp_index.n_docs
+                            and (mp_dim is None or raw_vecs.shape[1] == mp_dim)
+                        )
+                        or (not _HAS_NUMPY and type(raw_vecs) is tuple and len(raw_vecs) == mp_index.n_docs)
+                    )
+                )
+            )
+        )
+        if is_sealed_snapshot:
+            if q_vec is not None:
+                if mp_dim is not None:
+                    _sanitize_vec_1d(q_vec, mp_dim)
+                else:
+                    _validate_q_vec_standalone(q_vec)
+            return now_ns
         _validate_turns_and_vecs(raw_turns, raw_vecs, q_vec, label="mp_index._raw_turns", expected_dim=mp_dim)
         # Also validate any caller-supplied turns / turn_vecs so prebuilt mp_index never silently bypasses bad args
         if turns is not None:
@@ -323,6 +359,7 @@ class ReMeTwinWakeV12Adapter:
         enabled: bool | None = None,
         env: Mapping[str, str] | None = None,
         fallback_fn: Callable[[], Sequence[int]] | None = None,
+        compute_baseline_diff: bool = True,
     ) -> dict[str, Any]:
         """Execute V12 retrieval when enabled, enforcing strict input contracts.
 
@@ -400,8 +437,11 @@ class ReMeTwinWakeV12Adapter:
                 top_k=eff_top_k,
                 coarse_top_k=self.coarse_top_k,
             )
-            if self.max_pool <= 0:
-                baseline_tids: list[int] = []
+            v12_tids = list(res["top_k_tids"])
+            if not compute_baseline_diff:
+                order_changed = False
+            elif self.max_pool <= 0:
+                order_changed = v12_tids != []
             else:
                 fb_turns = getattr(mp_index, "_raw_turns") if mp_index is not None else turns
                 fb_vecs = getattr(mp_index, "_raw_turn_vecs") if mp_index is not None else turn_vecs
@@ -414,8 +454,7 @@ class ReMeTwinWakeV12Adapter:
                     elig_indices,
                     top_k=eff_top_k,
                 )
-            v12_tids = list(res["top_k_tids"])
-            order_changed = v12_tids != baseline_tids
+                order_changed = v12_tids != baseline_tids
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             return {
                 "top_k_tids": res["top_k_tids"],

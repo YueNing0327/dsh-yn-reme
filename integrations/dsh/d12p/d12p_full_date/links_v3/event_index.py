@@ -107,7 +107,7 @@ def _cosine(ctx, left, right):
     import numpy as np
     first = np.asarray(vectors[left], dtype=np.float32)
     second = np.asarray(vectors[right], dtype=np.float32)
-    if first.shape != (1024,) or second.shape != first.shape:
+    if first.ndim != 1 or first.shape[0] == 0 or second.shape != first.shape:
         return 0.0
     norm = float(np.linalg.norm(first)) * float(np.linalg.norm(second))
     if not math.isfinite(norm) or norm < 1e-8:

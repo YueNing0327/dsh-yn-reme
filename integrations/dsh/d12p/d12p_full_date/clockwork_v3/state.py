@@ -214,7 +214,7 @@ def _cosine(ctx,left,right):
         return None
     a,b=vectors[left],vectors[right]
     try:
-        if len(a)!=1024 or len(b)!=1024:
+        if len(a)==0 or len(a)!=len(b):
             return None
         raw=float(a@b)
         scale=math.sqrt(float(a@a)*float(b@b))

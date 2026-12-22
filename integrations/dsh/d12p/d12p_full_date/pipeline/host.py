@@ -154,9 +154,11 @@ class VectorSession:
             self._in_use=True
             try:
                 provider=self._history if self.provider is not None and retrieval else None
-                scoped=attach(clean,provider=provider,allow_missing=False)
+                encoder_id=getattr(self.provider,"encoder_id",None) or ENCODER_SHA256
+                scoped=attach(clean,provider=provider,allow_missing=False,encoder_id=encoder_id)
+                active_encoder=(scoped.get("semantic_audit") or {}).get("encoder") or encoder_id
                 scoped["ensure_evidence_vectors"]=self._prepare_evidence
-                with supplied(self.cache,ENCODER_SHA256):
+                with supplied(self.cache,active_encoder):
                     yield scoped
                 clean["_original_grant"].check()
                 check_unchanged(ctx,clean["denied"])

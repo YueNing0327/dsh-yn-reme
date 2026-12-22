@@ -45,7 +45,9 @@ from .retrieval_engine import (
     retrieve_and_rerank_fast,
 )
 from .v12_bridge import (
+    clear_v12_snapshot_cache,
     get_v12_adapter,
+    get_v12_snapshot_cache_stats,
     project_evidence_to_v12_turns,
     reset_v12_adapter,
     run_v12_retrieval_bridge,
@@ -74,10 +76,12 @@ __all__ = [
     "TrustedTokCache",
     "argpartition_topk_order",
     "build_reranker_candidates",
+    "clear_v12_snapshot_cache",
     "explain_turn_ineligibility",
     "extract_joint_pool_features",
     "filter_eligible_indices",
     "get_v12_adapter",
+    "get_v12_snapshot_cache_stats",
     "get_zero_split_features",
     "is_trusted_tok_cache",
     "is_turn_eligible",

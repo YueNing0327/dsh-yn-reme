@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import threading
+import time
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 
 from reme.components.file_store.local_file_store import LocalFileStore
@@ -16,12 +19,16 @@ from reme.twinwake.nextgen_v12 import (
     DEFAULT_WEIGHTS_PATH,
     ENV_TOGGLE_NAME,
     MODEL_VERSION,
+    MultiPathRecallIndex,
     ReMeTwinWakeV12Adapter,
+    clear_v12_snapshot_cache,
+    get_v12_snapshot_cache_stats,
     is_v12_retrieval_enabled,
     project_evidence_to_v12_turns,
     reset_v12_adapter,
     run_v12_retrieval_bridge,
 )
+from reme.twinwake.nextgen_v12 import reme_adapter
 from reme.twinwake.projection import Evidence
 
 
@@ -513,3 +520,271 @@ def test_v12_bridge_demotes_daily_index_before_limit_one_truncation() -> None:
     )
     assert trace["v12_fallback"] is False
     assert selected == ["note"]
+
+
+def test_v12_snapshot_cache_hit_parity_and_no_redundant_rrf(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Warm queries must reuse cached snapshot, skip redundant native_rrf_fallback, and match cold results."""
+    reset_v12_adapter()
+    now = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+    evidence = {
+        "c1": _make_evidence(
+            "c1",
+            "notes/c1.md",
+            "Project Orion telemetry pipeline uses Kafka partitions.",
+            first_time=now - timedelta(hours=2),
+            last_time=now - timedelta(hours=2),
+            embedding=np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float16),  # type: ignore[arg-type]
+        ),
+        "c2": _make_evidence(
+            "c2",
+            "notes/c2.md",
+            "Cafeteria menu serves pasta on Tuesdays.",
+            first_time=now - timedelta(hours=1),
+            last_time=now - timedelta(hours=1),
+            embedding=np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float16),  # type: ignore[arg-type]
+        ),
+        "c3": _make_evidence(
+            "c3",
+            "notes/c3.md",
+            "Project Orion Kafka consumer lag alert threshold is 500 messages.",
+            first_time=now - timedelta(minutes=30),
+            last_time=now - timedelta(minutes=30),
+            embedding=np.array([0.8, 0.2, 0.0, 0.0], dtype=np.float16),  # type: ignore[arg-type]
+        ),
+    }
+    q_vec = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+
+    build_calls = 0
+    orig_from_subset = MultiPathRecallIndex.from_visible_subset
+
+    def _counting_from_subset(cls: type[MultiPathRecallIndex], *args: Any, **kwargs: Any) -> MultiPathRecallIndex:
+        nonlocal build_calls
+        build_calls += 1
+        return orig_from_subset(*args, **kwargs)
+
+    rrf_calls = 0
+    orig_rrf = reme_adapter.native_rrf_fallback
+
+    def _counting_rrf(*args: Any, **kwargs: Any) -> tuple[list[int], int]:
+        nonlocal rrf_calls
+        rrf_calls += 1
+        return orig_rrf(*args, **kwargs)
+
+    monkeypatch.setattr(MultiPathRecallIndex, "from_visible_subset", classmethod(_counting_from_subset))
+    monkeypatch.setattr(reme_adapter, "native_rrf_fallback", _counting_rrf)
+
+    sel_cold, trace_cold = run_v12_retrieval_bridge(
+        query="Project Orion Kafka",
+        evidence=evidence,
+        native_selected=["c2", "c1"],
+        now=now,
+        top_k=2,
+        q_vec=q_vec,
+        env={ENV_TOGGLE_NAME: "1"},
+    )
+    sel_warm, trace_warm = run_v12_retrieval_bridge(
+        query="Project Orion Kafka",
+        evidence=evidence,
+        native_selected=["c2", "c1"],
+        now=now + timedelta(seconds=5),
+        top_k=2,
+        q_vec=q_vec,
+        env={ENV_TOGGLE_NAME: "1"},
+    )
+
+    assert trace_cold["v12_fallback"] is False
+    assert trace_warm["v12_fallback"] is False
+    assert trace_cold["snapshot_cache_hit"] is False
+    assert trace_warm["snapshot_cache_hit"] is True
+    assert sel_cold == sel_warm
+    assert build_calls == 1
+    assert rrf_calls == 0
+
+    stats = get_v12_snapshot_cache_stats()
+    assert stats["size"] == 1
+    assert stats["misses"] == 1
+    assert stats["hits"] == 1
+
+
+def test_v12_snapshot_cache_invalidation_and_lru_bound() -> None:
+    """Any add/delete/text/vector/scope/seen/time change must invalidate cache; LRU cap must bound size."""
+    clear_v12_snapshot_cache()
+    now = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+    emb_a = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    emb_b = np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32)
+    q_vec = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+
+    base_ev = {
+        "a": _make_evidence("a", "notes/a.md", "Alpha solar array spec", first_time=now, last_time=now, embedding=emb_a),  # type: ignore[arg-type]
+        "b": _make_evidence("b", "notes/b.md", "Beta wind turbine spec", first_time=now, last_time=now, embedding=emb_b),  # type: ignore[arg-type]
+    }
+    sel1, tr1 = run_v12_retrieval_bridge(
+        query="solar array",
+        evidence=base_ev,
+        native_selected=["b", "a"],
+        now=now,
+        top_k=2,
+        q_vec=q_vec,
+        env={ENV_TOGGLE_NAME: "1"},
+    )
+    assert tr1["snapshot_cache_hit"] is False
+    assert sel1[0] == "a"
+
+    # 1. Add document -> miss
+    added_ev = dict(base_ev)
+    added_ev["c"] = _make_evidence(
+        "c", "notes/c.md", "Gamma hydro turbine spec", first_time=now, last_time=now, embedding=emb_b  # type: ignore[arg-type]
+    )
+    _, tr_add = run_v12_retrieval_bridge(
+        query="solar array",
+        evidence=added_ev,
+        native_selected=["b", "a"],
+        now=now,
+        top_k=2,
+        q_vec=q_vec,
+        env={ENV_TOGGLE_NAME: "1"},
+    )
+    assert tr_add["snapshot_cache_hit"] is False
+
+    # 2. Delete / seen filter subset -> miss and deleted cid never returned
+    seen_ev = {"b": base_ev["b"]}
+    sel_seen, tr_seen = run_v12_retrieval_bridge(
+        query="solar array",
+        evidence=seen_ev,
+        native_selected=["b"],
+        now=now,
+        top_k=2,
+        q_vec=q_vec,
+        env={ENV_TOGGLE_NAME: "1"},
+    )
+    assert tr_seen["snapshot_cache_hit"] is False
+    assert sel_seen == ["b"]
+
+    # 3. Text update on existing chunk ID -> miss
+    edited_ev = {
+        "a": _make_evidence("a", "notes/a.md", "Unrelated kitchen note", first_time=now, last_time=now, embedding=emb_b),  # type: ignore[arg-type]
+        "b": _make_evidence("b", "notes/b.md", "Alpha solar array spec updated", first_time=now, last_time=now, embedding=emb_a),  # type: ignore[arg-type]
+    }
+    sel_edit, tr_edit = run_v12_retrieval_bridge(
+        query="solar array",
+        evidence=edited_ev,
+        native_selected=["a", "b"],
+        now=now,
+        top_k=2,
+        q_vec=q_vec,
+        env={ENV_TOGGLE_NAME: "1"},
+    )
+    assert tr_edit["snapshot_cache_hit"] is False
+    assert sel_edit[0] == "b"
+
+    # 4. In-place embedding mutation -> miss
+    emb_a[0] = 0.25
+    _, tr_vec_mut = run_v12_retrieval_bridge(
+        query="solar array",
+        evidence=base_ev,
+        native_selected=["b", "a"],
+        now=now,
+        top_k=2,
+        q_vec=q_vec,
+        env={ENV_TOGGLE_NAME: "1"},
+    )
+    assert tr_vec_mut["snapshot_cache_hit"] is False
+
+    # 5. Next UTC day rollover -> miss
+    _, tr_next_day = run_v12_retrieval_bridge(
+        query="solar array",
+        evidence=base_ev,
+        native_selected=["b", "a"],
+        now=now + timedelta(days=1),
+        top_k=2,
+        q_vec=q_vec,
+        env={ENV_TOGGLE_NAME: "1"},
+    )
+    assert tr_next_day["snapshot_cache_hit"] is False
+
+    # 6. LRU capacity cap (maxsize=8) prevents unbounded growth
+    clear_v12_snapshot_cache()
+    for i in range(10):
+        ev_i = {
+            f"doc_{i}": _make_evidence(
+                f"doc_{i}",
+                f"notes/doc_{i}.md",
+                f"Unique corpus item {i}",
+                first_time=now,
+                last_time=now,
+            )
+        }
+        run_v12_retrieval_bridge(
+            query=f"item {i}",
+            evidence=ev_i,
+            native_selected=[f"doc_{i}"],
+            now=now,
+            top_k=1,
+            env={ENV_TOGGLE_NAME: "1"},
+        )
+    stats = get_v12_snapshot_cache_stats()
+    assert stats["size"] == stats["maxsize"] == 8
+    assert stats["evictions"] == 2
+
+
+def test_search_offloads_v12_bridge_without_blocking_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """search.run_search must run V12 bridge off the asyncio event loop so concurrent tasks keep ticking."""
+    now = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+    ev1 = _make_evidence("c1", "notes/c1.md", "Async non-blocking test note.", first_time=now, last_time=now)
+    full_evidence = {"c1": ev1}
+    snapshot_meta = {
+        "store_sig": "stub-sig",
+        "ordered_sources": [ev1.source],
+        "ordered_hashes": ["h1"],
+        "snapshot_cache_hit": True,
+        "bm25_rebuilt": False,
+    }
+
+    async def _fake_scoped_retrieval(*_args: Any, **_kwargs: Any) -> tuple[Any, ...]:
+        return full_evidence, [], [], [ev1.chunk], snapshot_meta
+
+    bridge_thread_ids: list[int] = []
+
+    def _slow_bridge(**_kwargs: Any) -> tuple[list[str], dict[str, Any]]:
+        bridge_thread_ids.append(threading.get_ident())
+        time.sleep(0.15)
+        return ["c1"], {
+            "v12_enabled": True,
+            "v12_fallback": False,
+            "fallback_reason": None,
+            "order_changed": False,
+            "pool_size": 1,
+            "latency_ms": 150.0,
+            "backend": "mock_slow",
+            "model_version": MODEL_VERSION,
+            "snapshot_cache_hit": True,
+        }
+
+    monkeypatch.setattr(tw_search, "_scoped_retrieval", _fake_scoped_retrieval)
+    monkeypatch.setattr(tw_search, "run_v12_retrieval_bridge", _slow_bridge)
+    monkeypatch.setenv(ENV_TOGGLE_NAME, "1")
+
+    async def _scenario() -> tuple[int, int]:
+        main_tid = threading.get_ident()
+        ticks = 0
+        done = False
+
+        async def _heartbeat() -> None:
+            nonlocal ticks
+            while not done:
+                await asyncio.sleep(0.01)
+                ticks += 1
+
+        hb_task = asyncio.create_task(_heartbeat())
+        step = _StubStep(_StubLocalStore())
+        resp = await tw_search.run_search(step, "non-blocking", {}, limit=1, min_score=0.0, tool_context_id=None)
+        done = True
+        await hb_task
+        assert resp.metadata["twinwake"]["selected_source_ids"] == ["c1"]
+        assert resp.metadata["twinwake"]["trace"]["selection_path"] == "v12_retrieval"
+        return main_tid, ticks
+
+    main_tid, ticks = asyncio.run(_scenario())
+    assert len(bridge_thread_ids) == 1
+    assert bridge_thread_ids[0] != main_tid
+    assert ticks >= 3

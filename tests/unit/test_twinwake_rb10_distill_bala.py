@@ -177,6 +177,7 @@ def test_budget_pressure_triggers_rb10_folding_under_4500_cap(monkeypatch):
 
 def test_pack_l4_context_env_switch_disables_pruner_even_under_pressure(monkeypatch):
     monkeypatch.setenv("REME_TWINWAKE_RB10_PRUNER", "0")
+    monkeypatch.setenv("REME_TWINWAKE_V11_KNAPSACK", "0")
     evidence, selected, _user_line = _make_high_pressure_evidence(count=16)
 
     answer, assembly, _card = pack_l4_context(
@@ -199,6 +200,7 @@ def test_pack_l4_context_env_switch_disables_pruner_even_under_pressure(monkeypa
 
 def test_search_pack_wrapper_forwards_query_under_pressure(monkeypatch):
     monkeypatch.setenv("REME_TWINWAKE_RB10_PRUNER", "1")
+    monkeypatch.setenv("REME_TWINWAKE_V11_KNAPSACK", "0")
     evidence, selected, _user_line = _make_high_pressure_evidence(count=16)
     answer, assembly, _card = _pack(
         evidence,
@@ -230,6 +232,7 @@ def test_runtime_trace_and_fallback_error_recorded_on_fold_exception(monkeypatch
     import reme.twinwake.rb_v10_distill_bala as rb10_mod
 
     monkeypatch.setenv("REME_TWINWAKE_RB10_PRUNER", "1")
+    monkeypatch.setenv("REME_TWINWAKE_V11_KNAPSACK", "0")
     evidence, selected, _user_line = _make_high_pressure_evidence(count=16)
 
     def _boom(*_args, **_kwargs):

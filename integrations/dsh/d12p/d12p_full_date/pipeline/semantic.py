@@ -20,7 +20,7 @@ ENCODER_SHA256 = "2b0cf8f17b4c723c27303015383c27ec4bf2d8314bb677d05e920dd70bb0f1
 WIDTH = 1024
 
 
-def _inputs(ctx):
+def _inputs(ctx, *, encoder=ENCODER_SHA256):
     excluded=restrictions(ctx)
     question = ctx["question"]
     require(type(question) is str and question.strip(), "empty semantic query")
@@ -38,29 +38,34 @@ def _inputs(ctx):
     distinct = list(dict.fromkeys(clauses))
     positions = {text: i for i, text in enumerate(distinct)}
     turn_index = [(number,positions[row["user"]]) for number,row in admitted]
-    binding = digest(encode(dict(model=ENCODER_SHA256, domain=ctx["domain"], now=ctx["now"],
+    binding = digest(encode(dict(model=encoder, domain=ctx["domain"], now=ctx["now"],
                          base=ctx["base"], denied=sorted(ctx["denied"]), question=digest(question),
                          users=[(number, row["time"], row.get("known_at"), digest(row["user"]))
                                 for number,row in admitted])))
     return distinct, turn_index, binding
 
 
-def _matrix(value, count):
+def _matrix(value, count, width=None):
     matrix = np.asarray(value)
-    require(matrix.shape==(count,WIDTH) and matrix.dtype.kind=="f" and matrix.dtype.itemsize in (4,8),
+    require(matrix.ndim==2 and matrix.shape[0]==count and matrix.shape[1]>0
+            and (width is None or matrix.shape[1]==width)
+            and matrix.dtype.kind=="f" and matrix.dtype.itemsize in (4,8),
             "incorrect embedding shape or type")
+    eff_width = int(matrix.shape[1])
     require(np.isfinite(matrix).all(),"nonfinite embeddings")
     normalized = np.array(matrix,dtype="<f4",order="C",copy=True)
     sizes = np.linalg.norm(normalized,axis=1,keepdims=True)
     require(np.max(np.abs(sizes-1))<0.005,"nonunit embeddings")
     normalized /= sizes
-    return np.frombuffer(normalized.tobytes(),dtype="<f4").reshape((count,WIDTH))
+    return np.frombuffer(normalized.tobytes(),dtype="<f4").reshape((count,eff_width))
 
 
 class BoundView(dict):
     """One read-only projection with no project-wide search cache."""
-    def __init__(self, matrix, turn_index, binding):
+    def __init__(self, matrix, turn_index, binding, *, encoder=ENCODER_SHA256):
         self.matrix = matrix
+        self.width = int(matrix.shape[1])
+        self.encoder = encoder
         self.lookup = tuple(turn_index)
         query=matrix[0]
         similarities=np.einsum("ij,j->i",matrix,query,optimize=False)
@@ -70,17 +75,17 @@ class BoundView(dict):
         self.digest=digest(matrix.tobytes())
         self.reference=(binding,tuple(order),tuple(scores.items()),self.digest)
         super().__init__(query=query, turns=vectors, scores=scores, order=order,
-                         source_digest=binding, encoder=ENCODER_SHA256, vectors_digest=self.digest)
+                         source_digest=binding, encoder=encoder, vectors_digest=self.digest)
 
     def verify(self,ctx):
-        texts,indices,binding=_inputs(ctx)
+        texts,indices,binding=_inputs(ctx, encoder=self.encoder)
         require(binding==self["source_digest"] and tuple(indices)==self.lookup
-                and self["encoder"]==ENCODER_SHA256, "semantic scope changed")
+                and self["encoder"]==self.encoder, "semantic scope changed")
         require(len(texts)==len(self.matrix) and not self.matrix.flags.writeable
-                and self["query"].shape==(WIDTH,) and self["query"].ctypes.data==self.matrix[0].ctypes.data
+                and self["query"].shape==(self.width,) and self["query"].ctypes.data==self.matrix[0].ctypes.data
                 and self["query"].strides==self.matrix[0].strides
                 and tuple(self["turns"])==tuple(n for n,_ in indices), "semantic source changed")
-        require(all(self["turns"][n].shape==(WIDTH,) and
+        require(all(self["turns"][n].shape==(self.width,) and
                     self["turns"][n].ctypes.data==self.matrix[index].ctypes.data
                     and self["turns"][n].strides==self.matrix[index].strides for n,index in indices),
                 "semantic row substitution")
@@ -98,7 +103,7 @@ def check(ctx):
                 and audit.get("vectors_digest")==view["vectors_digest"],"unbound semantic audit")
 
 
-def attach(ctx, provider=None, *, allow_missing=True):
+def attach(ctx, provider=None, *, allow_missing=True, encoder_id=None):
     """Return an authenticated semantic view, or a clearly recorded no-vector fallback.
 
     Provider consumes exact original question and speaker-separated user texts in
@@ -108,9 +113,10 @@ def attach(ctx, provider=None, *, allow_missing=True):
     from .engine import prepared
     started=perf_counter()
     clean=prepared(dict(ctx,semantic=None,_original_grant=Grant(ctx)))
-    texts,indices,binding=_inputs(clean)
+    encoder=encoder_id or getattr(provider,"encoder_id",None) or ENCODER_SHA256
+    texts,indices,binding=_inputs(clean, encoder=encoder)
     view=None
-    state={"source_digest":binding,"encoder":ENCODER_SHA256,"turns":len(indices),
+    state={"source_digest":binding,"encoder":encoder,"turns":len(indices),
            "distinct_texts":len(texts),"external_calls":0}
     if provider is None:
         state["status"]="disabled"
@@ -126,8 +132,14 @@ def attach(ctx, provider=None, *, allow_missing=True):
                 raise
             state["status"]="missing_text"
         else:
+            resolved_encoder=encoder_id or getattr(provider,"encoder_id",None) or encoder
+            if resolved_encoder!=encoder:
+                encoder=resolved_encoder
+                texts,indices,binding=_inputs(clean, encoder=encoder)
+                state["source_digest"]=binding
+                state["encoder"]=encoder
             vectors=_matrix(values,len(texts))
-            view=BoundView(vectors,indices,binding)
+            view=BoundView(vectors,indices,binding,encoder=encoder)
             state.update(status="ready",vectors_digest=view.digest)
     state["elapsed_ms"]=round((perf_counter()-started)*1000,4)
     clean["_original_grant"].check()

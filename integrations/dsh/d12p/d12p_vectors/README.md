@@ -1,6 +1,6 @@
 # Local vectors and reader parameters
 
-This adapter calls an existing loopback-only Qwen3-Embedding-4B service. It does not start a model, run downloads, fall back to a cloud service, follow redirects or use HTTP proxies. Importing the module does not send a request.
+This adapter calls an existing loopback-only OpenAI-compatible local embedding service. It does not start a model, run downloads, fall back to a cloud service, follow redirects or use HTTP proxies. Importing the module does not send a request.
 
 ## Local checkpoint verification
 
@@ -10,14 +10,14 @@ Run `python -m d12p_vectors.weights verify`. No initial import is required. Use 
 
 ## Embedding contract
 
-Use Python 3.12 with NumPy. The default endpoint must expose a single model named Qwen3-Embedding-4B at 127.0.0.1 port 18883 and return normalized vectors with 1,024 components. The native llama.cpp service on port 18975 handles tokenization and long inputs. The name check is a compatibility check. Verify the actual model file separately on the host. The reference model SHA-256 is `2b0cf8f17b4c723c27303015383c27ec4bf2d8314bb677d05e920dd70bb0f16b`.
+Use Python 3.12 with NumPy. By default, `LocalEmbeddings` connects to `127.0.0.1:18883` (configurable via `port` or `D12P_EMBEDDING_PORT`), auto-discovers the single model exposed at `/v1/models` (or pins a specific name via `model` / `D12P_EMBEDDING_MODEL`), and infers vector dimensions from the endpoint (or requests a specific size via `dimensions` / `D12P_EMBEDDING_DIMENSIONS`). Optional native tokenization for long inputs uses `native_port` / `D12P_NATIVE_PORT` (default `18975` on the default port) with configurable `max_tokens` and `eos_token_id`. The reference 4B encoder SHA-256 (`2b0cf8f17b4c723c27303015383c27ec4bf2d8314bb677d05e920dd70bb0f16b`, 1,024 dimensions) remains supported for existing calibrated `t11` weights.
 
 ```python
 from d12p_vectors import LocalEmbeddings
 
 with LocalEmbeddings(scope="example", timeout=8.0, max_cache=4096) as encode:
     vectors = encode(["The appointment was moved to Friday."])
-    assert vectors.shape == (1, 1024)
+    assert vectors.ndim == 2 and vectors.shape[0] == 1
 ```
 
 The host must approve text for the current domain and time before passing it to the adapter. Cache entries live in memory, are scoped to the adapter and are keyed by exact text digest. Use a distinct instance per active domain. Call `clear()` on revocation or other permission changes and close the associated reader session. Calling `bind_scope(new_name)` drops old entries on a domain switch. Set `max_cache=0` to disable the adapter cache.

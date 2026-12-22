@@ -12,7 +12,7 @@ _PROVIDED=ContextVar("approved_independent_vectors",default=None)
 @contextmanager
 def supplied(bank,encoder_sha256):
     """Use exactly one host-authorized request cache."""
-    if encoder_sha256!=ENCODER:
+    if type(encoder_sha256) is not str or not encoder_sha256.strip():
         raise ValueError("incompatible embedding engine")
     previous=_PROVIDED.set(bank)
     try:

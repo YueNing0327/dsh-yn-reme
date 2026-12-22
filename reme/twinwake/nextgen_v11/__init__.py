@@ -14,6 +14,12 @@ from .config import (
     LOCKED_DISABLED_FLAGS,
     NextGenV11BaselineConfig,
 )
+from .dynamic_knapsack_allocator_v2 import (
+    DynamicBudgetConfigV2,
+    SlotCandidate,
+    allocate_assistant_knapsack_v2,
+    enforce_hard_assistant_reserve,
+)
 from .pipeline_facade import FACADE_VERSION, NextGenV11BaselinePipeline
 from .pressure_gate import PressureGateDecision, should_enable_knapsack_v2
 
@@ -22,10 +28,14 @@ __all__ = [
     "DEFAULT_CONFIG",
     "DEFAULT_OFF_EXPERIMENTAL_FLAGS",
     "DEFAULT_ON_FLAGS",
+    "DynamicBudgetConfigV2",
     "FACADE_VERSION",
     "LOCKED_DISABLED_FLAGS",
     "NextGenV11BaselineConfig",
     "NextGenV11BaselinePipeline",
     "PressureGateDecision",
+    "SlotCandidate",
+    "allocate_assistant_knapsack_v2",
+    "enforce_hard_assistant_reserve",
     "should_enable_knapsack_v2",
 ]
