@@ -143,3 +143,16 @@ jobs:
           cache-dependency-path: integrations/dsh/package-lock.json
       - run: npm ci
       - run: npm run test:package
+
+  d12p-verify:
+    name: D12P public bundle verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: integrations/dsh/d12p
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I -S -B -X utf8 verify.py --export "${RUNNER_TEMP}/d12p-export"

@@ -218,18 +218,33 @@ export class ReMeClient {
         body: JSON.stringify(payload),
         signal,
       });
-      const body = (await response
-        .json()
-        .catch(() => ({}))) as ReMeResponseBody;
-      const ok = response.ok && body.success !== false;
+      let parsed: unknown;
+      let parseFailed = false;
+      try {
+        parsed = await response.json();
+      } catch {
+        parseFailed = true;
+      }
+      const body: ReMeResponseBody = isRecord(parsed)
+        ? (parsed as ReMeResponseBody)
+        : {};
+      const ok = response.ok && !parseFailed && body.success === true;
       return {
         ok,
         status: response.status,
         answer: body.answer ?? "",
-        metadata: body.metadata ?? {},
+        metadata: isRecord(body.metadata) ? body.metadata : {},
         error: ok
           ? ""
-          : safeError(body.answer || body.detail || `HTTP ${response.status}`),
+          : safeError(
+              body.answer ||
+                body.detail ||
+                (parseFailed
+                  ? `Invalid JSON response (HTTP ${response.status})`
+                  : response.ok
+                    ? `Unconfirmed response (HTTP ${response.status})`
+                    : `HTTP ${response.status}`),
+            ),
       };
     } catch (error) {
       return {

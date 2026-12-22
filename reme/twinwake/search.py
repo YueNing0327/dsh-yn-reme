@@ -543,23 +543,31 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
     v12_applied = False
     v12_trace = None
     if is_v12_retrieval_enabled():
+        v12_evidence = (
+            {key: evidence[key] for key in eligible if key in evidence}
+            if min_score > 0
+            else evidence
+        )
         q_vec = None
-        get_q_emb = getattr(step.file_store, "_get_query_embedding", None)
-        if callable(get_q_emb):
-            try:
-                q_vec = await get_q_emb(query)
-            except Exception:
-                q_vec = None
-        v12_top_k = min(limit, _MAX_SELECTED, len(evidence))
+        if v12_evidence:
+            get_q_emb = getattr(step.file_store, "_get_query_embedding", None)
+            if callable(get_q_emb):
+                try:
+                    q_vec = await get_q_emb(query)
+                except Exception:
+                    q_vec = None
+        v12_top_k = min(limit, _MAX_SELECTED, len(v12_evidence))
         v12_selected, v12_trace = run_v12_retrieval_bridge(
             query=query,
-            evidence=evidence,
+            evidence=v12_evidence,
             native_selected=selected,
             now=now,
             top_k=v12_top_k,
             q_vec=q_vec,
             daily_dir=daily_dir,
         )
+        if min_score > 0:
+            v12_selected = [cid for cid in v12_selected if cid in v12_evidence]
         if not v12_trace["v12_fallback"] and v12_selected:
             selected = v12_selected
             candidate_ids = list(v12_selected)
@@ -713,17 +721,6 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
     trace.setdefault("timing", {})["total_ms"] = round((monotonic() - total_start) * 1000.0, 2)
 
     response = step.context.response
-    if details is not None:
-        _, committed = step._dedupe_tool_context(  # pylint: disable=protected-access
-            [evidence[key].chunk for key in selected],
-            tool_context_id,
-            len(selected),
-        )
-        response.metadata["dedup"] = {
-            **details,
-            "skipped_seen": len(scored) - len(eligible),
-            "seen_after": committed["seen_after"],
-        }
     tz_offset_minutes = int(now.utcoffset().total_seconds() // 60) if now.utcoffset() is not None else 480
     response.answer, assembly, card = _pack(
         evidence,
@@ -734,6 +731,37 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
         tz_offset_minutes=tz_offset_minutes,
         query=query,
     )
+    sections = assembly.get("sections") or []
+    packed_primary_set = {
+        s["source_id"]
+        for s in sections
+        if s.get("kind") in ("hit", "fallback") and s.get("status") == "packed" and s.get("source_id") in evidence
+    }
+    partial_ids = [
+        s["source_id"]
+        for s in sections
+        if s.get("status") == "partial" and s.get("source_id") in evidence
+    ]
+    supplemental_ids = [
+        s["source_id"]
+        for s in sections
+        if s.get("kind") in ("neighbor", "recent") and s.get("status") == "packed" and s.get("source_id") in evidence
+    ]
+    delivered_ids = [key for key in selected if key in packed_primary_set]
+    if details is not None:
+        _, committed = step._dedupe_tool_context(  # pylint: disable=protected-access
+            [evidence[key].chunk for key in delivered_ids],
+            tool_context_id,
+            len(delivered_ids),
+        )
+        response.metadata["dedup"] = {
+            **details,
+            "skipped_seen": len(scored) - len(eligible),
+            "selected_count": len(selected),
+            "delivered_count": len(delivered_ids),
+            "partial_delivered": partial_ids,
+            "seen_after": committed["seen_after"],
+        }
     if not selected:
         response.metadata["empty_result"] = {
             "reason": "all_returned" if scored else "no_results",
@@ -746,7 +774,11 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
         counts={
             "vector": len(vector),
             "keyword": len(keyword),
-            "returned": len(selected),
+            "selected": len(selected),
+            "delivered": len(delivered_ids),
+            "partial": len(partial_ids),
+            "supplemental": len(supplemental_ids),
+            "returned": len(delivered_ids),
             "hybrid": hybrid,
         },
         results=[

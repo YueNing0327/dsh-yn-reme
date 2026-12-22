@@ -274,13 +274,17 @@ def run_v12_retrieval_bridge(
         )
         eff_adapter = adapter if adapter is not None else get_v12_adapter()
         native_tids = [cid_to_tid[cid] for cid in native_list if cid in cid_to_tid]
+        daily_index_count = sum(
+            1 for entry in evidence.values() if is_daily_index_path(entry.chunk.path, daily_dir)
+        )
+        retrieve_top_k = min(len(turns), int(top_k) + daily_index_count)
         res = eff_adapter.retrieve(
             turns,
             turn_vecs,
             query,
             eff_q_vec,
             now_str,
-            top_k=int(top_k),
+            top_k=retrieve_top_k,
             enabled=True,
             fallback_fn=lambda: native_tids,
         )

@@ -341,6 +341,26 @@ class TestL4Pack(unittest.TestCase):
         self.assertEqual([s["source_id"] for s in asm["sections"]], ["p1", "p2", "m_later"])
         self.assertNotIn("[后续更新·以此为准]", ans)
 
+    def test_status_update_rejects_undated_cross_scope_and_negated_cues(self):
+        # 1) Undated notes with different branches: must not mark regardless of filename order
+        u1 = _make_entry("a", "北京分部项目周会定在周五。", path="notes/a.md", turn=None, ts=None)
+        u2 = _make_entry("b", "上海分部项目周会取消。", path="notes/b.md", turn=None, ts=None)
+        self.assertEqual(detect_status_updates(["a", "b"], {"a": u1, "b": u2}), set())
+        self.assertEqual(detect_status_updates(["b", "a"], {"a": u1, "b": u2}), set())
+
+        # 2) Dated notes with different branches/scopes: still different subjects, must not mark
+        d1 = _make_entry("a", "北京分部项目周会定在周五。", path="daily/2026-12-01/a.md", turn=1, ts="2026-12-01T10:00:00+08:00")
+        d2 = _make_entry("b", "上海分部项目周会取消。", path="daily/2026-12-02/b.md", turn=2, ts="2026-12-02T10:00:00+08:00")
+        self.assertEqual(detect_status_updates(["a", "b"], {"a": d1, "b": d2}), set())
+
+        # 3) Negated update cue on same subject: must not mark as superseding update
+        n2 = _make_entry("n2", "北京分部项目周会没有取消，还是周五。", path="daily/2026-12-02/n2.md", turn=2, ts="2026-12-02T10:00:00+08:00")
+        self.assertEqual(detect_status_updates(["a", "n2"], {"a": d1, "n2": n2}), set())
+
+        # 4) Positive control: same branch, strictly newer timestamp, affirmative update cue
+        p2 = _make_entry("p2", "北京分部项目周会取消了。", path="daily/2026-12-02/p2.md", turn=2, ts="2026-12-02T10:00:00+08:00")
+        self.assertEqual(detect_status_updates(["a", "p2"], {"a": d1, "p2": p2}), {"p2"})
+
     def test_timezone_unification_and_role_timestamp_line_anchoring(self):
         # Astra counterexample #5: 2026-11-22T23:30:00Z matches JS under both UTC (tz=0 -> 11/23) and +08:00 (tz=480 -> 11/24)
         dt_utc = datetime.fromisoformat("2026-11-22T23:30:00+00:00")

@@ -571,6 +571,103 @@ def _content_bigrams(text: str) -> set[str]:
     return out
 
 
+_NEGATED_UPDATE_BEFORE_RE = re.compile(
+    r"(?:没有|并未|并没有|不会|不要|不是|并非|未曾|还没|尚未|没|未|不|别|无)\s*$"
+)
+_SCOPE_NOUN_RE = re.compile(
+    r"([\u4e00-\u9fffA-Za-z0-9]{1,4})(分部|分公司|支部|部门|团队|小组|校区|院区|园区|门店|厂区|车间|片区|号楼|栋|楼|会议室|教室|项目组|机房|集群|仓库|节点)"
+)
+_GENERIC_SCOPE_MODS = frozenset({"本", "该", "各", "总", "这", "那", "新", "旧", "原", "的"})
+_NON_ENTITY_PREFIX_RE = re.compile(
+    r"(?:今天|明天|昨天|本周|下周|上周|这周|周[一二三四五六日天]|上午|下午|晚上|关于|原定|之前|上次|本次|这次|这个|那个|参加|召开|举办|取消|改到|改成|开|的)+$"
+)
+
+
+def _has_affirmative_update_cue(text: str) -> bool:
+    for m in _UPDATE_CUE_RE.finditer(text or ""):
+        prefix = text[max(0, m.start() - 6) : m.start()]
+        if not _NEGATED_UPDATE_BEFORE_RE.search(prefix):
+            return True
+    return False
+
+
+def _has_ordering_evidence(prev_entry, curr_entry) -> bool:
+    prev_ft = getattr(prev_entry, "first_time", None)
+    curr_ft = getattr(curr_entry, "first_time", None)
+    prev_turn = prev_entry.source.get("turn") if isinstance(getattr(prev_entry, "source", None), dict) else None
+    curr_turn = curr_entry.source.get("turn") if isinstance(getattr(curr_entry, "source", None), dict) else None
+    if prev_ft is not None and curr_ft is not None:
+        if curr_ft > prev_ft:
+            return True
+        if curr_ft < prev_ft:
+            return False
+        return type(prev_turn) is int and type(curr_turn) is int and curr_turn > prev_turn
+    if prev_ft is None and curr_ft is None:
+        return type(prev_turn) is int and type(curr_turn) is int and curr_turn > prev_turn
+    return False
+
+
+def _longest_common_cjk_span(text_a: str, text_b: str) -> str:
+    runs_a = _CJK_RUN_RE.findall(text_a)
+    runs_b = _CJK_RUN_RE.findall(text_b)
+    best = ""
+    for ra in runs_a:
+        for rb in runs_b:
+            la, lb = len(ra), len(rb)
+            if la < 3 or lb < 3:
+                continue
+            prev_row = [0] * (lb + 1)
+            for i in range(1, la + 1):
+                curr_row = [0] * (lb + 1)
+                ca = ra[i - 1]
+                for j in range(1, lb + 1):
+                    if ca == rb[j - 1]:
+                        val = prev_row[j - 1] + 1
+                        curr_row[j] = val
+                        if val > len(best):
+                            best = ra[i - val : i]
+                prev_row = curr_row
+    return best
+
+
+def _extract_leading_modifier(text: str, span: str) -> str:
+    idx = text.find(span)
+    if idx <= 0:
+        return ""
+    raw = text[max(0, idx - 4) : idx]
+    m = re.search(r"([\u4e00-\u9fffA-Za-z0-9]{1,4})$", raw)
+    if not m:
+        return ""
+    mod = _NON_ENTITY_PREFIX_RE.sub("", m.group(1)).strip()
+    return "" if mod in _GENERIC_SCOPE_MODS else mod
+
+
+def _has_conflicting_scope(prev_body: str, curr_body: str) -> bool:
+    p = _strip_template_prefixes(prev_body)
+    c = _strip_template_prefixes(curr_body)
+    prev_scopes: dict[str, set[str]] = defaultdict(set)
+    curr_scopes: dict[str, set[str]] = defaultdict(set)
+    for mod, noun in _SCOPE_NOUN_RE.findall(p):
+        cleaned = _NON_ENTITY_PREFIX_RE.sub("", mod).strip()
+        if cleaned and cleaned not in _GENERIC_SCOPE_MODS:
+            prev_scopes[noun].add(cleaned)
+    for mod, noun in _SCOPE_NOUN_RE.findall(c):
+        cleaned = _NON_ENTITY_PREFIX_RE.sub("", mod).strip()
+        if cleaned and cleaned not in _GENERIC_SCOPE_MODS:
+            curr_scopes[noun].add(cleaned)
+    for noun in prev_scopes.keys() & curr_scopes.keys():
+        if prev_scopes[noun].isdisjoint(curr_scopes[noun]):
+            return True
+
+    span = _longest_common_cjk_span(p, c)
+    if len(span) >= 3:
+        mod_p = _extract_leading_modifier(p, span)
+        mod_c = _extract_leading_modifier(c, span)
+        if mod_p and mod_c and mod_p != mod_c and not (set(mod_p) & set(mod_c)):
+            return True
+    return False
+
+
 def detect_status_updates(
     ordered_keys: list[str],
     evidence: dict,
@@ -579,17 +676,23 @@ def detect_status_updates(
 ) -> set[str]:
     """Identify newer records that update/correct an earlier record on the same topic.
 
-    Uses actual displayed text (not truncated tails) and requires genuine core content
-    overlap after stripping announcement prefixes and boilerplate closing phrases.
+    Requires concrete chronological ordering evidence (timestamp or turn), an affirmative
+    (non-negated) update cue, matching subject/scope, and genuine core content overlap
+    after stripping announcement prefixes and boilerplate closing phrases.
     """
     updated_ids: set[str] = set()
-    prior_bigrams: list[tuple[str, set[str]]] = []
+    prior_records: list[tuple[str, str, set[str]]] = []
     for key in ordered_keys:
         body = displayed_bodies[key] if (displayed_bodies is not None and key in displayed_bodies) else evidence[key].body
         bgs = _content_bigrams(body)
-        if prior_bigrams and bgs and _UPDATE_CUE_RE.search(body):
-            for prev_key, prev_bgs in prior_bigrams:
+        if prior_records and bgs and _has_affirmative_update_cue(body):
+            curr_entry = evidence[key]
+            for prev_key, prev_body, prev_bgs in prior_records:
                 if prev_key == key or not prev_bgs:
+                    continue
+                if not _has_ordering_evidence(evidence[prev_key], curr_entry):
+                    continue
+                if _has_conflicting_scope(prev_body, body):
                     continue
                 shared = bgs & prev_bgs
                 union = bgs | prev_bgs
@@ -597,7 +700,7 @@ def detect_status_updates(
                 if len(shared) >= 2 and (len(shared) >= 3 or jaccard >= 0.25):
                     updated_ids.add(key)
                     break
-        prior_bigrams.append((key, bgs))
+        prior_records.append((key, body, bgs))
     return updated_ids
 
 

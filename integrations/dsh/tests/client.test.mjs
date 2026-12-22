@@ -291,3 +291,30 @@ test("lists and loads read-only ReMe workspace files", async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+test("rejects ambiguous HTTP 2xx receipts without explicit success=true", async () => {
+  const originalFetch = globalThis.fetch;
+  const client = new ReMeClient({
+    endpoint: "http://127.0.0.1:2333",
+    requestTimeoutMs: 1000,
+    backgroundTimeoutMs: 1000,
+  });
+  const cases = [
+    ["truncated json 200", () => new Response('{"succ', { status: 200 })],
+    ["empty object 200", () => Response.json({})],
+    ["empty response 204", () => new Response(null, { status: 204 })],
+    ["non-boolean success", () => Response.json({ success: "true" })],
+  ];
+  try {
+    for (const [label, reply] of cases) {
+      globalThis.fetch = async () => reply();
+      const result = await client.autoMemory([], "session", {
+        requestId: "req-1",
+      });
+      assert.equal(result.ok, false, `${label} must not be accepted as ok`);
+      assert.ok(result.error, `${label} must report an error`);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

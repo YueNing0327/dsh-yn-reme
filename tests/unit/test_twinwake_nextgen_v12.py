@@ -451,3 +451,65 @@ def test_env_off_zero_intrusion_bridge() -> None:
     assert v12_trace["v12_fallback"] is True
     assert v12_trace["fallback_reason"] == "disabled_by_env"
     assert v12_trace["order_changed"] is False
+
+
+def test_v12_enforces_positive_min_score_and_preserves_equal_threshold(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Positive min_score must restrict V12 candidates to score-eligible hits; equal threshold is kept."""
+    now = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+    ev_low = _make_evidence("low", "notes/low.md", "alpha project update", score=0.2, first_time=now, last_time=now)
+    ev_eq = _make_evidence("eq", "notes/eq.md", "alpha project milestone", score=0.5, first_time=now, last_time=now)
+    full_evidence = {"low": ev_low, "eq": ev_eq}
+    snapshot_meta = {
+        "store_sig": "stub-sig",
+        "ordered_sources": [ev_low.source, ev_eq.source],
+        "ordered_hashes": ["h1", "h2"],
+        "snapshot_cache_hit": False,
+        "bm25_rebuilt": False,
+    }
+
+    async def _fake_scoped_retrieval(*_args: Any, **_kwargs: Any) -> tuple[Any, ...]:
+        return full_evidence, [], [], [ev_low.chunk, ev_eq.chunk], snapshot_meta
+
+    monkeypatch.setattr(tw_search, "_scoped_retrieval", _fake_scoped_retrieval)
+    monkeypatch.setenv(ENV_TOGGLE_NAME, "1")
+
+    # Above all scores -> empty result even with V12 enabled
+    step_high = _StubStep(_StubLocalStore())
+    resp_high = asyncio.run(tw_search.run_search(step_high, "alpha", {}, limit=5, min_score=1.0, tool_context_id=None))
+    assert resp_high.metadata["twinwake"]["selected_source_ids"] == []
+    assert resp_high.answer == ""
+
+    # Equal to ev_eq.score -> only ev_eq survives
+    step_eq = _StubStep(_StubLocalStore())
+    resp_eq = asyncio.run(tw_search.run_search(step_eq, "alpha", {}, limit=5, min_score=0.5, tool_context_id=None))
+    assert resp_eq.metadata["twinwake"]["selected_source_ids"] == ["eq"]
+
+
+def test_v12_bridge_demotes_daily_index_before_limit_one_truncation() -> None:
+    """When limit=1 and both a daily index and a note match, V12 bridge must return the note."""
+    now = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+    ev_idx = _make_evidence(
+        "idx",
+        "daily/2026-12-10.md",
+        "- [[daily/2026-12-10/alpha-note.md]] name: alpha description: alpha project alpha",
+        first_time=now,
+        last_time=now,
+    )
+    ev_note = _make_evidence(
+        "note",
+        "daily/2026-12-10/alpha-note.md",
+        "alpha body content",
+        first_time=now,
+        last_time=now,
+    )
+    selected, trace = run_v12_retrieval_bridge(
+        query="alpha",
+        evidence={"idx": ev_idx, "note": ev_note},
+        native_selected=["note"],
+        now=now,
+        top_k=1,
+        env={ENV_TOGGLE_NAME: "1"},
+        daily_dir="daily",
+    )
+    assert trace["v12_fallback"] is False
+    assert selected == ["note"]
