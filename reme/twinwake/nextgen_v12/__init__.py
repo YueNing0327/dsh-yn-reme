@@ -1,0 +1,93 @@
+"""NextGen V12 Pure Retrieval Drop-In Production Release Package."""
+
+from __future__ import annotations
+
+from .joint_reranker import (
+    FEATURE_NAMES_V3_FULL,
+    FastVectorizedGBDT,
+    ModelWeightError,
+    PureJsonGBDT,
+    argpartition_topk_order,
+    build_reranker_candidates,
+    extract_joint_pool_features,
+    get_zero_split_features,
+    rerank_joint_candidates,
+)
+from .multipath_recall import (
+    MultiPathCandidate,
+    MultiPathConfig,
+    MultiPathConfigClean,
+    MultiPathRecallIndex,
+    MultiPathRecallIndexClean,
+    MultiPathResult,
+    TrustedTokCache,
+    explain_turn_ineligibility,
+    filter_eligible_indices,
+    is_trusted_tok_cache,
+    is_turn_eligible,
+    parse_ascii_int_id,
+    parse_exact_utc_ns,
+)
+from .reme_adapter import (
+    ENV_TOGGLE_NAME,
+    ReMeTwinWakeV12Adapter,
+    is_v12_retrieval_enabled,
+    native_rrf_fallback,
+)
+from .retrieval_engine import (
+    DEFAULT_COARSE_TOP_K,
+    DEFAULT_MAX_POOL,
+    DEFAULT_TOP_K,
+    DEFAULT_WEIGHTS_PATH,
+    MODEL_VERSION,
+    RELEASE_VERSION,
+    NextGenV12RetrievalEngine,
+    retrieve_and_rerank_fast,
+)
+from .v12_bridge import (
+    get_v12_adapter,
+    project_evidence_to_v12_turns,
+    reset_v12_adapter,
+    run_v12_retrieval_bridge,
+)
+
+__all__ = [
+    "DEFAULT_COARSE_TOP_K",
+    "DEFAULT_MAX_POOL",
+    "DEFAULT_TOP_K",
+    "DEFAULT_WEIGHTS_PATH",
+    "ENV_TOGGLE_NAME",
+    "FEATURE_NAMES_V3_FULL",
+    "MODEL_VERSION",
+    "RELEASE_VERSION",
+    "FastVectorizedGBDT",
+    "ModelWeightError",
+    "MultiPathCandidate",
+    "MultiPathConfig",
+    "MultiPathConfigClean",
+    "MultiPathRecallIndex",
+    "MultiPathRecallIndexClean",
+    "MultiPathResult",
+    "NextGenV12RetrievalEngine",
+    "PureJsonGBDT",
+    "ReMeTwinWakeV12Adapter",
+    "TrustedTokCache",
+    "argpartition_topk_order",
+    "build_reranker_candidates",
+    "explain_turn_ineligibility",
+    "extract_joint_pool_features",
+    "filter_eligible_indices",
+    "get_v12_adapter",
+    "get_zero_split_features",
+    "is_trusted_tok_cache",
+    "is_turn_eligible",
+    "is_v12_retrieval_enabled",
+    "native_rrf_fallback",
+    "parse_ascii_int_id",
+    "parse_exact_utc_ns",
+    "project_evidence_to_v12_turns",
+    "rerank_joint_candidates",
+    "reset_v12_adapter",
+    "retrieve_and_rerank_fast",
+    "run_v12_retrieval_bridge",
+]
