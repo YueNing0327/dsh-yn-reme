@@ -215,7 +215,7 @@ def test_studio_package_preparation_copies_license(monkeypatch, tmp_path: Path) 
 def test_auto_fin_license_matches_repository() -> None:
     """Keep the independently distributed Auto Fin license complete and current."""
     assert (REPOSITORY / "plugins" / "auto-fin" / "LICENSE").read_text(encoding="utf-8") == (
-        REPOSITORY / "LICENSE"
+        REPOSITORY / "LICENSE-APACHE"
     ).read_text(encoding="utf-8")
 
 
@@ -234,7 +234,7 @@ def test_auto_fin_requires_reme_base() -> None:
 def test_daily_paper_license_matches_repository() -> None:
     """Keep the independently distributed Daily Paper license complete and current."""
     assert (REPOSITORY / "plugins" / "daily_paper" / "LICENSE").read_text(encoding="utf-8") == (
-        REPOSITORY / "LICENSE"
+        REPOSITORY / "LICENSE-APACHE"
     ).read_text(encoding="utf-8")
 
 
@@ -256,7 +256,7 @@ def test_daily_paper_declares_runtime_dependencies() -> None:
 def test_dingtalk_package_metadata_is_self_contained() -> None:
     """Keep the independently distributed DingTalk license and runtime dependencies complete."""
     plugin_dir = REPOSITORY / "plugins" / "dingtalk"
-    assert (plugin_dir / "LICENSE").read_text(encoding="utf-8") == (REPOSITORY / "LICENSE").read_text(
+    assert (plugin_dir / "LICENSE").read_text(encoding="utf-8") == (REPOSITORY / "LICENSE-APACHE").read_text(
         encoding="utf-8",
     )
     config = tomllib.loads((plugin_dir / "pyproject.toml").read_text(encoding="utf-8"))
