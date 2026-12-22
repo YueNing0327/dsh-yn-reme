@@ -403,7 +403,7 @@ def test_application_starts_jobs_base_stream_background_cron():
         order = []
         app = object.__new__(Application)
         app.context = SimpleNamespace(
-            app_config=SimpleNamespace(thread_pool_max_workers=0),
+            app_config=SimpleNamespace(thread_pool_max_workers=0, jobs={}),
             jobs={
                 "cron": CronJob(cron="* * * * *", name="cron"),
                 "background": BackgroundJob(name="background"),

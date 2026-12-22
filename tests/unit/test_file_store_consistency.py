@@ -35,6 +35,7 @@ from .file_store_test_support import (
     _watch_reindex_publication,
     chunk,
     node,
+    use_snapshot_backend,
 )
 
 
@@ -250,8 +251,44 @@ async def test_keyword_only_upsert_removes_old_chunks_and_docs():
         await store.close()
 
 
+@pytest.mark.asyncio
+async def test_default_upsert_publishes_once_before_close(tmp_path, monkeypatch):
+    """An upsert is durable before dump; neither dump nor close should publish a second copy."""
+    monkeypatch.chdir(tmp_path)
+    store = _new_local_store("journal")
+    await store.start()
+    try:
+        assert store.transactional_index_enabled
+        initial_generation = store._journal_generation
+        await store.upsert([(node("a.md"), [chunk("a", "a.md", "published memory")])])
+        assert store._journal_generation == initial_generation + 1
+        reader = _new_local_store("journal")
+        await reader.start()
+        try:
+            assert reader._journal_generation == initial_generation + 1
+            assert [item.path for item in await reader.get_nodes()] == ["a.md"]
+            assert [item.id for item in await reader.keyword_search("published", 5, {})] == ["a"]
+            assert reader.file_chunks["a"].text == "published memory"
+        finally:
+            await reader.close()
+        await store.dump()
+    finally:
+        await store.close()
+
+    reopened = _new_local_store("journal")
+    await reopened.start()
+    try:
+        assert reopened._journal_generation == initial_generation + 1
+        assert [item.id for item in await reopened.keyword_search("published", 5, {})] == ["a"]
+        assert not reopened.chunks_path.exists()
+        assert not reopened.keyword_index.index_file.exists()
+        assert not reopened.file_graph._graph_file.exists()
+    finally:
+        await reopened.close()
+
+
 def test_close_persists_each_component_once(monkeypatch):
-    """Store and owned dependency shutdown each persist their own state once."""
+    """Snapshot backends persist each independently owned component exactly once on shutdown."""
     bm25_writes = 0
     graph_writes = 0
     real_pickle_dump = bm25_index_module.pickle.dump
@@ -273,6 +310,7 @@ def test_close_persists_each_component_once(monkeypatch):
     async def go():
         with tempfile.TemporaryDirectory() as tmp, temp_chdir(tmp):
             store = _new_local_store("t_single_close_dump")
+            use_snapshot_backend(store)
             await store.start()
             await store.upsert([(node("note.md"), [chunk("note", "note.md", "persist once")])])
 
@@ -331,6 +369,7 @@ async def test_load_rebuilds_keyword_index_from_persisted_chunks_when_missing():
     """Loading persisted chunks repairs a missing keyword index."""
     with tempfile.TemporaryDirectory() as tmp, temp_chdir(tmp):
         store = LocalFileStore(name="t_keyword_repair", embedding_store="")
+        use_snapshot_backend(store)
         await store.start()
 
         await store.upsert(
@@ -358,6 +397,7 @@ async def test_load_clears_graph_when_persisted_chunks_are_missing():
     """A surviving graph must not hide a missing chunk store from automatic file ingestion."""
     with tempfile.TemporaryDirectory() as tmp, temp_chdir(tmp):
         seed = LocalFileStore(name="t_missing_chunks", embedding_store="")
+        use_snapshot_backend(seed)
         await seed.start()
         indexed_node = node("memory.md")
         await seed.upsert(
@@ -365,6 +405,7 @@ async def test_load_clears_graph_when_persisted_chunks_are_missing():
         )
         await seed.close()
 
+        assert seed.file_graph._graph_file.is_file()
         seed.chunks_path.unlink()
         store = LocalFileStore(name="t_missing_chunks", embedding_store="")
         await store.start()
@@ -483,10 +524,11 @@ async def test_chunk_persistence_uses_compact_embedding_and_round_trips():
     """Chunk persistence avoids JSON float lists while preserving float16 vectors."""
     with tempfile.TemporaryDirectory() as tmp, temp_chdir(tmp):
         store = LocalFileStore(name="t_compact_embedding", embedding_store="")
+        use_snapshot_backend(store)
         await store.start()
         original = chunk("a", "a.md", "alpha text", source="test")
         original.embedding = np.array([0.25, -1.5, 3.0], dtype=np.float16)
-        await set_chunks_with_graph(store, {original.id: original})
+        await store.upsert([(node(original.path), [original])])
         await store.dump()
 
         payload = json.loads(next(read_jsonl_zst(store.chunks_path)))
@@ -554,21 +596,25 @@ async def test_vector_search_zero_embeddings_have_finite_scores(zero_query):
 async def test_chunk_persistence_loads_legacy_json_embedding_list():
     """Existing indexes with JSON float-list embeddings remain readable."""
     with tempfile.TemporaryDirectory() as tmp, temp_chdir(tmp):
-        store = LocalFileStore(name="t_legacy_embedding", embedding_store="")
-        await store.start()
+        seed = LocalFileStore(name="t_legacy_embedding", embedding_store="")
+        use_snapshot_backend(seed)
+        await seed.start()
         original = chunk("legacy", "legacy.md", "legacy text")
         original.embedding = np.array([0.5, 1.5], dtype=np.float16)
-        write_jsonl_zst(store.chunks_path, [original.model_dump_json()])
-        await set_chunks_with_graph(store, {})
-        legacy_node = node("legacy.md")
-        legacy_node.chunk_ids = [original.id]
-        await store.file_graph.upsert_nodes([legacy_node])
+        await seed.upsert([(node(original.path), [original])])
+        await seed.close()
+        # Simulate the old list encoding before the first journal-backed startup.
+        write_jsonl_zst(seed.chunks_path, [original.model_dump_json()])
 
-        await store.load()
-        restored = store.file_chunks[original.id]
-        np.testing.assert_array_equal(restored.embedding, original.embedding)
-        assert restored.embedding.dtype == np.float16
-        await store.close()
+        store = LocalFileStore(name="t_legacy_embedding", embedding_store="")
+        await store.start()
+        try:
+            assert store.transactional_index_enabled
+            restored = store.file_chunks[original.id]
+            np.testing.assert_array_equal(restored.embedding, original.embedding)
+            assert restored.embedding.dtype == np.float16
+        finally:
+            await store.close()
 
 
 @pytest.mark.parametrize("store_factory", [_new_local_store, _new_zvec_store])
@@ -627,7 +673,7 @@ async def test_start_does_not_wait_for_embedding_backfill():
     with tempfile.TemporaryDirectory() as tmp, temp_chdir(tmp):
         seed = LocalFileStore(name="t_background_embedding", embedding_store="")
         await seed.start()
-        await set_chunks_with_graph(seed, {"a": chunk("a", "a.md", "alpha text")})
+        await seed.upsert([(node("a.md"), [chunk("a", "a.md", "alpha text")])])
         await seed.dump()
         await seed.close()
 
@@ -652,9 +698,8 @@ async def test_background_embedding_backfill_uses_provider_batch_size():
     with tempfile.TemporaryDirectory() as tmp, temp_chdir(tmp):
         seed = LocalFileStore(name="t_embedding_batches", embedding_store="")
         await seed.start()
-        await set_chunks_with_graph(
-            seed,
-            {str(index): chunk(str(index), f"{index}.md", f"content {index}") for index in range(5)},
+        await seed.upsert(
+            [(node(f"{i}.md"), [chunk(str(i), f"{i}.md", f"content {i}")]) for i in range(5)],
         )
         await seed.dump()
         await seed.close()
@@ -677,7 +722,7 @@ async def test_load_skips_backfill_when_embedding_health_check_fails():
     with tempfile.TemporaryDirectory() as tmp, temp_chdir(tmp):
         store = LocalFileStore(name="t_embedding_backfill_unhealthy", embedding_store="")
         await store.start()
-        await set_chunks_with_graph(store, {"a": chunk("a", "a.md", "alpha text")})
+        await store.upsert([(node("a.md"), [chunk("a", "a.md", "alpha text")])])
         await store.dump()
         await store.close()
 
@@ -1007,6 +1052,7 @@ async def test_clear_waits_for_in_flight_chunk_dump(store_factory):
     """An older chunk snapshot cannot be published after clear() returns."""
     with tempfile.TemporaryDirectory() as tmp, temp_chdir(tmp):
         store = store_factory("t_chunk_dump_clear_lock")
+        use_snapshot_backend(store)
         await store.start()
         if isinstance(store, ZvecLocalFileStore):
             store.embedding_store = FakeEmbeddingStore()
@@ -1168,6 +1214,7 @@ async def test_checkpoint_dump_keeps_event_loop_responsive(monkeypatch):
     """Compression and file writes execute outside the request event loop."""
     with tempfile.TemporaryDirectory() as tmp, temp_chdir(tmp):
         store = _new_local_store("t_nonblocking_dump")
+        use_snapshot_backend(store)
         await store.start()
         store.file_chunks["a"] = chunk("a", "a.md", "alpha")
         entered = threading.Event()
@@ -1198,6 +1245,7 @@ async def test_checkpoint_dump_finishes_before_propagating_cancellation(monkeypa
     """Cancellation cannot leave an old checkpoint writer running in the background."""
     with tempfile.TemporaryDirectory() as tmp, temp_chdir(tmp):
         store = _new_local_store("t_cancelled_dump")
+        use_snapshot_backend(store)
         await store.start()
         store.file_chunks["a"] = chunk("a", "a.md", "alpha")
         entered = threading.Event()
@@ -1282,7 +1330,7 @@ async def test_load_reembeds_persisted_chunks_with_stale_embedding_dimensions(st
         await store.start()
         stale = chunk("a", "a.md", "alpha text")
         stale.embedding = np.array([1.0], dtype=np.float16)
-        await set_chunks_with_graph(store, {"a": stale})
+        await store.upsert([(node("a.md"), [stale])])
         await store.dump()
         await store.close()
 
@@ -1727,12 +1775,12 @@ async def test_faiss_rebuilds_on_hnsw_m_mismatch_empty_index():
 
 
 @pytest.mark.asyncio
-async def test_faiss_rejects_stale_sidecar_after_partial_dump():
+async def test_faiss_rejects_stale_sidecar_after_partial_dump(monkeypatch):
     """A sidecar whose vectors belong to an older chunk generation must be
     rejected even when the live ID set is unchanged (same-ID in-place update).
 
-    Reproduces the crash window inside dump(): the authoritative chunk JSONL
-    is written, then the process dies before _write_sidecar(). On restart the
+    Reproduces a crash after the authoritative upsert commits, before the
+    corresponding sidecar is written. On restart the
     stale sidecar passes every shape check (type/dim/M/rows/live-ID set); only
     the embedding content digest can tell its vectors are a generation behind.
     """
@@ -1744,14 +1792,16 @@ async def test_faiss_rejects_stale_sidecar_after_partial_dump():
         store_a._faiss_index = store_a._new_index()
         await store_a.upsert([(node("a.md"), [chunk("c1", "a.md", "alpha topic")])])
         await store_a.dump()
+        stale_idmap = store_a.faiss_idmap_path.read_bytes()
 
         # t1: same-ID in-place update (c1 = beta -> [0,1]).
         await store_a.upsert([(node("a.md"), [chunk("c1", "a.md", "beta topic")])])
 
-        # t2: simulate a crash between the two writes in dump(): only the
-        # parent's JSONL write lands; the sidecar stays at the alpha
-        # generation. (No close() -- the process is presumed dead.)
-        await LocalFileStore._dump_owned_state(store_a)
+        # t2: release the database handle as process exit would, without publishing beta's sidecar.
+        assert store_a.transactional_index_enabled
+        monkeypatch.setattr(store_a, "_write_sidecar", AsyncMock())
+        await store_a.close()
+        assert store_a.faiss_idmap_path.read_bytes() == stale_idmap
 
         # t3: restart. The stale sidecar must be rejected by the digest.
         store_b = _new_faiss_store("t_faiss_stale_sidecar")

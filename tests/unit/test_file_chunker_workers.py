@@ -66,7 +66,7 @@ async def test_outputs_equal_pre_worker_fixtures(tmp_path: Path) -> None:
     cases = [
         (DefaultFileChunker(chunk_byte_size=100), "plain.txt", "first\r\n" + "abc " * 100),
         (
-            MarkdownFileChunker(chunk_byte_size=100, include_frontmatter_in_metadata=True),
+            MarkdownFileChunker(chunk_char_size=250, include_frontmatter_in_metadata=True),
             "note.md",
             "---\ntitle: Example\ntags: [one, two]\n---\n# First\n\nbody [[other.md]]\n\n## Second\n\n" + "text " * 70,
         ),
@@ -87,6 +87,8 @@ async def test_outputs_equal_pre_worker_fixtures(tmp_path: Path) -> None:
         node, chunks = await chunker.chunk(path)
         output = {"node": node.model_dump(mode="json"), "chunks": [c.model_dump(mode="json") for c in chunks]}
         assert output["node"].pop("st_mtime") == path.stat().st_mtime
+        assert len({c.id for c in chunks}) == len(chunks)
+        assert node.chunk_ids == [c.id for c in chunks]
         assert output == expected[name]
 
 

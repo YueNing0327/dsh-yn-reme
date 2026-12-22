@@ -2,14 +2,14 @@
 
 # pylint: disable=protected-access
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 
 from reme.components.file_store import LocalFileStore
 from reme.components.keyword_index import BM25Index
 
-from .file_store_test_support import _new_faiss_store, _new_zvec_store, chunk, node
+from .file_store_test_support import _new_faiss_store, _new_zvec_store, chunk, node, use_snapshot_backend
 
 
 @pytest.mark.asyncio
@@ -105,7 +105,7 @@ async def test_delta_scores_match_full_replacement_and_survive_reload(tmp_path, 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure_stage", ["keyword", "graph"])
 async def test_retry_after_failed_upsert_restores_keyword_document(tmp_path, monkeypatch, failure_stage):
-    """Retry staged chunks whether the keyword entry is missing or still stale."""
+    """Failed writes must restore the published generation, then allow the same update to be retried."""
     monkeypatch.chdir(tmp_path)
     store = LocalFileStore(name="retry", embedding_store="")
     await store.start()
@@ -118,7 +118,10 @@ async def test_retry_after_failed_upsert_restores_keyword_document(tmp_path, mon
         with patch.object(target, method, side_effect=RuntimeError("update failed")):
             with pytest.raises(RuntimeError, match="update failed"):
                 await store.upsert(updated)
-        assert bool(await store.keyword_search("original", 10, {})) == (failure_stage == "graph")
+        assert store.transactional_index_enabled
+        assert [result.id for result in await store.keyword_search("original", 10, {})] == ["a"]
+        assert store.file_chunks["a"].text == "original memory"
+        assert await store.keyword_search("replacement", 10, {}) == []
         await store.upsert(updated)
         assert [result.id for result in await store.keyword_search("replacement", 10, {})] == ["a"]
         assert await store.keyword_search("original", 10, {}) == []
@@ -127,12 +130,8 @@ async def test_retry_after_failed_upsert_restores_keyword_document(tmp_path, mon
         await store.close()
 
 
-class LegacyKeywordIndex:
+class LegacyKeywordIndex(BM25Index):
     """A backend without live-ID introspection keeps receiving full replacements."""
-
-    def __init__(self):
-        self.add_docs = AsyncMock()
-        self.delete_docs = AsyncMock()
 
     @property
     def document_ids(self):
@@ -161,11 +160,43 @@ async def test_resubmitting_mutated_chunk_updates_keyword_text(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["add_docs", "delete_docs"])
+async def test_journal_reopens_last_committed_keyword_text(tmp_path, monkeypatch, method):
+    """Reopening after failed replacement must not expose uncommitted text, even after dump."""
+    monkeypatch.chdir(tmp_path)
+    store = LocalFileStore(name="atomic", embedding_store="")
+    await store.start()
+    updated = [(node("a.md"), [chunk("same", "a.md", "replacement memory")])]
+    try:
+        assert store.transactional_index_enabled
+        await store.upsert([(node("a.md"), [chunk("same", "a.md", "original memory")])])
+        with patch.object(store.keyword_index, method, side_effect=RuntimeError("update failed")):
+            with pytest.raises(RuntimeError, match="update failed"):
+                await store.upsert(updated)
+        await store.dump()
+    finally:
+        await store.close()
+
+    restored = LocalFileStore(name="atomic", embedding_store="")
+    await restored.start()
+    try:
+        assert restored.file_chunks["same"].text == "original memory"
+        assert [hit.id for hit in await restored.keyword_search("original", 10, {})] == ["same"]
+        assert await restored.keyword_search("replacement", 10, {}) == []
+        await restored.upsert(updated)
+        assert [hit.id for hit in await restored.keyword_search("replacement", 10, {})] == ["same"]
+        assert await restored.keyword_search("original", 10, {}) == []
+    finally:
+        await restored.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("checkpoint", ["close", "dump", "failed_repair"])
 async def test_failed_keyword_delete_recovers_across_restart(tmp_path, monkeypatch, checkpoint):
     """A same-ID stale posting must not be trusted after saving staged chunks."""
     monkeypatch.chdir(tmp_path)
     store = LocalFileStore(name="restart", embedding_store="")
+    use_snapshot_backend(store)
     await store.start()
     updated = [(node("a.md"), [chunk("same", "a.md", "replacement memory")])]
     try:
@@ -182,12 +213,14 @@ async def test_failed_keyword_delete_recovers_across_restart(tmp_path, monkeypat
     assert store._keyword_repair_path.exists()
     if checkpoint == "failed_repair":
         broken = LocalFileStore(name="restart", embedding_store="")
+        use_snapshot_backend(broken)
         with patch.object(broken, "_rebuild_keyword_index", side_effect=RuntimeError("repair failed")):
             with pytest.raises(RuntimeError, match="repair failed"):
                 await broken.start()
         assert store._keyword_repair_path.exists()
 
     restored = LocalFileStore(name="restart", embedding_store="")
+    use_snapshot_backend(restored)
     await restored.start()
     try:
         assert not restored._keyword_repair_path.exists()
@@ -204,16 +237,19 @@ async def test_backend_without_live_ids_keeps_full_replacement(tmp_path, monkeyp
     """Preserve the contract for keyword backends that cannot report live IDs."""
     monkeypatch.chdir(tmp_path)
     store = LocalFileStore(name="legacy", embedding_store="")
+    store.keyword_index = store.bind("default", BM25Index, default_factory=LegacyKeywordIndex)
     await store.start()
-    original_index = store.keyword_index
     try:
         files = [(node("a.md"), [chunk("a", "a.md", "alpha memory")])]
         await store.upsert(files)
-        legacy = LegacyKeywordIndex()
-        store.keyword_index = legacy
-        await store.upsert(files)
-        legacy.delete_docs.assert_awaited_once_with(["a"])
-        legacy.add_docs.assert_awaited_once_with({"a": "alpha memory"})
+        legacy = store.keyword_index
+        with (
+            patch.object(legacy, "delete_docs", wraps=legacy.delete_docs) as delete_docs,
+            patch.object(legacy, "add_docs", wraps=legacy.add_docs) as add_docs,
+        ):
+            await store.upsert(files)
+            delete_docs.assert_awaited_once_with(["a"])
+            add_docs.assert_awaited_once_with({"a": "alpha memory"})
+        assert [hit.id for hit in await store.keyword_search("alpha", 10, {})] == ["a"]
     finally:
-        store.keyword_index = original_index
         await store.close()

@@ -7,8 +7,21 @@ import asyncio
 import numpy as np
 import pytest
 
+from reme.components.file_graph import LocalFileGraph
 from reme.components.file_store import FaissLocalFileStore, LocalFileStore, ZvecLocalFileStore
 from reme.schema import FileChunk, FileNode
+
+
+class SnapshotFileGraph(LocalFileGraph):
+    """A custom graph uses the supported independent snapshot backend, not the joint journal."""
+
+
+def use_snapshot_backend(store: LocalFileStore) -> None:
+    """Select real legacy-format persistence before start; the store owns the graph lifecycle."""
+    # Keep the standalone graph filename unchanged so default startup can migrate these files.
+    store.file_graph = store.bind(
+        "default", LocalFileGraph, default_factory=lambda: SnapshotFileGraph(name=LocalFileGraph.__name__),
+    )
 
 
 class FakeEmbeddingStore:

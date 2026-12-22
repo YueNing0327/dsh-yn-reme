@@ -12,16 +12,23 @@ from reme.components.keyword_index import BM25Index
 from reme.components.tokenizer import RegexTokenizer
 
 
+def scan_live_length(index):
+    """Scan both storage tiers, independent of the production running total."""
+    base = int(index._doc_lens[~index._deleted].sum())
+    pending = zip(index._delta_lens, index._delta_deleted, strict=True)
+    return base + sum(length for length, deleted in pending if not deleted)
+
+
 class ScanningIndex(BM25Index):
     """Original implementation used as a scoring oracle."""
 
     @property
     def total_len(self):
-        return int(self._doc_lens[~self._deleted].sum())
+        return scan_live_length(self)
 
 
 def assert_length(index):
-    assert index.total_len == int(index._doc_lens[~index._deleted].sum())
+    assert index.total_len == scan_live_length(index)
 
 
 def make_index(cls=BM25Index):

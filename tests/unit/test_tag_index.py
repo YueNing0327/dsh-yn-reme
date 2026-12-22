@@ -18,6 +18,8 @@ from reme.schema import FileChunk, FileFrontMatter, FileLink, FileNode
 from reme.steps.index.list_tags import ListTagsStep
 from reme.utils.files.jsonl_zst import read_jsonl_zst, write_jsonl_zst
 
+from .file_store_test_support import use_snapshot_backend
+
 
 def _node(path: str, tags: object = None, *, key: str = "memory_tags") -> FileNode:
     metadata = {} if tags is None else {key: tags}
@@ -640,6 +642,7 @@ async def test_persisted_windows_spellings_feed_tag_listing_retrieval_and_search
     original_note = note.read_bytes()
 
     store = _standalone_file_store_with_tag_index(name="test", embedding_store="")
+    use_snapshot_backend(store)
     await store.start()
     await store.upsert(
         [(_node("daily/a.md", ["ReMe"]), [_chunk("chunk-a", "daily/a.md", "alpha memory")])],
@@ -775,6 +778,7 @@ async def test_mixed_spellings_merge_without_wiping_the_index(monkeypatch, tmp_p
     note.write_text("# A\n\nalpha memory\n", encoding="utf-8")
 
     store = _standalone_file_store_with_tag_index(name="test", embedding_store="")
+    use_snapshot_backend(store)
     await store.start()
     await store.upsert(
         [(_node("daily/a.md", ["ReMe"]), [_chunk("chunk-a", "daily/a.md", "alpha memory")])],
@@ -807,6 +811,7 @@ async def test_superseded_spelling_cannot_keep_its_text_searchable(monkeypatch, 
     note.write_text("# A\n\ncurrent body\n", encoding="utf-8")
 
     store = _standalone_file_store_with_tag_index(name="test", embedding_store="")
+    use_snapshot_backend(store)
     await store.start()
     await store.upsert(
         [(_node("daily/a.md", ["current"]), [_chunk("chunk-current", "daily/a.md", "current body")])],
