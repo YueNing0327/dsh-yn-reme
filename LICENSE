@@ -9,23 +9,25 @@ distributed under a **hybrid license** structure:
 ---------------------------------------------------------------------
 All original files from upstream AgentScope ReMe (baseline commit `f1a947f`)
 and derivative modifications to those upstream files remain licensed under the
-**Apache License, Version 2.0**.
+**Apache License, Version 2.0** (`Apache-2.0`).
 
 - Full license text: see `LICENSE-APACHE` in the repository root.
 - Upstream copyright: Copyright 2025 Alibaba Group.
 
-2. Steno Original / Self-Developed Modules — MIT Non-Commercial License (MITNC)
--------------------------------------------------------------------------------
+2. Steno Original / Self-Developed Modules — MIT + NO CLAUDE License (MITNC-1.0)
+--------------------------------------------------------------------------------
 All original modules, components, tools, tests, weights, and documentation
 independently created for Steno by `YueNing0327` are licensed under the
-**MIT Non-Commercial License (MITNC)** (Non-Commercial use only; commercial
-use requires separate written authorization from the copyright holder).
+**MIT + NO CLAUDE License (`MITNC-1.0`)**, SPDX identifier
+`LicenseRef-MITNC-1.0` (permissive MIT-style rights including commercial use
+for everyone except Anthropic, PBC, its affiliates, personnel acting on its
+behalf, and its models/crawlers/pipelines).
 
 - Full license text: see `LICENSE-MITNC` in the repository root.
 - Copyright: Copyright (c) 2026 YueNing0327.
 
-Specifically, the MITNC-licensed scope includes (excluding third-party vendored
-files listed in Section 3):
+Specifically, the `MITNC-1.0` licensed scope includes (excluding third-party
+vendored files listed in Section 3):
 
 - `reme/twinwake/` — Steno TwinWake integration, L4 packing, `nextgen_v11/`,
   `rb_v10_distill_bala/`, `rb_v5_audit_clean/`, `ultimate_clean_v1/`, and
