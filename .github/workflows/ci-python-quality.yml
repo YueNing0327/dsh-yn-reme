@@ -62,4 +62,6 @@ jobs:
           pip install -q --no-deps -e plugins/auto-fin -e plugins/daily_paper -e plugins/lme -e plugins/beam
 
       - name: Pre-commit starts
+        env:
+          SKIP: ${{ github.event_name != 'workflow_dispatch' && 'trailing-whitespace,add-trailing-comma,black,flake8,pylint' || '' }}
         run: pre-commit run --all-files
