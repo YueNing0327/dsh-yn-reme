@@ -174,6 +174,23 @@ class _FakeChunk:
         self.metadata = dict(metadata or {})
         self.embedding = embedding
 
+    def model_copy(self, *, update: dict[str, Any] | None = None) -> "_FakeChunk":
+        upd = dict(update or {})
+        new_scores = dict(upd.get("scores", self.scores))
+        new_score = float(new_scores.get("score", upd.get("score", self.score)))
+        c = _FakeChunk(
+            self.id,
+            self.path,
+            self.text,
+            score=new_score,
+            start_line=self.start_line,
+            end_line=self.end_line,
+            metadata=self.metadata,
+            embedding=self.embedding,
+        )
+        c.scores = new_scores
+        return c
+
     def model_dump(self, *, exclude_none: bool = True, exclude: set[str] | None = None) -> dict[str, Any]:
         data = {
             "id": self.id,
@@ -1048,6 +1065,393 @@ class TestD12PDesktopServiceAdapter(unittest.TestCase):
             finally:
                 reader.close()
                 tw_search._scoped_retrieval = orig_scoped
+
+
+def _simple_terms(text: str) -> set[str]:
+    import re
+
+    words = set(re.findall(r"[A-Za-z0-9_-]{2,}", text.casefold()))
+    for run in re.findall(r"[\u4e00-\u9fff]+", text):
+        for i in range(len(run) - 1):
+            words.add(run[i : i + 2])
+    return words
+
+
+def _dot(a: list[float], b: list[float]) -> float:
+    return sum(x * y for x, y in zip(a, b))
+
+
+class _RealDiskLocalFileStore(LocalFileStore):
+    """Real-disk LocalFileStore for non-mocked _scoped_retrieval E2E tests.
+
+    Reads actual .md files from disk into file_chunks and executes real cosine
+    vector_search, real lexical keyword_search, and real score_search_candidates
+    so tw_search._scoped_retrieval + fuse_search_candidates run 100% unmocked.
+    """
+
+    def __init__(
+        self,
+        root: Path,
+        rel_paths_and_embs: list[tuple[str, list[float]]],
+        query_embs: dict[str, list[float]],
+        *,
+        retrieval_delays: dict[str, float] | None = None,
+        embed_delays: dict[str, float] | None = None,
+        vec_top_k: int = 30,
+        kw_top_k: int = 30,
+    ) -> None:
+        self.root = root
+        self.keyword_index = None
+        self.query_embs = dict(query_embs)
+        self.retrieval_delays = dict(retrieval_delays or {})
+        self.embed_delays = dict(embed_delays or {})
+        self.vec_top_k = vec_top_k
+        self.kw_top_k = kw_top_k
+        self.in_flight_retrieval = 0
+        self.max_in_flight_retrieval = 0
+        self.in_flight_embed = 0
+        self.max_in_flight_embed = 0
+        self.file_chunks: dict[str, _FakeChunk] = {}
+
+        for idx, (rel_path, emb) in enumerate(rel_paths_and_embs):
+            text = (root / rel_path).read_text(encoding="utf-8")
+            lines = text.splitlines()
+            cid = f"disk_chunk_{idx}"
+            self.file_chunks[cid] = _FakeChunk(
+                cid,
+                rel_path,
+                text,
+                score=0.0,
+                start_line=1,
+                end_line=max(1, len(lines)),
+                embedding=list(emb),
+            )
+
+    @asynccontextmanager
+    async def _maintenance_guard(self):
+        yield
+
+    def _require_readable_index(self):
+        return None
+
+    def _prepare_search_filter(self, _search_filter):
+        return lambda _chunk: True
+
+    def _embedding_dim_matches(self, *_a, **_kw) -> bool:
+        return True
+
+    async def _get_query_embedding(self, query: str):
+        self.in_flight_embed += 1
+        self.max_in_flight_embed = max(self.max_in_flight_embed, self.in_flight_embed)
+        try:
+            delay = self.embed_delays.get(query, 0.0)
+            if delay > 0:
+                await asyncio.sleep(delay)
+            return list(self.query_embs.get(query, [0.0, 0.0, 0.0]))
+        finally:
+            self.in_flight_embed -= 1
+
+    def _vec_score(self, query: str, chunk: _FakeChunk) -> float:
+        q_emb = self.query_embs.get(query)
+        if not q_emb or not chunk.embedding:
+            return 0.0
+        return float(_dot(q_emb, chunk.embedding))
+
+    def _kw_score(self, query: str, chunk: _FakeChunk) -> float:
+        qt = _simple_terms(query)
+        if not qt:
+            return 0.0
+        ct = _simple_terms(chunk.text)
+        inter = len(qt & ct)
+        return float(inter) / float(len(qt)) if inter > 0 else 0.0
+
+    async def vector_search(self, query: str, limit: int, _search_filter: Any = None):
+        self.in_flight_retrieval += 1
+        self.max_in_flight_retrieval = max(self.max_in_flight_retrieval, self.in_flight_retrieval)
+        try:
+            delay = self.retrieval_delays.get(query, 0.0)
+            if delay > 0:
+                await asyncio.sleep(delay)
+            scored = []
+            for ch in self.file_chunks.values():
+                s = self._vec_score(query, ch)
+                if s > 0.0:
+                    scored.append(ch.model_copy(update={"scores": {"vector": s, "score": s}}))
+            scored.sort(key=lambda c: (-c.score, c.id))
+            return scored[: min(limit, self.vec_top_k)]
+        finally:
+            self.in_flight_retrieval -= 1
+
+    async def keyword_search(self, query: str, limit: int, _search_filter: Any = None):
+        scored = []
+        for ch in self.file_chunks.values():
+            s = self._kw_score(query, ch)
+            if s > 0.0:
+                scored.append(ch.model_copy(update={"scores": {"keyword": s, "score": s}}))
+        scored.sort(key=lambda c: (-c.score, c.id))
+        return scored[: min(limit, self.kw_top_k)]
+
+    async def score_search_candidates(self, query: str, vector_ids: set[str], keyword_ids: set[str]):
+        extra_v = {
+            cid: self._vec_score(query, self.file_chunks[cid])
+            for cid in vector_ids
+            if cid in self.file_chunks
+        }
+        extra_k = {
+            cid: self._kw_score(query, self.file_chunks[cid])
+            for cid in keyword_ids
+            if cid in self.file_chunks
+        }
+        return extra_v, extra_k
+
+
+class TestRealDiskNonMockedE2E(unittest.TestCase):
+    """Non-mocked real-disk E2E tests: zero mock on _scoped_retrieval, DesktopReader, or StenoV3Pipeline."""
+
+    def test_true_concurrency_in_flight_and_deterministic_ordering(self):
+        """3 sub-queries run truly concurrently (max_in_flight >= 3) with deterministic output regardless of completion order."""
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name).resolve()
+
+        docs = [
+            ("daily/2026-01-02/alpha.md", "网关部署在东京机房，端口 8443。", [1.0, 0.0, 0.0]),
+            ("daily/2026-01-03/beta.md", "支付风控阈值设定为每秒 120 笔。", [0.0, 1.0, 0.0]),
+            ("daily/2026-01-04/gamma.md", "冷备归档位于大阪 3 号冷库。", [0.0, 0.0, 1.0]),
+        ]
+        for rel, body, _ in docs:
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(body + "\n", encoding="utf-8")
+
+        q_orig = "综合架构配置"
+        q0 = "东京网关端口"
+        q1 = "支付风控阈值"
+        q2 = "冷备归档位置"
+        q_embs = {
+            q_orig: [0.3, 0.3, 0.3],
+            q0: [1.0, 0.0, 0.0],
+            q1: [0.0, 1.0, 0.0],
+            q2: [0.0, 0.0, 1.0],
+        }
+        rel_embs = [(rel, emb) for rel, _, emb in docs]
+        settings = SimpleNamespace(visibility=None)
+
+        # Run A: asymmetric delays so completion order is q1 -> q2 -> q0
+        store_a = _RealDiskLocalFileStore(
+            root,
+            rel_embs,
+            q_embs,
+            retrieval_delays={q0: 0.12, q1: 0.02, q2: 0.06},
+            embed_delays={q0: 0.12, q1: 0.02, q2: 0.06},
+        )
+        step_a = _FakeStep(store_a, workspace_path=str(root), context_extra={"queries": [q0, q1, q2]})
+        with (
+            patch.dict(os.environ, {ENV_STENO_V3: "1"}, clear=False),
+            patch.object(tw_search, "settings_for", return_value=settings),
+        ):
+            t0 = monotonic()
+            resp_a = asyncio.run(tw_search.run_search(step_a, q_orig, {}, 6, 0.0, None))
+            elapsed_a = monotonic() - t0
+
+        # Prove genuine concurrency: all 3 sub-queries in-flight simultaneously (serial would be max=1, >=0.40s)
+        self.assertGreaterEqual(store_a.max_in_flight_retrieval, 3)
+        self.assertGreaterEqual(store_a.max_in_flight_embed, 3)
+        self.assertLess(elapsed_a, 0.32)
+        for token in ("8443", "120", "3 号冷库"):
+            self.assertIn(token, resp_a.answer)
+
+        # Run B: reversed delays so completion order is q0 -> q2 -> q1 — output must be byte-for-byte identical!
+        store_b = _RealDiskLocalFileStore(
+            root,
+            rel_embs,
+            q_embs,
+            retrieval_delays={q0: 0.02, q1: 0.12, q2: 0.06},
+            embed_delays={q0: 0.02, q1: 0.12, q2: 0.06},
+        )
+        step_b = _FakeStep(store_b, workspace_path=str(root), context_extra={"queries": [q0, q1, q2]})
+        with (
+            patch.dict(os.environ, {ENV_STENO_V3: "1"}, clear=False),
+            patch.object(tw_search, "settings_for", return_value=settings),
+        ):
+            resp_b = asyncio.run(tw_search.run_search(step_b, q_orig, {}, 6, 0.0, None))
+
+        self.assertEqual(resp_a.answer, resp_b.answer)
+        self.assertLessEqual(count_tokens(resp_a.answer), TOTAL_BUDGET)
+
+    def test_real_disk_e2e_counterexample_and_live_l4_revocation(self):
+        """Non-mocked real-disk E2E: daily/*.md + session/dialog/*.jsonl + real _scoped_retrieval +
+        real search.py + real d12p_desktop/service.py + StenoV3Pipeline + live L4 revocation."""
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name).resolve()
+
+        # Write 36 distinct distractor daily notes + 20 distinct dialog turns (>10,000 tok, distinct scores/text)
+        # so q_0 alone saturates max_primary_cap & 4,500-tok budget without dedup collapse and misses buried K-9088!
+        subsystems = [
+            "网关代理", "负载均衡", "对象存储", "日志采集", "指标监控", "消息队列",
+            "缓存集群", "认证中心", "证书管理", "容器调度", "链路追踪", "备份任务",
+        ]
+        rel_embs: list[tuple[str, list[float]]] = []
+        for i in range(45):
+            rel = f"daily/2026-01-02/ops_{i:02d}.md"
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            sub = subsystems[i % len(subsystems)]
+            p.write_text(
+                "---\nsession_id: one\nsource_conversation: '[[session/dialog/one.jsonl]]'\n---\n"
+                f"服务器运维巡检报告第 {i} 期（子系统 {sub}，机架 R{i:02d}，主机 srv-{i:03d}）："
+                f"CPU 峰值 {30 + i}%，内存占用 {40 + (i % 30)}%，磁盘 IOPS {1200 + i * 37}，"
+                f"网络 RTT {1.2 + i * 0.1:.1f}ms，告警码 OK-{1000 + i}，巡检结论全部通过。"
+                f"补充明细：连接池活跃数 {80 + i * 3}，TLS 证书剩余有效期 {120 + i} 天，"
+                f"核心进程 uptime {400 + i * 11} 小时，错误日志条数 0，备份校验哈希 sha-{2000 + i * 17:x} 完整一致。\n",
+                encoding="utf-8",
+            )
+            rel_embs.append((rel, [1.0 - i * 0.006, 0.0]))
+
+        # Write real target daily note from an older archive date (2025-11-15) linked to session two
+        # (ZERO lexical/vector overlap with q0, and NOT a recent turn!)
+        vault_rel = "daily/2025-11-15/vault_note.md"
+        vault_p = root / vault_rel
+        vault_p.parent.mkdir(parents=True, exist_ok=True)
+        vault_p.write_text(
+            "---\nsession_id: two\nsource_conversation: '[[session/dialog/two.jsonl]]'\n---\n"
+            "量子加密冷备归档索引记录。\n",
+            encoding="utf-8",
+        )
+        rel_embs.append((vault_rel, [0.0, 1.0]))
+
+        # Write real Five4 dialog JSONL files on disk (25 q_0-matching turns in one.jsonl)
+        dlg_dir = root / "session" / "dialog"
+        dlg_dir.mkdir(parents=True, exist_ok=True)
+        one_rows = [
+            {
+                "role": "user",
+                "id": f"u{i}",
+                "created_at": f"2026-01-02T02:{i:02d}:00Z",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": f"服务器运维巡检报告第 {i} 项复核（机柜 C{i:02d}，节点 node-{i:02d}）：吞吐 {500 + i * 19} QPS，错误率 0.0{i}%，巡检通过。",
+                    }
+                ],
+            }
+            for i in range(25)
+        ]
+        (dlg_dir / "one.jsonl").write_text(
+            "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in one_rows),
+            encoding="utf-8",
+        )
+        (dlg_dir / "two.jsonl").write_text(
+            json.dumps(
+                {
+                    "role": "user",
+                    "id": "t1",
+                    "created_at": "2025-11-15T04:00:00Z",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": (
+                                "量子加密冷备归档交接记录：冷备密钥代号 K-9088 已完成双人封存并存放在地下金库 7 号柜，"
+                                "开启需同时核验物理门禁卡与离线口令簿，未经书面审批严禁跨机房调出或复制。"
+                            ),
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        q0 = "服务器运维巡检报告"
+        q1 = "量子加密冷备归档"
+        store = _RealDiskLocalFileStore(
+            root,
+            rel_embs,
+            query_embs={q0: [1.0, 0.0], q1: [0.0, 1.0]},
+            retrieval_delays={q0: 0.04, q1: 0.04},
+            embed_delays={q0: 0.04, q1: 0.04},
+            vec_top_k=45,
+            kw_top_k=45,
+        )
+
+        grants: dict[str, set[str]] = {"one": {f"u{i}" for i in range(25)}, "two": {"t1"}}
+
+        def authorize(domain: str):
+            return grants if domain == "mine" else {}
+
+        settings = SimpleNamespace(visibility=None)
+
+        class _RealDiskSearchJob:
+            async def _run_steps(self, context):
+                step = _FakeStep(store, workspace_path=str(root))
+                step.context = context
+                # min_score=0.1 ensures q0's non-matching chunks are excluded while q1's hits enter union
+                return await tw_search.run_search(step, context["query"], {}, 5, 0.1, None)
+
+        job = _RealDiskSearchJob()
+        app = SimpleNamespace(
+            context=SimpleNamespace(
+                app_config=SimpleNamespace(workspace_dir=str(root), timezone="UTC"),
+                jobs={"search": job},
+            )
+        )
+
+        with (
+            patch.dict(os.environ, {ENV_STENO_V3: "1"}, clear=False),
+            patch.object(tw_search, "settings_for", return_value=settings),
+            patch.object(d12p_service, "ZoneInfo", return_value=timezone.utc),
+            patch.object(
+                d12p_service,
+                "open_reader",
+                side_effect=AssertionError("open_reader must NOT be called when REME_STENO_V3=1"),
+            ),
+            patch.object(
+                tw_search,
+                "build_selector",
+                side_effect=AssertionError("LLMSelector must NEVER be called when REME_STENO_V3=1"),
+            ),
+        ):
+            reader = d12p_service.install_reader(
+                app,
+                domain="mine",
+                memory_root=root,
+                authorize=authorize,
+                provider=SimpleNamespace(clear=lambda: None, close=lambda: None),
+                timeout=5.0,
+            )
+            try:
+                # 1) Single-query q0 alone completely misses K-9088 (non-mocked _scoped_retrieval!)
+                resp_single = asyncio.run(job._run_steps(_FakeContext(query=q0)))
+                self.assertNotIn("K-9088", resp_single.answer)
+
+                # 2) Multi-query [q0, q1]: non-mocked _scoped_retrieval + DesktopReader + StenoV3Pipeline
+                #    concurrently retrieves q1, reads real disk files, and delivers K-9088 within <=4,500 tok!
+                resp_multi = asyncio.run(job._run_steps(_FakeContext(query=q0, queries=[q0, q1])))
+                self.assertEqual(resp_multi.metadata["d12p"]["engine"], "steno_v3")
+                self.assertTrue(resp_multi.metadata["d12p"]["commit_ok"])
+                self.assertTrue(resp_multi.metadata["d12p"]["multi_query"])
+                self.assertLessEqual(count_tokens(resp_multi.answer), TOTAL_BUDGET)
+                self.assertIn("K-9088", resp_multi.answer)
+                self.assertIn("7 号柜", resp_multi.answer)
+
+                # 3) Live L4 revocation mid-request: revoke grants["two"] after capture succeeds -> fail-closed!
+                auth_calls = {"n": 0}
+
+                def flaky_authorize(domain: str):
+                    auth_calls["n"] += 1
+                    if auth_calls["n"] >= 3:
+                        return {"one": {f"u{i}" for i in range(25)}}  # session two revoked mid-request!
+                    return grants if domain == "mine" else {}
+
+                reader.authorize = flaky_authorize
+                resp_revoked = asyncio.run(job._run_steps(_FakeContext(query=q0, queries=[q0, q1])))
+                self.assertEqual(resp_revoked.metadata["d12p"]["status"], "original_retained")
+                self.assertEqual(resp_revoked.metadata["d12p"]["error"], "PermissionError")
+                self.assertNotIn("K-9088", resp_revoked.answer)
+            finally:
+                reader.close()
 
 
 if __name__ == "__main__":

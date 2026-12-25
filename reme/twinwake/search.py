@@ -577,22 +577,36 @@ async def _run_steno_v3_branch(
     union_scored: dict[str, object] = dict(scored)
 
     if multi_mode:
+        async def _retrieve_one(q_i: str):
+            if q_i == query:
+                return evidence, vector, fused
+            ev_i, vec_i, _kw_i, fused_i, _meta_i = await _scoped_retrieval(
+                step, q_i, search_filter, settings, now
+            )
+            fused_i = demote_daily_index_hits(fused_i, daily_dir)
+            if seen_ids:
+                ev_i = {k: v for k, v in ev_i.items() if k not in seen_ids}
+                vec_i = [c for c in vec_i if c.id not in seen_ids]
+                fused_i = [c for c in fused_i if c.id not in seen_ids]
+            return ev_i, vec_i, fused_i
+
+        async def _fetch_one(idx: int, q_i: str):
+            (ev_i, vec_i, fused_i), emb_i = await asyncio.gather(
+                _retrieve_one(q_i),
+                _encode_query(q_i, idx),
+            )
+            return ev_i, vec_i, fused_i, emb_i
+
+        fetched = await asyncio.gather(
+            *(_fetch_one(idx, q_i) for idx, q_i in enumerate(active_queries))
+        )
+
         per_query_raw: list[tuple[list, list]] = []
         query_embs: list = []
 
-        for idx, q_i in enumerate(active_queries):
-            if q_i == query:
-                ev_i, vec_i, fused_i = evidence, vector, fused
-            else:
-                ev_i, vec_i, _kw_i, fused_i, _meta_i = await _scoped_retrieval(
-                    step, q_i, search_filter, settings, now
-                )
-                fused_i = demote_daily_index_hits(fused_i, daily_dir)
-                if seen_ids:
-                    ev_i = {k: v for k, v in ev_i.items() if k not in seen_ids}
-                    vec_i = [c for c in vec_i if c.id not in seen_ids]
-                    fused_i = [c for c in fused_i if c.id not in seen_ids]
-
+        # Aggregate strictly in active_queries order so result is 100% deterministic
+        # regardless of concurrent task completion order.
+        for ev_i, vec_i, fused_i, emb_i in fetched:
             for c in fused_i:
                 if c.id in ev_i and (min_score <= 0 or c.score >= min_score):
                     prev = union_scored.get(c.id)
@@ -608,7 +622,7 @@ async def _run_steno_v3_branch(
                     union_evidence.setdefault(cid, ev_obj)
 
             per_query_raw.append((vec_i, fused_i))
-            query_embs.append(await _encode_query(q_i, idx))
+            query_embs.append(emb_i)
 
         vec_scores_list = [
             ({c.id: float(c.score) for c in vec_i if c.id in union_evidence} or None)
@@ -647,8 +661,9 @@ async def _run_steno_v3_branch(
     else:
         single_q = active_queries[0] if len(active_queries) == 1 else query
         if single_q != query:
-            ev_s, vec_s, _kw_s, fused_s, _meta_s = await _scoped_retrieval(
-                step, single_q, search_filter, settings, now
+            (ev_s, vec_s, _kw_s, fused_s, _meta_s), q_vec = await asyncio.gather(
+                _scoped_retrieval(step, single_q, search_filter, settings, now),
+                _encode_query(single_q, 0),
             )
             fused_s = demote_daily_index_hits(fused_s, daily_dir)
             if seen_ids:
@@ -658,6 +673,8 @@ async def _run_steno_v3_branch(
             scored_s = {c.id: c for c in fused_s if c.id in ev_s and (min_score <= 0 or c.score >= min_score)}
             union_scored.update(scored_s)
             union_evidence = {k: ev_s[k] for k in scored_s} if min_score > 0 else dict(ev_s)
+            if not union_evidence:
+                q_vec = None
         else:
             vec_s, fused_s = vector, fused
             union_evidence = (
@@ -665,13 +682,13 @@ async def _run_steno_v3_branch(
                 if min_score > 0
                 else dict(evidence)
             )
+            q_vec = await _encode_query(single_q, 0) if union_evidence else None
         vec_scores = {c.id: float(c.score) for c in vec_s if c.id in union_evidence} or None
         ext_scores = {
             c.id: float(c.score)
             for c in fused_s
             if c.id in union_evidence and (min_score <= 0 or c.score >= min_score)
         } or None
-        q_vec = await _encode_query(single_q, 0) if union_evidence else None
         receipt = await asyncio.to_thread(
             run_reme_with_steno_v3,
             query=single_q,

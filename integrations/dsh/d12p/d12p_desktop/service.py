@@ -62,21 +62,22 @@ def _capture_native(search):
                         fused_scores={r.id:float(getattr(r,"score",0.0)) for r in fused if r.id in evidence},
                         evidence=dict(evidence),
                     )
-                    slot.setdefault("native_per_query",{})[query]=q_entry
-                    existing=slot.get("native")
-                    if existing is None:
-                        slot["native"]=dict(
-                            paths=dict(q_paths),
-                            vector=list(q_vec_ids),
-                            keyword=list(q_kw_ids),
-                            evidence=dict(evidence),
-                        )
-                    else:
-                        existing["paths"].update(q_paths)
-                        existing.setdefault("evidence",{}).update(evidence)
-                        if query==slot["query"]:
-                            existing["vector"]=list(q_vec_ids)
-                            existing["keyword"]=list(q_kw_ids)
+                    with slot["lock"]:
+                        slot.setdefault("native_per_query",{})[query]=q_entry
+                        existing=slot.get("native")
+                        if existing is None:
+                            slot["native"]=dict(
+                                paths=dict(q_paths),
+                                vector=list(q_vec_ids),
+                                keyword=list(q_kw_ids),
+                                evidence=dict(evidence),
+                            )
+                        else:
+                            existing["paths"].update(q_paths)
+                            existing.setdefault("evidence",{}).update(evidence)
+                            if query==slot["query"]:
+                                existing["vector"]=list(q_vec_ids)
+                                existing["keyword"]=list(q_kw_ids)
             except (KeyError,TypeError,AttributeError,OSError,ValueError):
                 slot.pop("native",None)
         return result
@@ -189,11 +190,26 @@ class DesktopReader:
 
         before = steno_count_tokens(native)
         per_query_native = slot.get("native_per_query") or {}
-        evidence_map: dict = dict(trace.get("evidence") or {})
-        for pq in per_query_native.values():
-            pq_ev = pq.get("evidence")
+        raw_queries = slot.get("queries")
+        active_queries = (
+            [q.strip() for q in raw_queries if isinstance(q, str) and q.strip()]
+            if isinstance(raw_queries, (list, tuple))
+            else []
+        )
+        # Merge evidence deterministically in active_queries order (invariant to concurrent completion order)
+        evidence_map: dict = {}
+        for q_i in active_queries:
+            pq_ev = (per_query_native.get(q_i) or {}).get("evidence")
             if isinstance(pq_ev, dict):
-                evidence_map.update(pq_ev)
+                for cid, ev_obj in pq_ev.items():
+                    evidence_map.setdefault(cid, ev_obj)
+        for cid, ev_obj in (trace.get("evidence") or {}).items():
+            evidence_map.setdefault(cid, ev_obj)
+        for q_key in sorted(per_query_native):
+            pq_ev = (per_query_native.get(q_key) or {}).get("evidence")
+            if isinstance(pq_ev, dict):
+                for cid, ev_obj in pq_ev.items():
+                    evidence_map.setdefault(cid, ev_obj)
 
         def _rank_scores_for(rank_ids, valid_keys):
             pool = list(dict.fromkeys(cid for cid in rank_ids if cid in valid_keys))
@@ -208,12 +224,6 @@ class DesktopReader:
                 return False
 
         profile = PipelineProfile(total_budget=_LIMIT)
-        raw_queries = slot.get("queries")
-        active_queries = (
-            [q.strip() for q in raw_queries if isinstance(q, str) and q.strip()]
-            if isinstance(raw_queries, (list, tuple))
-            else []
-        )
         view.check(self.authorize)
         if len(active_queries) >= 2:
             supplied_embs = slot.get("per_query_embeddings")
@@ -417,7 +427,7 @@ def install_reader(app, *, domain, memory_root, authorize, provider, timeout):
                     any(context.get(key) for key in _SCOPED)):
                 return await native(context)
             started=monotonic()
-            slot=dict(context=context,query=question.strip(),now=datetime.now(tz),root=root)
+            slot=dict(context=context,query=question.strip(),now=datetime.now(tz),root=root,lock=Lock())
             if _steno_v3_enabled():
                 raw_queries=context.get("queries")
                 if isinstance(raw_queries,(list,tuple)):
