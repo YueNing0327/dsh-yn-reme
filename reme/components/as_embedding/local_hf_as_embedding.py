@@ -108,14 +108,21 @@ class LocalHFAsEmbedding(BaseAsEmbedding):
 
     def _download_default_archive(self, target_dir: Path) -> Path:
         import hashlib
+        import ssl
         import urllib.request
         import zipfile
+
+        try:
+            import certifi
+            ssl_ctx = ssl.create_default_context(cafile=certifi.where())
+        except Exception:
+            ssl_ctx = ssl.create_default_context()
 
         url = (os.getenv("STENO_MODEL_ARCHIVE_URL") or _DEFAULT_MODEL_ARCHIVE_URL).strip()
         target_dir.parent.mkdir(parents=True, exist_ok=True)
         zip_path = target_dir.parent / (_DEFAULT_LOCAL_SUBDIR + ".zip.part")
         req = urllib.request.Request(url, headers={"User-Agent": "steno-local-hf/3.1.0"})
-        with urllib.request.urlopen(req, timeout=600) as resp, zip_path.open("wb") as out:
+        with urllib.request.urlopen(req, timeout=600, context=ssl_ctx) as resp, zip_path.open("wb") as out:
             while True:
                 buf = resp.read(1 << 20)
                 if not buf:

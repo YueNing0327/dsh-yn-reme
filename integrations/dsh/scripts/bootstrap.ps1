@@ -272,7 +272,7 @@ if (-not $SkipModelDownload -and (Test-Path -LiteralPath $VenvPython)) {
     }
     $ErrorActionPreference = $prevEap
     $dlScript = @'
-import hashlib, os, pathlib, sys, urllib.request, zipfile
+import hashlib, os, pathlib, ssl, sys, urllib.request, zipfile
 
 DEFAULT_MODEL_ID = "YueNing0327/steno-qwen3-embedding-0.6b-v2-mrl"
 DEFAULT_SUBDIR = "steno-qwen3-embedding-0.6b-v2-mrl"
@@ -281,6 +281,13 @@ DEFAULT_ARCHIVE_URL = (
     "releases/download/v2.0.0/steno-qwen3-embedding-0.6b-v2-mrl.zip"
 )
 EXPECTED_WEIGHTS_SHA256 = "3322a67a21d9d3b6e91b27367a149b8b49b0e4e876e33953dab4b4854a70bdac"
+
+def build_ssl_context():
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
 
 def sha256_file(path: pathlib.Path) -> str:
     h = hashlib.sha256()
@@ -319,7 +326,7 @@ if model_id == DEFAULT_MODEL_ID or archive_url:
     zip_path = cache_dir / (DEFAULT_SUBDIR + ".zip.part")
     print(f"[steno-bootstrap] Downloading distilled 0.6B v2 weights anonymously from {url} ...")
     req = urllib.request.Request(url, headers={"User-Agent": "steno-bootstrap/3.1.0"})
-    with urllib.request.urlopen(req, timeout=600) as resp, zip_path.open("wb") as out:
+    with urllib.request.urlopen(req, timeout=600, context=build_ssl_context()) as resp, zip_path.open("wb") as out:
         while True:
             buf = resp.read(1 << 20)
             if not buf:
