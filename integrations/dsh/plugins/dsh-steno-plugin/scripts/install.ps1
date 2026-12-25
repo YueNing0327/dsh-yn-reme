@@ -68,11 +68,14 @@ if ($DryRun) {
     exit 0
 }
 
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 if (-not (Test-Path $ProfileDir)) {
-    throw "DSH profile directory not found: $ProfileDir"
+    New-Item -ItemType Directory -Force -Path $ProfileDir | Out-Null
+    Write-Host "[install] Created initial DSH profile directory: $ProfileDir"
 }
 if (-not (Test-Path $PatchFile)) {
-    throw "cordis.patch.yml not found: $PatchFile"
+    [System.IO.File]::WriteAllText($PatchFile, "# Auto-initialized by Steno v3 installer`n", $utf8NoBom)
+    Write-Host "[install] Created initial cordis.patch.yml: $PatchFile"
 }
 
 # 1. Backup cordis.patch.yml (UTF-8 no BOM preserved)
