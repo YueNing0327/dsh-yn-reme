@@ -829,8 +829,12 @@ async def _run_steno_v3_branch(
     steno_trace = {
         "enabled": True,
         "engine": "steno_v3",
+        "query": query,
+        "queries": list(active_queries) if active_queries else [query],
         "multi_query": multi_mode,
         "query_count": len(active_queries) if active_queries else 1,
+        "requested_limit": int(limit),
+        "max_primary": int(profile.max_primary),
         "union_pool_size": len(union_evidence),
         "embedding_active": trace_embedding_active,
         "embedding_model": _emb_model_name,
@@ -850,6 +854,8 @@ async def _run_steno_v3_branch(
         "delivered_spans": len(receipt.trace.delivered_spans) if commit_ok else 0,
         "elapsed_ms": round(receipt.trace.elapsed_ms, 2),
     }
+    import json as _json
+    step.logger.info(f"[steno_v3_trace] {_json.dumps(steno_trace, ensure_ascii=False)}")
     trace = {
         "selection_path": "steno_v3" if commit_ok else "steno_v3_rejected",
         "fallback_reason": None if commit_ok else (reject_reason or "commit_rejected"),
