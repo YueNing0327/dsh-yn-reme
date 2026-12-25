@@ -272,10 +272,71 @@ if (-not $SkipModelDownload -and (Test-Path -LiteralPath $VenvPython)) {
     }
     $ErrorActionPreference = $prevEap
     $dlScript = @'
-import os, sys
-model_id = sys.argv[1]
-cache_dir = sys.argv[2]
-os.makedirs(cache_dir, exist_ok=True)
+import hashlib, os, pathlib, sys, urllib.request, zipfile
+
+DEFAULT_MODEL_ID = "YueNing0327/steno-qwen3-embedding-0.6b-v2-mrl"
+DEFAULT_SUBDIR = "steno-qwen3-embedding-0.6b-v2-mrl"
+DEFAULT_ARCHIVE_URL = (
+    "https://github.com/YueNing0327/steno-qwen3-embedding-0.6b-v2-mrl/"
+    "releases/download/v2.0.0/steno-qwen3-embedding-0.6b-v2-mrl.zip"
+)
+EXPECTED_WEIGHTS_SHA256 = "3322a67a21d9d3b6e91b27367a149b8b49b0e4e876e33953dab4b4854a70bdac"
+
+def sha256_file(path: pathlib.Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+def is_valid_local_dir(d: pathlib.Path, expected_sha: str = "") -> bool:
+    cfg = d / "config.json"
+    weights = d / "model.safetensors"
+    if not (cfg.is_file() and weights.is_file()):
+        return False
+    if expected_sha:
+        return sha256_file(weights) == expected_sha.lower()
+    return True
+
+model_id = sys.argv[1].strip()
+cache_dir = pathlib.Path(sys.argv[2])
+cache_dir.mkdir(parents=True, exist_ok=True)
+
+# 1. If model_id is already a valid local directory, accept it directly
+if pathlib.Path(model_id).is_dir() and is_valid_local_dir(pathlib.Path(model_id)):
+    print(f"[steno-bootstrap] Using existing local model directory: {model_id}")
+    sys.exit(0)
+
+# 2. Public GitHub Release anonymous download for default distilled 0.6B v2 model
+archive_url = os.environ.get("STENO_MODEL_ARCHIVE_URL", "").strip()
+if model_id == DEFAULT_MODEL_ID or archive_url:
+    target_dir = cache_dir / DEFAULT_SUBDIR
+    expected_sha = EXPECTED_WEIGHTS_SHA256 if model_id == DEFAULT_MODEL_ID else ""
+    if is_valid_local_dir(target_dir, expected_sha):
+        print(f"[steno-bootstrap] Distilled 0.6B v2 model already cached & SHA-256 verified: {target_dir}")
+        sys.exit(0)
+    url = archive_url or DEFAULT_ARCHIVE_URL
+    zip_path = cache_dir / (DEFAULT_SUBDIR + ".zip.part")
+    print(f"[steno-bootstrap] Downloading distilled 0.6B v2 weights anonymously from {url} ...")
+    req = urllib.request.Request(url, headers={"User-Agent": "steno-bootstrap/3.1.0"})
+    with urllib.request.urlopen(req, timeout=600) as resp, zip_path.open("wb") as out:
+        while True:
+            buf = resp.read(1 << 20)
+            if not buf:
+                break
+            out.write(buf)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        zf.extractall(target_dir)
+    zip_path.unlink(missing_ok=True)
+    actual_sha = sha256_file(target_dir / "model.safetensors")
+    if expected_sha and actual_sha != expected_sha:
+        print(f"[steno-bootstrap] ERROR: SHA-256 mismatch for model.safetensors: got {actual_sha}, expected {expected_sha}", file=sys.stderr)
+        sys.exit(1)
+    print(f"[steno-bootstrap] Distilled 0.6B v2 model cached & verified at: {target_dir} (sha256={actual_sha[:16]}...)")
+    sys.exit(0)
+
+# 3. Fallback: custom HuggingFace Hub model ID
 from huggingface_hub import snapshot_download
 endpoints = [os.environ.get("HF_ENDPOINT", "").strip()]
 if "https://hf-mirror.com" not in endpoints:
@@ -285,7 +346,7 @@ for ep in endpoints:
     try:
         if ep:
             os.environ["HF_ENDPOINT"] = ep
-        path = snapshot_download(repo_id=model_id, cache_dir=cache_dir)
+        path = snapshot_download(repo_id=model_id, cache_dir=str(cache_dir))
         print(f"[steno-bootstrap] Embedding model cached at: {path} (endpoint={ep or 'default'})")
         sys.exit(0)
     except Exception as exc:

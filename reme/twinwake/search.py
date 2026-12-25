@@ -705,6 +705,8 @@ async def _run_steno_v3_branch(
                 }
                 ext_scores_list.append(native_ext or None)
         eff_query_embs = query_embs if any(e is not None for e in query_embs) else None
+        trace_embedding_active = bool(eff_query_embs)
+        trace_vector_hits = sum(len(v) for v in vec_scores_list if v)
 
         receipt = await asyncio.to_thread(
             run_reme_multi_with_steno_v3,
@@ -755,6 +757,8 @@ async def _run_steno_v3_branch(
         r4_scored_count = int(r4_meta_s.get("r4_scored_count") or 0)
 
         vec_scores = {c.id: float(c.score) for c in vec_s if c.id in union_evidence} or None
+        trace_embedding_active = q_vec is not None
+        trace_vector_hits = len(vec_scores) if vec_scores else 0
         filtered_r4_s = {cid: float(sc) for cid, sc in r4_scores_s.items() if cid in union_evidence}
         ext_scores = filtered_r4_s or (
             {
@@ -815,12 +819,23 @@ async def _run_steno_v3_branch(
         delivered_ids = []
         answer_text = ""
 
+    _emb_store = getattr(step.file_store, "embedding_store", None)
+    _as_emb = getattr(_emb_store, "as_embedding", None) if _emb_store is not None else None
+    _emb_model_name = getattr(_as_emb, "model_name", None) if _as_emb is not None else None
+    _indexed_vec_chunks = sum(
+        1 for ev in union_evidence.values() if getattr(ev.chunk, "embedding", None) is not None
+    )
+
     steno_trace = {
         "enabled": True,
         "engine": "steno_v3",
         "multi_query": multi_mode,
         "query_count": len(active_queries) if active_queries else 1,
         "union_pool_size": len(union_evidence),
+        "embedding_active": trace_embedding_active,
+        "embedding_model": _emb_model_name,
+        "vector_hits": trace_vector_hits,
+        "indexed_vector_chunks": _indexed_vec_chunks,
         "r4_reranker_active": r4_reranker_active,
         "r4_model_version": r4_model_version,
         "r4_scored_count": r4_scored_count,

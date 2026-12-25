@@ -17,6 +17,12 @@ from .base_as_embedding import BaseAsEmbedding
 from ...core.registry import R
 
 _DEFAULT_LOCAL_MODEL = "YueNing0327/steno-qwen3-embedding-0.6b-v2-mrl"
+_DEFAULT_LOCAL_SUBDIR = "steno-qwen3-embedding-0.6b-v2-mrl"
+_DEFAULT_MODEL_ARCHIVE_URL = (
+    "https://github.com/YueNing0327/steno-qwen3-embedding-0.6b-v2-mrl/"
+    "releases/download/v2.0.0/steno-qwen3-embedding-0.6b-v2-mrl.zip"
+)
+_DEFAULT_MODEL_WEIGHTS_SHA256 = "3322a67a21d9d3b6e91b27367a149b8b49b0e4e876e33953dab4b4854a70bdac"
 _DEFAULT_DIMENSIONS = 1024
 
 # Exact query instruction prefix used in Steno v3 benchmarks (precompute_embeddings.py).
@@ -90,25 +96,70 @@ class LocalHFAsEmbedding(BaseAsEmbedding):
                 return prefix + (body if body else " ")
         return body if body else " "
 
-    def _resolve_model_source(self) -> tuple[str, str | None]:
+    def _is_valid_model_dir(self, path: Path) -> bool:
+        return (
+            path.is_dir()
+            and (path / "config.json").is_file()
+            and (
+                (path / "model.safetensors").is_file()
+                or (path / "pytorch_model.bin").is_file()
+            )
+        )
+
+    def _download_default_archive(self, target_dir: Path) -> Path:
+        import hashlib
+        import urllib.request
+        import zipfile
+
+        url = (os.getenv("STENO_MODEL_ARCHIVE_URL") or _DEFAULT_MODEL_ARCHIVE_URL).strip()
+        target_dir.parent.mkdir(parents=True, exist_ok=True)
+        zip_path = target_dir.parent / (_DEFAULT_LOCAL_SUBDIR + ".zip.part")
+        req = urllib.request.Request(url, headers={"User-Agent": "steno-local-hf/3.1.0"})
+        with urllib.request.urlopen(req, timeout=600) as resp, zip_path.open("wb") as out:
+            while True:
+                buf = resp.read(1 << 20)
+                if not buf:
+                    break
+                out.write(buf)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            zf.extractall(target_dir)
+        zip_path.unlink(missing_ok=True)
+        weights = target_dir / "model.safetensors"
+        if weights.is_file() and url == _DEFAULT_MODEL_ARCHIVE_URL:
+            h = hashlib.sha256()
+            with weights.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+            actual = h.hexdigest().lower()
+            if actual != _DEFAULT_MODEL_WEIGHTS_SHA256:
+                raise RuntimeError(
+                    f"SHA-256 mismatch for {weights}: got {actual}, expected {_DEFAULT_MODEL_WEIGHTS_SHA256}"
+                )
+        return target_dir
+
+    def _resolve_model_source(self, *, local_only: bool = False) -> tuple[str, str | None]:
         """Resolve local directory path vs HuggingFace repo ID + cache_dir."""
         model_id = self.model_name
         cache_dir = self.cache_dir
         model_path = Path(model_id)
         if model_path.is_dir() and (model_path / "config.json").is_file():
             return str(model_path), None
-        if cache_dir:
-            cache_path = Path(cache_dir)
-            if (
-                model_id == _DEFAULT_LOCAL_MODEL
-                and cache_path.is_dir()
-                and (cache_path / "config.json").is_file()
-                and (
-                    (cache_path / "model.safetensors").is_file()
-                    or (cache_path / "pytorch_model.bin").is_file()
-                )
-            ):
-                return str(cache_path), None
+        if model_id == _DEFAULT_LOCAL_MODEL:
+            candidates: list[Path] = []
+            if cache_dir:
+                cpath = Path(cache_dir)
+                candidates.append(cpath / _DEFAULT_LOCAL_SUBDIR)
+                candidates.append(cpath)
+            default_cache_root = Path.home() / ".cache" / "steno" / "models"
+            candidates.append(default_cache_root / _DEFAULT_LOCAL_SUBDIR)
+            for cand in candidates:
+                if self._is_valid_model_dir(cand):
+                    return str(cand), None
+            if not local_only:
+                dl_root = Path(cache_dir) if cache_dir else default_cache_root
+                downloaded = self._download_default_archive(dl_root / _DEFAULT_LOCAL_SUBDIR)
+                return str(downloaded), None
         return model_id, cache_dir
 
     def _ensure_model(self) -> None:
@@ -123,8 +174,8 @@ class LocalHFAsEmbedding(BaseAsEmbedding):
                 "Install them in the Steno virtualenv or configure an OpenAI/Ollama embedding endpoint."
             ) from exc
 
-        model_id, cache_dir = self._resolve_model_source()
         local_only = bool(self.kwargs.get("local_files_only", False))
+        model_id, cache_dir = self._resolve_model_source(local_only=local_only)
         device = str(self.kwargs.get("device") or ("cuda" if torch.cuda.is_available() else "cpu"))
         dtype = torch.bfloat16 if (device.startswith("cuda") and torch.cuda.is_bf16_supported()) else torch.float32
 
