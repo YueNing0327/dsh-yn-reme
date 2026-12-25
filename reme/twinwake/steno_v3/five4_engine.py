@@ -37,10 +37,157 @@ _RESCHEDULE_RE = re.compile(
     re.IGNORECASE,
 )
 _SCHEDULE_RE = re.compile(
-    r"(?:提醒我|记得|预约|开会|复查|面试|航班|火车|高铁|截止|到期|体检|聚餐|约定|日程|待办|"
+    r"(?:提醒我|记得|记着|替你记着|到时候提|预约|约了|开会|复查|面试|航班|火车|高铁|截止|到期|体检|聚餐|约定|日程|待办|"
+    r"培训|通知|打算|准备去|想去|说好|答应|过去看|我就给|去赶|剪头发|看病|挂号|考试|答辩|"
     r"\bremind\b|\bappointment\b|\bmeeting\b|\bdeadline\b|\bdue\b|\bflight\b|\bschedule\b)",
     re.IGNORECASE,
 )
+
+# Standard astronomical Chinese Lunar New Year (Spring Festival Day 1) dates 2000-2035
+_CNY_DATES: dict[int, date] = {
+    2000: date(2000, 2, 5), 2001: date(2001, 1, 24), 2002: date(2002, 2, 12), 2003: date(2003, 2, 1),
+    2004: date(2004, 1, 22), 2005: date(2005, 2, 9), 2006: date(2006, 1, 29), 2007: date(2007, 2, 18),
+    2008: date(2008, 2, 7), 2009: date(2009, 1, 26), 2010: date(2010, 2, 14), 2011: date(2011, 2, 3),
+    2012: date(2012, 1, 23), 2013: date(2013, 2, 10), 2014: date(2014, 1, 31), 2015: date(2015, 2, 19),
+    2016: date(2016, 2, 8), 2017: date(2017, 1, 28), 2018: date(2018, 2, 16), 2019: date(2019, 2, 5),
+    2020: date(2020, 1, 25), 2021: date(2021, 2, 12), 2022: date(2022, 2, 1), 2023: date(2023, 1, 22),
+    2024: date(2024, 2, 10), 2025: date(2025, 1, 29), 2026: date(2026, 2, 17), 2027: date(2027, 2, 6),
+    2028: date(2028, 1, 26), 2029: date(2029, 2, 13), 2030: date(2030, 2, 3), 2031: date(2031, 1, 23),
+    2032: date(2032, 2, 11), 2033: date(2033, 1, 31), 2034: date(2034, 2, 19), 2035: date(2035, 2, 8),
+}
+_CN_NUM = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+_WEEKDAY_MAP = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "日": 6, "天": 6}
+_CN_MD_RE = re.compile(
+    r"(?P<m>十二|十一|十|[一二三四五六七八九]|\d{1,2})月"
+    r"(?P<d>三十一|三十|二十[一二三四五六七八九]|二十|十[一二三四五六七八九]|十|[一二三四五六七八九]|\d{1,2})[日号]"
+)
+_WEEKDAY_RE = re.compile(r"(?P<prefix>下下|下|这|本)?(?:周|星期|礼拜)(?P<wd>[一二三四五六日天])")
+_FESTIVAL_OFFSET_RE = re.compile(r"(?P<fest>春节|除夕|元旦|国庆)(?P<dir>前|后)(?P<num>[一二两三四五六七八九十]|\d{1,2})天")
+_SENT_SPLIT_RE = re.compile(r"[。！？!?；;\n]+")
+_PAST_RECAP_RE = re.compile(
+    r"(?:(?:开|办|买|写|做|吃|改|跑|交|发|打)完了|结束了|已经去|去过了|刚才|昨晚|今早|昨天|"
+    r"今天这一天|今天上午|今天下午|今天晚上|本来|原本|没去成|好久没见|上回|以前|打了电话|"
+    r"(?:像|跟).{1,8}似的)",
+    re.IGNORECASE,
+)
+_EMOTIONAL_DISTRESS_RE = re.compile(
+    r"(?:难受|心里闷|憋得慌|越想越憋|手都在抖|吵起来|吵架|顶了他|脸都臊|特别废|不靠谱|"
+    r"先别劝我|不想说话|好委屈|想哭|崩溃|自责|烦死了)",
+    re.IGNORECASE,
+)
+_USER_RULE_RE = re.compile(
+    r"(?:(?:下次|以后)(?:听)?我说|我说)[“\"「『']?(?P<phrase>[\u4e00-\u9fff]{2,6})[”\"」』']?(?:的时候|时|，|,).{0,35}(?:你(?:得|要|就|别|追问|提醒|问))",
+)
+
+
+def _parse_cn_int(s: str) -> int | None:
+    if s.isdigit():
+        return int(s)
+    if s in _CN_NUM:
+        return _CN_NUM[s]
+    if s == "十":
+        return 10
+    if s.startswith("十") and len(s) == 2 and s[1] in _CN_NUM:
+        return 10 + _CN_NUM[s[1]]
+    if s == "二十":
+        return 20
+    if s.startswith("二十") and len(s) == 3 and s[2] in _CN_NUM:
+        return 20 + _CN_NUM[s[2]]
+    if s == "三十":
+        return 30
+    if s == "三十一":
+        return 31
+    return None
+
+
+def resolve_dates_v3(text: str, base_dt: datetime | None) -> list[date]:
+    """Resolve explicit, relative, weekday, weekend, and standard festival offset dates."""
+    if not text:
+        return []
+    out: list[date] = []
+    for m in _ABS_DATE_RE.finditer(text):
+        try:
+            out.append(date(int(m.group("y")), int(m.group("m")), int(m.group("d"))))
+        except ValueError:
+            pass
+    if base_dt is not None:
+        base_d = base_dt.date()
+        for m in _CN_MD_RE.finditer(text):
+            mm = _parse_cn_int(m.group("m"))
+            dd = _parse_cn_int(m.group("d"))
+            if mm and dd:
+                try:
+                    cand = date(base_d.year, mm, dd)
+                    if (base_d - cand).days > 180:
+                        cand = date(base_d.year + 1, mm, dd)
+                    out.append(cand)
+                except ValueError:
+                    pass
+        for m in _FESTIVAL_OFFSET_RE.finditer(text):
+            fest = m.group("fest")
+            num = _parse_cn_int(m.group("num"))
+            if num is None:
+                continue
+            sign = -1 if m.group("dir") == "前" else 1
+            anchor: date | None = None
+            if fest in ("春节", "除夕"):
+                for yr in (base_d.year, base_d.year + 1):
+                    cny = _CNY_DATES.get(yr)
+                    if cny and (cny - base_d).days >= -15:
+                        anchor = cny - timedelta(days=1) if fest == "除夕" else cny
+                        break
+            elif fest == "元旦":
+                anchor = date(base_d.year + (1 if base_d.month >= 11 else 0), 1, 1)
+            elif fest == "国庆":
+                anchor = date(base_d.year, 10, 1)
+            if anchor is not None:
+                out.append(anchor + timedelta(days=sign * num))
+        if "大后天" in text:
+            out.append(base_d + timedelta(days=3))
+        if "后天" in text and "大后天" not in text:
+            out.append(base_d + timedelta(days=2))
+        if "明天" in text or "明日" in text or re.search(r"\btomorrow\b", text, re.IGNORECASE):
+            out.append(base_d + timedelta(days=1))
+        if "今天" in text or "今日" in text or re.search(r"\btoday\b", text, re.IGNORECASE):
+            out.append(base_d)
+        for m in _WEEKDAY_RE.finditer(text):
+            pref = m.group("prefix") or ""
+            target_wd = _WEEKDAY_MAP[m.group("wd")]
+            cur_wd = base_d.weekday()
+            monday_this_week = base_d - timedelta(days=cur_wd)
+            if pref == "下下":
+                out.append(monday_this_week + timedelta(days=14 + target_wd))
+            elif pref == "下":
+                out.append(monday_this_week + timedelta(days=7 + target_wd))
+            elif pref in ("这", "本"):
+                out.append(monday_this_week + timedelta(days=target_wd))
+            else:
+                diff = (target_wd - cur_wd) % 7
+                if diff > 0:
+                    out.append(base_d + timedelta(days=diff))
+        if "周末" in text:
+            cur_wd = base_d.weekday()
+            if cur_wd < 5:
+                sat = base_d + timedelta(days=(5 - cur_wd))
+                out.append(sat)
+                out.append(sat + timedelta(days=1))
+    return list(dict.fromkeys(out))
+
+
+def is_distress_or_venting(question: str) -> bool:
+    return bool(_EMOTIONAL_DISTRESS_RE.search(question or ""))
+
+
+def match_user_interaction_rule(rec: AuthorizedRecord, question: str) -> bool:
+    u = rec.user_text or ""
+    q = (question or "").strip()
+    if not u or not q or len(q) > 45:
+        return False
+    for m in _USER_RULE_RE.finditer(u):
+        phrase = m.group("phrase")
+        if phrase and phrase in q:
+            return True
+    return False
 
 
 def _resolve_relative_date(text: str, base_dt: datetime | None) -> date | None:
@@ -169,12 +316,14 @@ def evaluate_clockwork_clue(
     *,
     now_dt: datetime,
     status: str | None,
+    query_target_dates: Sequence[date] = (),
+    suppress_due_for_empathy: bool = False,
 ) -> str:
     """Evaluate whether a record warrants an active `【今日事项线索】` without violating Y restraint.
 
     - Cancelled / superseded records NEVER fire an active reminder clue.
     - Explicit `date_clue_text` from verified Five4 metadata passes through if not cancelled/superseded.
-    - Otherwise only fires when a scheduled/due date falls within [now_date, now_date + 1 day].
+    - Sentence-level schedule+date co-occurrence with past-recap exclusion and emotional restraint gate.
     """
     if status in ("cancelled", "superseded"):
         return ""
@@ -182,21 +331,48 @@ def evaluate_clockwork_clue(
     if explicit:
         return explicit
 
-    txt = rec.user_text or rec.raw_text
-    if not txt or _CANCEL_RE.search(txt):
-        return ""
-    if not (_SCHEDULE_RE.search(txt) or _RESCHEDULE_RE.search(txt)):
-        return ""
-
     rec_dt = parse_iso_timestamp(rec.timestamp)
-    due_d = _resolve_relative_date(txt, rec_dt)
-    if due_d is None:
+    if rec_dt is None:
+        return ""
+    now_d = now_dt.date()
+    age_days = (now_d - rec_dt.date()).days
+    if age_days < 0 or age_days > 14:
         return ""
 
-    now_d = now_dt.date()
-    delta_days = (due_d - now_d).days
-    if 0 <= delta_days <= 1:
-        tag = "今日" if delta_days == 0 else "明日"
-        snippet = txt[:90] + ("…" if len(txt) > 90 else "")
-        return f"[{due_d.isoformat()} ({tag}事项)] {snippet}"
+    due_window = set() if suppress_due_for_empathy else {now_d, now_d + timedelta(days=1)}
+    conflict_targets = {d for d in query_target_dates if d > now_d + timedelta(days=1)}
+    if not due_window and not conflict_targets:
+        return ""
+
+    sources: list[tuple[str, str]] = []
+    if rec.user_text:
+        sources.append(("user", rec.user_text))
+    elif rec.raw_text and not rec.assistant_text:
+        sources.append(("user", rec.raw_text))
+    if rec.assistant_text:
+        sources.append(("assistant", rec.assistant_text))
+
+    for role, full_txt in sources:
+        sents = [s.strip() for s in _SENT_SPLIT_RE.split(full_txt) if s.strip()]
+        for s in sents:
+            if _CANCEL_RE.search(s) or _PAST_RECAP_RE.search(s):
+                continue
+            if not (_SCHEDULE_RE.search(s) or _RESCHEDULE_RE.search(s)):
+                continue
+            if role == "assistant" and not re.search(r"(?:我就给|替你记着|到时候提|说好|答应|提醒你)", s):
+                continue
+            cand_dates = resolve_dates_v3(s, rec_dt)
+            for d in cand_dates:
+                if d < rec_dt.date():
+                    continue
+                if d == rec_dt.date() and rec_dt.date() != now_d:
+                    continue
+                if d in due_window:
+                    delta = (d - now_d).days
+                    tag = "今日" if delta == 0 else "明日"
+                    snippet = s[:100] + ("…" if len(s) > 100 else "")
+                    return f"[{d.isoformat()} ({tag}事项)] {snippet}"
+                if d in conflict_targets:
+                    snippet = s[:100] + ("…" if len(s) > 100 else "")
+                    return f"[{d.isoformat()} (日程冲突线索)] {snippet}"
     return ""

@@ -38,10 +38,14 @@ from .l1_channels import bilingual_tokens
 from .l4_renderer import count_tokens, dry_run_tokens, strip_inline_dates
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？.!?\n])\s*")
+_CODE_BLOCK_RE = re.compile(r"```[\s\S]*?```")
 _TEMPORAL_CUE_RE = re.compile(
     r"(?:\d{4}[-/年]\d{1,2}(?:[-/月]\d{1,2}[日号]?)?|\d{1,2}月\d{1,2}[日号]|\d{1,2}:\d{2}|"
     r"昨天|今天|明天|上周|本周|下周|改期|改为|改成|截止|到期|取消|"
-    r"\b(?:yesterday|today|tomorrow|deadline|rescheduled|cancelled|updated|changed)\b)",
+    r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
+    r"Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s*\d{4})?\b|"
+    r"\bWeek\s+\d+\b|\b\d+\s+(?:days?|weeks?|months?)\b|"
+    r"\b(?:yesterday|today|tomorrow|deadline|rescheduled|cancelled|updated|changed|milestone|testing\s+period|final\s+deployment)\b)",
     re.IGNORECASE,
 )
 
@@ -80,11 +84,29 @@ def _compress_long_assistant(
     if orig_asst_tok <= min_asst_trigger:
         return None
 
+    from .temporal_broad import is_temporal_order_query
+
+    temporal_q = is_temporal_order_query(query)
+    asst_work = item.assistant_text
+    if "```" in asst_work and (temporal_q or max_asst_tokens is not None):
+        asst_work = _CODE_BLOCK_RE.sub(
+            lambda m: "[code block omitted]" if count_tokens(m.group(0)) >= 55 else m.group(0),
+            asst_work,
+        )
+        folded_tok = count_tokens(asst_work)
+        target_chk = max(45, int(orig_asst_tok * target_ratio))
+        if max_asst_tokens is not None:
+            target_chk = min(target_chk, max(40, int(max_asst_tokens)))
+        if folded_tok <= target_chk and folded_tok < orig_asst_tok - 10:
+            return f"用户：{item.user_text}\n助手：{asst_work}" if item.user_text else f"助手：{asst_work}"
+
     rb10 = _load_rb10_pruner()
     if rb10 is not None:
         pruner, extract_feats, split_fn = rb10
-        spans = split_fn(item.assistant_text)
+        spans = split_fn(asst_work)
         if len(spans) <= 2:
+            if asst_work != item.assistant_text:
+                return f"用户：{item.user_text}\n助手：{asst_work}" if item.user_text else f"助手：{asst_work}"
             return None
         sents = [sp.text.strip() for sp in spans]
         try:
@@ -94,36 +116,46 @@ def _compress_long_assistant(
         except Exception:
             model_scores = None
     else:
-        sents = [s.strip() for s in _SENTENCE_SPLIT_RE.split(item.assistant_text) if s.strip()]
+        sents = [s.strip() for s in _SENTENCE_SPLIT_RE.split(asst_work) if s.strip()]
         if len(sents) <= 2:
             return None
         model_scores = None
 
     q_toks = set(bilingual_tokens(query))
-    scored: list[tuple[int, float, int, bool]] = []
+    scored: list[tuple[int, float, int, bool, bool]] = []
     for idx, s in enumerate(sents):
         is_first = idx == 0
         is_last = idx == len(sents) - 1
         has_time = bool(_TEMPORAL_CUE_RE.search(s))
-        locked = is_first or (is_last and max_asst_tokens is None) or (has_time and max_asst_tokens is None)
+        lock_time = has_time and (temporal_q or max_asst_tokens is None)
+        locked = is_first or (is_last and max_asst_tokens is None) or lock_time
+        time_bonus = 0.65 if (has_time and temporal_q) else (0.35 if has_time else 0.0)
         if model_scores is not None and idx < len(model_scores):
-            util = model_scores[idx] + (0.25 if has_time else 0.0)
+            util = model_scores[idx] + time_bonus
         else:
             s_toks = set(bilingual_tokens(s))
             overlap = len(q_toks & s_toks) / max(1, len(q_toks)) if q_toks else 0.0
-            util = overlap + (0.25 if has_time else 0.0)
-        scored.append((idx, util, count_tokens(s), locked))
+            util = overlap + time_bonus
+        scored.append((idx, util, count_tokens(s), locked, has_time))
 
     target_tok = max(45, int(orig_asst_tok * target_ratio))
     if max_asst_tokens is not None:
-        target_tok = min(target_tok, max(40, int(max_asst_tokens)))
+        eff_max = max(max_asst_tokens, 260) if temporal_q else max_asst_tokens
+        target_tok = min(target_tok, max(40, int(eff_max)))
 
-    chosen_indices: set[int] = {idx for idx, _, _, locked in scored if locked}
-    used_tok = sum(t for idx, _, t, locked in scored if locked)
+    date_cap = 320 if temporal_q else target_tok
+    chosen_indices: set[int] = set()
+    used_tok = 0
+    locked_items = [x for x in scored if x[3]]
+    locked_items.sort(key=lambda x: (0 if x[4] else 1, x[0]))
+    for idx, _, t, _, _ in locked_items:
+        if used_tok + t <= date_cap or not chosen_indices:
+            chosen_indices.add(idx)
+            used_tok += t
 
-    unlocked = [x for x in scored if not x[3]]
+    unlocked = [x for x in scored if x[0] not in chosen_indices]
     unlocked.sort(key=lambda x: (-x[1], x[0]))
-    for idx, _, t, _ in unlocked:
+    for idx, _, t, _, _ in unlocked:
         if used_tok + t <= target_tok:
             chosen_indices.add(idx)
             used_tok += t

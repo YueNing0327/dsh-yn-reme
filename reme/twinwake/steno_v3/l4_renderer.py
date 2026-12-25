@@ -255,6 +255,72 @@ def dry_run_tokens(
     return count_tokens(text)
 
 
+_POLAR_VERIFY_Q_RE = re.compile(
+    r"(?:^\s*(?:Have|Has|Did|Do|Does|Was|Were)\s+(?:I|we|U)\b|\b(?:ever|before)\s*\??\s*$|有没有|是否|曾经)",
+    re.IGNORECASE,
+)
+_NEG_CLAIM_RE = re.compile(
+    r"(?:\b(?:i've|i\s+have)\s+never\b|\bnever\s+(?:used|attended|done|made|tested|fixed|listened|enrolled|obtained|worked|implemented|tried|had|been|invited|watched)\b|"
+    r"\bhaven't\s+(?:used|attended|done|made|tested|fixed|listened|enrolled|obtained|worked|implemented|tried|been)\b|"
+    r"\bnot\s+attended\b|\bfirst\s+time\b|从未|从来没有|没参加过|没用过|没做过|没测过)",
+    re.IGNORECASE,
+)
+_CONTRADICTION_STOPWORDS = {
+    "the", "and", "for", "that", "this", "with", "from", "have", "has", "had", "was", "were", "are", "you", "your",
+    "can", "could", "would", "should", "will", "just", "about", "into", "over", "some", "more", "very", "also",
+    "been", "being", "what", "when", "where", "which", "how", "why", "who", "all", "any", "not", "but", "they",
+    "them", "their", "our", "out", "now", "before", "after", "never", "ever", "kinda", "want", "wanting", "need",
+    "help", "make", "sure", "trying", "thinking", "wondering", "really", "actually", "still", "like", "project",
+    "process", "something", "anything",
+}
+
+
+def _detect_self_contradictions(items: Sequence[EvidenceItem], query: str) -> list[tuple[EvidenceItem, EvidenceItem]]:
+    if not _POLAR_VERIFY_Q_RE.search(query or ""):
+        return []
+    from .l1_channels import bilingual_tokens
+
+    q_toks = {t for t in bilingual_tokens(query) if len(t) >= 3 and t not in _CONTRADICTION_STOPWORDS}
+    if not q_toks:
+        return []
+    neg_items, pos_items = [], []
+    for it in items:
+        ut = (it.user_text or "").strip()
+        if not ut:
+            continue
+        toks = {t for t in bilingual_tokens(ut) if len(t) >= 3 and t not in _CONTRADICTION_STOPWORDS}
+        q_ov = toks & q_toks
+        if not q_ov:
+            continue
+        if _NEG_CLAIM_RE.search(ut):
+            neg_items.append((it, toks, q_ov))
+        else:
+            pos_items.append((it, toks, q_ov))
+    neg_items.sort(key=lambda x: (-len(x[2]), x[0].turn or 0))
+    pairs: list[tuple[EvidenceItem, EvidenceItem]] = []
+    used_neg: set[str] = set()
+    for nit, ntoks, nq in neg_items:
+        if nit.span.root_id in used_neg:
+            continue
+        best = None
+        best_sc = 0
+        for pit, ptoks, pq in pos_items:
+            if pit.span.root_id == nit.span.root_id:
+                continue
+            shared = ntoks & ptoks
+            q_shared = nq & pq
+            if len(q_shared) >= 1 and len(shared) >= 2:
+                sc = len(q_shared) * 5 + len(shared)
+                if sc > best_sc:
+                    best_sc = sc
+                    best = pit
+        if best is not None:
+            a, b = sorted((best, nit), key=lambda x: (x.timestamp or "", x.turn or 0))
+            pairs.append((a, b))
+            used_neg.add(nit.span.root_id)
+    return pairs[:2]
+
+
 def commit_and_render(
     view: AuthorizedView,
     plan: PackingPlan,
@@ -369,6 +435,22 @@ def commit_and_render(
             commit_ok=False,
             commit_reject_reason=trace.commit_reject_reason,
         )
+
+    if plan.p1_primary:
+        cpairs = _detect_self_contradictions(plan.p1_primary, view.query)
+        if cpairs:
+            clines = ["[Potential Self-Contradiction Detected (Compare EARLIER vs LATER)]"]
+            for a, b in cpairs:
+                clines.append(
+                    f"- EARLIER ({(a.timestamp or '')[:10]} | Turn #{a.turn}): \"{(a.user_text or '').strip()[:130]}\""
+                )
+                clines.append(
+                    f"- LATER   ({(b.timestamp or '')[:10]} | Turn #{b.turn}): \"{(b.user_text or '').strip()[:130]}\""
+                )
+            cand = text + "\n\n" + "\n".join(clines)
+            cand_tok = count_tokens(cand)
+            if cand_tok <= view.profile.total_budget:
+                text, tok = cand, cand_tok
 
     trace = StageTrace(
         request_id=view.request_id,

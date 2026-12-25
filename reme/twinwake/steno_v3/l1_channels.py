@@ -273,12 +273,16 @@ def build_dialogue_channel(
     pair_enabled = view.profile.enable_dialogue_pairing
 
     selected_indices = list(ranked_all[:max_pool])
-    if include_record_ids:
-        seen_idx = set(selected_indices)
-        for idx in ranked_all[max_pool:]:
-            if records[idx].record_id in include_record_ids and idx not in seen_idx:
-                selected_indices.append(idx)
-                seen_idx.add(idx)
+    seen_idx = set(selected_indices)
+    for idx in ranked_all[max_pool:]:
+        rec_extra = records[idx].extra
+        if (
+            (include_record_ids and records[idx].record_id in include_record_ids)
+            or rec_extra.get("is_neighbor")
+            or rec_extra.get("is_recent")
+        ) and idx not in seen_idx:
+            selected_indices.append(idx)
+            seen_idx.add(idx)
 
     for idx in selected_indices:
         rec = records[idx]
@@ -372,7 +376,12 @@ def build_verbatim_channel(
     if not view.profile.enable_verbatim_channel or view.scoped_filter_active:
         return []
 
-    from .five4_engine import evaluate_clockwork_clue
+    from .five4_engine import (
+        evaluate_clockwork_clue,
+        is_distress_or_venting,
+        match_user_interaction_rule,
+        resolve_dates_v3,
+    )
 
     all_records = view.records
     if not all_records:
@@ -380,24 +389,33 @@ def build_verbatim_channel(
 
     bm25_all = list(precomputed_bm25) if precomputed_bm25 is not None else _bm25f_scores(view.query, all_records)
     q_dates = set(_DATE_TOKEN_RE.findall(view.query or ""))
+    query_target_dates = resolve_dates_v3(view.query or "", view.now)
+    suppress_due = is_distress_or_venting(view.query or "")
     head_targets: set[str] = set()
     for heads in (head_map or {}).values():
         head_targets.update(heads)
 
     items: list[EvidenceItem] = []
     for rec, sc in zip(all_records, bm25_all):
-        if not rec.user_text:
+        if not (rec.user_text or rec.assistant_text):
             continue
         st = (status_map or {}).get(rec.record_id)
         sup_ids = tuple(dict.fromkeys((*rec.supersedes_ids, *((supersedes_map or {}).get(rec.record_id, ())))))
         has_five4 = bool(rec.extra.get("five4_op") or rec.extra.get("five4_item") or rec.extra.get("five4_target"))
-        date_clue = evaluate_clockwork_clue(rec, now_dt=view.now, status=st)
-        date_hit = bool(q_dates and any(d in rec.user_text or (rec.timestamp and d in rec.timestamp) for d in q_dates))
+        date_clue = evaluate_clockwork_clue(
+            rec,
+            now_dt=view.now,
+            status=st,
+            query_target_dates=query_target_dates,
+            suppress_due_for_empathy=suppress_due,
+        )
+        rule_hit = match_user_interaction_rule(rec, view.query or "")
+        date_hit = bool(q_dates and any(d in (rec.user_text or "") or (rec.timestamp and d in rec.timestamp) for d in q_dates))
         is_update = bool(sup_ids or has_five4 or rec.record_id in head_targets)
 
         # Precision-only gate: Ch2 Verbatim fires ONLY on verified Five4/update/head-resolution,
-        # active Clockwork due-date clues, or explicit query date hits (NEVER floods on generic BM25 overlap).
-        if not (is_update or date_clue or date_hit):
+        # active Clockwork due-date clues, user interaction rules, or explicit query date hits.
+        if not (is_update or date_clue or rule_hit or date_hit):
             continue
 
         boost = 0.0
@@ -405,6 +423,8 @@ def build_verbatim_channel(
             boost += 0.25
         if date_hit or date_clue:
             boost += 0.20
+        if rule_hit:
+            boost += 0.35
 
         anchors: list[str] = list(sup_ids)
         target = str(rec.extra.get("five4_target") or "").strip()
@@ -413,14 +433,15 @@ def build_verbatim_channel(
 
         group_id = f"f4grp:{rec.record_id}" if (date_clue or anchors) else None
         vid = f"v54:{rec.record_id}"
+        vtext = rec.user_text if rec.user_text else f"助手：{rec.assistant_text}"
         items.append(
             EvidenceItem(
                 item_id=vid,
                 channel=ChannelKind.VERBATIM,
                 span=_make_span(rec),
-                text=rec.user_text,
+                text=vtext,
                 user_text=rec.user_text,
-                assistant_text="",
+                assistant_text="" if rec.user_text else rec.assistant_text,
                 session_id=rec.session_id,
                 turn=rec.turn,
                 timestamp=rec.timestamp,
@@ -444,6 +465,43 @@ def build_verbatim_channel(
         )
 
     items.sort(key=lambda it: (-it.score, it.turn if it.turn is not None else -1, it.item_id))
+    # Enforce max_date_clues=2 cap (prioritize explicit query-date conflicts & newest due items)
+    # so conversational chitchat / restraint turns are never flooded with 【今日事项线索】.
+    clue_indices = [i for i, it in enumerate(items) if it.date_clue_text]
+    if len(clue_indices) > 2:
+        clue_indices.sort(
+            key=lambda i: (
+                0 if "日程冲突线索" in items[i].date_clue_text else 1,
+                -(items[i].turn if items[i].turn is not None else -1),
+                -items[i].score,
+            )
+        )
+        keep_clue = set(clue_indices[:2])
+        for i in clue_indices[2:]:
+            it = items[i]
+            items[i] = EvidenceItem(
+                item_id=it.item_id,
+                channel=it.channel,
+                span=it.span,
+                text=it.text,
+                user_text=it.user_text,
+                assistant_text=it.assistant_text,
+                session_id=it.session_id,
+                turn=it.turn,
+                timestamp=it.timestamp,
+                known_at=it.known_at,
+                score=it.score,
+                entity_keys=it.entity_keys,
+                supersedes_ids=it.supersedes_ids,
+                anchor_ids=it.anchor_ids,
+                atomic_group_id=it.atomic_group_id if it.anchor_ids else None,
+                date_clue_text="",
+                date_clue_sources=(),
+                embedding=it.embedding,
+                allow_assistant_compress=it.allow_assistant_compress,
+                is_daily_index=it.is_daily_index,
+                metadata=it.metadata,
+            )
     return items[:28]
 
 

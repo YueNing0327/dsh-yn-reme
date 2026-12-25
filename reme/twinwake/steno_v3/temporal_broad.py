@@ -36,8 +36,17 @@ _EVENT_UPDATE_RE = re.compile(
 
 from .l1_channels import _BROAD_SUMMARY_RE
 
+_EXPLICIT_ORDER_RE = re.compile(
+    r"(?:按时间顺序|时间顺序|排一下|排个序|哪个先发生|哪个后发生|先后顺序|"
+    r"\bchronological\s+order\b|\border\s+of\s+events\b)",
+    re.IGNORECASE,
+)
+
+
 def is_temporal_order_query(query: str) -> bool:
     q = query or ""
+    if _EXPLICIT_ORDER_RE.search(q):
+        return True
     if _BROAD_SUMMARY_RE.search(q):
         return False
     return bool(_TEMPORAL_ORDER_QUERY_RE.search(q))
