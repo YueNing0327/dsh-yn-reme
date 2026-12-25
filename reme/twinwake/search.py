@@ -19,6 +19,12 @@ from .nextgen_v12.v12_bridge import (
     is_v12_retrieval_enabled,
     run_v12_retrieval_bridge,
 )
+from .steno_v3 import PipelineProfile, TOTAL_BUDGET
+from .steno_v3.reme_adapter import (
+    is_steno_v3_enabled,
+    run_reme_multi_with_steno_v3,
+    run_reme_with_steno_v3,
+)
 from .projection import (
     Evidence,
     _raw,
@@ -487,6 +493,250 @@ async def run_search(step, query, search_filter, limit, min_score, tool_context_
     return await _run(step, query, search_filter, limit, min_score, tool_context_id, settings)
 
 
+def _context_get(ctx, key, default=None):
+    if ctx is None:
+        return default
+    getter = getattr(ctx, "get", None)
+    if callable(getter):
+        try:
+            val = getter(key, default)
+            return default if val is None else val
+        except TypeError:
+            val = getter(key)
+            return default if val is None else val
+    return getattr(ctx, key, default)
+
+
+async def _run_steno_v3_branch(
+    *,
+    step,
+    query,
+    search_filter,
+    limit,
+    min_score,
+    tool_context_id,
+    settings,
+    now,
+    evidence,
+    vector,
+    keyword,
+    fused,
+    scored,
+    eligible,
+    cap,
+    candidate_ids,
+    card,
+    details,
+    hybrid,
+    request_id,
+    prepare_ms,
+    total_start,
+    snapshot_meta,
+):
+    """Thin Steno v3.2.1 adapter branch (zero LLMSelector calls, strict <=4,500 tok cap, fail-closed L4 gate)."""
+    steno_evidence = {key: evidence[key] for key in eligible if key in evidence} if min_score > 0 else evidence
+    budget_cap = min(BUDGET, TOTAL_BUDGET)
+    profile = PipelineProfile(
+        total_budget=budget_cap,
+        max_primary=max(1, min(limit, _MAX_SELECTED)),
+    )
+    vis = settings.visibility
+    allowed_paths = vis.paths if vis is not None else None
+    cutoff_turn = vis.cutoff_turn if vis is not None else None
+    revoked_ids = getattr(settings, "revoked_ids", None) or _context_get(step.context, "revoked_ids")
+    live_auth_checker = getattr(settings, "live_auth_checker", None) or _context_get(step.context, "live_auth_checker")
+    scoped_filter_active = bool(search_filter or min_score > 0 or tool_context_id)
+
+    vec_scores = {c.id: float(c.score) for c in vector if c.id in steno_evidence} or None
+    ext_scores = {c.id: float(c.score) for c in fused if c.id in steno_evidence} or None
+    q_vec = None
+    if steno_evidence:
+        get_q_emb = getattr(step.file_store, "_get_query_embedding", None)
+        if callable(get_q_emb):
+            try:
+                q_vec = await get_q_emb(query)
+            except Exception:
+                q_vec = None
+
+    raw_queries = _context_get(step.context, "queries")
+    active_queries = (
+        [q.strip() for q in raw_queries if isinstance(q, str) and q.strip()]
+        if isinstance(raw_queries, (list, tuple))
+        else []
+    )
+    multi_mode = len(active_queries) >= 2
+
+    if multi_mode:
+        n_q = len(active_queries)
+        receipt = await asyncio.to_thread(
+            run_reme_multi_with_steno_v3,
+            queries=active_queries,
+            evidence_map=steno_evidence,
+            original_query=query,
+            now=now,
+            cutoff_turn=cutoff_turn,
+            allowed_paths=allowed_paths,
+            revoked_ids=revoked_ids,
+            scoped_filter_active=scoped_filter_active,
+            live_auth_checker=live_auth_checker,
+            profile=profile,
+            query_embeddings=[q_vec] * n_q if q_vec is not None else None,
+            precomputed_vec_scores_list=[vec_scores] * n_q if vec_scores is not None else None,
+            external_rank_scores_list=[ext_scores] * n_q if ext_scores is not None else None,
+            request_id=request_id,
+        )
+    else:
+        receipt = await asyncio.to_thread(
+            run_reme_with_steno_v3,
+            query=active_queries[0] if len(active_queries) == 1 else query,
+            evidence_map=steno_evidence,
+            now=now,
+            cutoff_turn=cutoff_turn,
+            allowed_paths=allowed_paths,
+            revoked_ids=revoked_ids,
+            scoped_filter_active=scoped_filter_active,
+            live_auth_checker=live_auth_checker,
+            profile=profile,
+            query_embedding=q_vec,
+            precomputed_vec_scores=vec_scores,
+            external_rank_scores=ext_scores,
+            request_id=request_id,
+        )
+
+    commit_ok = bool(receipt.commit_ok and receipt.final_tokens <= budget_cap)
+    reject_reason = receipt.commit_reject_reason
+    if receipt.commit_ok and receipt.final_tokens > budget_cap:
+        reject_reason = f"hard_budget_exceeded:{receipt.final_tokens}>{budget_cap}"
+
+    if commit_ok:
+        primary_ids = list(
+            dict.fromkeys(
+                it.span.root_id for it in receipt.plan.p1_primary if it.span.root_id in evidence
+            )
+        )
+        supp_items = (
+            *receipt.plan.p1_anchored,
+            *receipt.plan.p2_verbatim,
+            *receipt.plan.p2_events,
+            *receipt.plan.p2_broad,
+            *receipt.plan.p3_neighbors,
+            *receipt.plan.p3_recent,
+        )
+        supplemental_ids = list(
+            dict.fromkeys(
+                it.span.root_id
+                for it in supp_items
+                if it.span.root_id in evidence and it.span.root_id not in primary_ids
+            )
+        )
+        delivered_ids = primary_ids
+        answer_text = receipt.text
+    else:
+        primary_ids = []
+        supplemental_ids = []
+        delivered_ids = []
+        answer_text = ""
+
+    steno_trace = {
+        "enabled": True,
+        "engine": "steno_v3",
+        "multi_query": multi_mode,
+        "query_count": len(active_queries) if active_queries else 1,
+        "commit_ok": commit_ok,
+        "commit_reject_reason": reject_reason,
+        "final_tokens": receipt.final_tokens if commit_ok else 0,
+        "budget": budget_cap,
+        "l0_admitted": receipt.trace.l0_admitted,
+        "l0_rejected": dict(receipt.trace.l0_rejected),
+        "l1_channel_counts": dict(receipt.trace.l1_channel_counts),
+        "delivered_spans": len(receipt.trace.delivered_spans) if commit_ok else 0,
+        "elapsed_ms": round(receipt.trace.elapsed_ms, 2),
+    }
+    trace = {
+        "selection_path": "steno_v3" if commit_ok else "steno_v3_rejected",
+        "fallback_reason": None if commit_ok else (reject_reason or "commit_rejected"),
+        "model_called": False,
+        "timing": {
+            "prepare_ms": prepare_ms,
+            "bridge_ms": 0.0,
+            "model_ms": 0.0,
+            "steno_v3_ms": round(receipt.trace.elapsed_ms, 2),
+            "snapshot_cache_hit": snapshot_meta["snapshot_cache_hit"],
+            "bm25_rebuilt": snapshot_meta["bm25_rebuilt"],
+            "total_ms": round((monotonic() - total_start) * 1000.0, 2),
+        },
+        "steno_v3": steno_trace,
+    }
+
+    response = step.context.response
+    response.answer = answer_text
+    if details is not None:
+        _, committed = step._dedupe_tool_context(  # pylint: disable=protected-access
+            [evidence[key].chunk for key in delivered_ids],
+            tool_context_id,
+            len(delivered_ids),
+        )
+        response.metadata["dedup"] = {
+            **details,
+            "skipped_seen": len(scored) - len(eligible),
+            "selected_count": len(primary_ids),
+            "delivered_count": len(delivered_ids),
+            "partial_delivered": [],
+            "seen_after": committed["seen_after"],
+        }
+    if not commit_ok:
+        response.metadata["empty_result"] = {
+            "reason": "commit_rejected",
+            "message": NO_RESULTS_MESSAGE,
+        }
+    elif not delivered_ids and not answer_text.strip():
+        response.metadata["empty_result"] = {
+            "reason": "all_returned" if scored else "no_results",
+            "message": ALL_RETURNED_MESSAGE if scored else NO_RESULTS_MESSAGE,
+        }
+
+    assembly = {
+        "engine": "steno_v3",
+        "tokens": receipt.final_tokens if commit_ok else 0,
+        "budget": budget_cap,
+        "sections": [
+            {"source_id": key, "kind": "hit", "status": "packed"} for key in delivered_ids
+        ] + [
+            {"source_id": key, "kind": "supplemental", "status": "packed"} for key in supplemental_ids
+        ],
+        "runtime_trace": steno_trace,
+    }
+    response.metadata.update(
+        assembly=assembly,
+        runtime_trace=steno_trace,
+        link_expansion={},
+        counts={
+            "vector": len(vector),
+            "keyword": len(keyword),
+            "selected": len(primary_ids),
+            "delivered": len(delivered_ids),
+            "partial": 0,
+            "supplemental": len(supplemental_ids),
+            "returned": len(delivered_ids),
+            "hybrid": hybrid,
+        },
+        results=[
+            scored.get(key, evidence[key].chunk).model_dump(exclude_none=True, exclude={"embedding"})
+            for key in primary_ids
+        ],
+        twinwake={
+            "request_id": request_id,
+            "candidate_capacity": cap,
+            "candidate_source_ids": candidate_ids,
+            "appended_source_ids": [],
+            "selected_source_ids": primary_ids,
+            "card": card,
+            "trace": trace,
+        },
+    )
+    return response
+
+
 async def _run(step, query, search_filter, limit, min_score, tool_context_id, settings):
     total_start = monotonic()
     now = settings.visibility.now if settings.visibility else datetime.now(timezone.utc)
@@ -542,7 +792,61 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
 
     v12_applied = False
     v12_trace = None
-    if is_v12_retrieval_enabled():
+    steno_v3_fallback = False
+    if is_steno_v3_enabled():
+        try:
+            return await _run_steno_v3_branch(
+                step=step,
+                query=query,
+                search_filter=search_filter,
+                limit=limit,
+                min_score=min_score,
+                tool_context_id=tool_context_id,
+                settings=settings,
+                now=now,
+                evidence=evidence,
+                vector=vector,
+                keyword=keyword,
+                fused=fused,
+                scored=scored,
+                eligible=eligible,
+                cap=cap,
+                candidate_ids=candidate_ids,
+                card=card,
+                details=details,
+                hybrid=hybrid,
+                request_id=request_id,
+                prepare_ms=prepare_ms,
+                total_start=total_start,
+                snapshot_meta=snapshot_meta,
+            )
+        except Exception as exc:
+            steno_v3_fallback = True
+            step.logger.warning(
+                "Steno v3 fallback request_id=%s error_type=%s err=%s",
+                request_id,
+                type(exc).__name__,
+                exc,
+            )
+            trace = {
+                "selection_path": "fallback",
+                "fallback_reason": f"steno_v3_error:{type(exc).__name__}",
+                "model_called": False,
+                "timing": {
+                    "prepare_ms": prepare_ms,
+                    "bridge_ms": 0.0,
+                    "model_ms": 0.0,
+                    "snapshot_cache_hit": snapshot_meta["snapshot_cache_hit"],
+                    "bm25_rebuilt": snapshot_meta["bm25_rebuilt"],
+                },
+                "steno_v3": {
+                    "enabled": True,
+                    "fallback": True,
+                    "fallback_reason": f"steno_v3_error:{type(exc).__name__}",
+                },
+            }
+
+    if not steno_v3_fallback and is_v12_retrieval_enabled():
         v12_evidence = (
             {key: evidence[key] for key in eligible if key in evidence}
             if min_score > 0
@@ -588,7 +892,7 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
                 "v12_retrieval": v12_trace,
             }
 
-    if candidate_ids and not v12_applied:
+    if candidate_ids and not v12_applied and not steno_v3_fallback:
         # Reserve slots inside the observed union so R18 has room to admit
         # clue matches while preserving the native leading result window.
         reserve = min(_MAX_APPEND, cap - max_selected) if min_score <= 0 else 0

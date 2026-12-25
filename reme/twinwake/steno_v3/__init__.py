@@ -27,10 +27,18 @@ from .contracts import (
     StageTrace,
 )
 from .pipeline import StenoV3Pipeline, run_steno_v3, run_steno_v3_multi
+from .reme_adapter import (
+    ENV_STENO_V3,
+    evidence_map_to_records,
+    is_steno_v3_enabled,
+    run_reme_multi_with_steno_v3,
+    run_reme_with_steno_v3,
+)
 
 __all__ = [
     "TOTAL_BUDGET",
     "DEFAULT_SUPPLEMENT_FLOOR",
+    "ENV_STENO_V3",
     "ChannelKind",
     "SpanRef",
     "EvidenceItem",
@@ -44,4 +52,8 @@ __all__ = [
     "StenoV3Pipeline",
     "run_steno_v3",
     "run_steno_v3_multi",
+    "is_steno_v3_enabled",
+    "evidence_map_to_records",
+    "run_reme_with_steno_v3",
+    "run_reme_multi_with_steno_v3",
 ]

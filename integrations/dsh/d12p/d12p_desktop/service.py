@@ -5,6 +5,7 @@ import asyncio
 from contextvars import ContextVar
 from datetime import datetime
 from functools import wraps
+import os
 from pathlib import Path
 from threading import Lock
 from time import monotonic
@@ -17,8 +18,14 @@ from .packet import read_packet
 _ACTIVE = ContextVar("authorized_desktop_retrieval", default=None)
 _INSTALL = Lock()
 _LIMIT = 4500
+_ENV_STENO_V3 = "REME_STENO_V3"
 _SCOPED = ("search_filter","tags","start_date","end_date","_search_scope",
            "tool_context_id","strict_date_filter","min_score","max_search_calls")
+
+
+def _steno_v3_enabled() -> bool:
+    """Return True iff REME_STENO_V3 is explicitly set to '1' (default OFF / '0')."""
+    return os.getenv(_ENV_STENO_V3, "0").strip() == "1"
 
 
 def _capture_native(search):
@@ -37,8 +44,11 @@ def _capture_native(search):
                 evidence,vector,keyword,_,_=result
                 if slot["query"]!=query or Path(step.workspace_path).resolve()!=slot["root"]:
                     return result
-                slot["native"]=dict(paths={k:row.source["path"] for k,row in evidence.items()},
-                                    vector=[r.id for r in vector],keyword=[r.id for r in keyword])
+                native_slot = dict(paths={k:row.source["path"] for k,row in evidence.items()},
+                                   vector=[r.id for r in vector],keyword=[r.id for r in keyword])
+                if _steno_v3_enabled():
+                    native_slot["evidence"] = dict(evidence)
+                slot["native"] = native_slot
             except (KeyError,TypeError,AttributeError,OSError,ValueError):
                 slot.pop("native",None)
         return result
@@ -140,6 +150,98 @@ class DesktopReader:
             if self._owns:
                 self.provider.close()
 
+    def _enrich_steno_v3(self, slot, native, meta, view, trace, deadline):
+        """Thin Steno v3.2.1 path: single <=4,500-tok packet over evidence + Five4 turns with L4 live revocation."""
+        from reme.twinwake.steno_v3 import PipelineProfile
+        from reme.twinwake.steno_v3.l4_renderer import count_tokens as steno_count_tokens
+        from reme.twinwake.steno_v3.reme_adapter import (
+            run_reme_multi_with_steno_v3,
+            run_reme_with_steno_v3,
+        )
+
+        before = steno_count_tokens(native)
+        evidence_map = trace.get("evidence") or {}
+        ext_scores: dict[str, float] = {}
+        rank_pool = list(
+            dict.fromkeys(
+                [
+                    *(meta.get("selected_source_ids") or ()),
+                    *(meta.get("candidate_source_ids") or ()),
+                    *(trace.get("vector") or ()),
+                    *(trace.get("keyword") or ()),
+                ]
+            )
+        )
+        n_pool = len(rank_pool)
+        for idx, cid in enumerate(rank_pool):
+            if cid in evidence_map:
+                ext_scores[cid] = float(n_pool - idx)
+
+        def _live_auth(_root_id: str, _path: str, _source_version: str) -> bool:
+            try:
+                view.check(self.authorize)
+                return True
+            except Exception:
+                return False
+
+        profile = PipelineProfile(total_budget=_LIMIT)
+        raw_queries = slot.get("queries")
+        active_queries = (
+            [q.strip() for q in raw_queries if isinstance(q, str) and q.strip()]
+            if isinstance(raw_queries, (list, tuple))
+            else []
+        )
+        view.check(self.authorize)
+        if len(active_queries) >= 2:
+            n_q = len(active_queries)
+            res = run_reme_multi_with_steno_v3(
+                queries=active_queries,
+                evidence_map=evidence_map,
+                original_query=slot["query"],
+                five4_turns=view.turns,
+                now=slot["now"],
+                domain=self.domain,
+                live_auth_checker=_live_auth,
+                profile=profile,
+                external_rank_scores_list=[ext_scores] * n_q if ext_scores else None,
+            )
+        else:
+            res = run_reme_with_steno_v3(
+                query=active_queries[0] if len(active_queries) == 1 else slot["query"],
+                evidence_map=evidence_map,
+                five4_turns=view.turns,
+                now=slot["now"],
+                domain=self.domain,
+                live_auth_checker=_live_auth,
+                profile=profile,
+                external_rank_scores=ext_scores or None,
+            )
+
+        view.check(self.authorize)
+        if monotonic() >= deadline:
+            return native, {"status": "deadline", "engine": "steno_v3"}
+        if not res.commit_ok or steno_count_tokens(res.text) > _LIMIT:
+            return native, {
+                "status": "original_retained",
+                "engine": "steno_v3",
+                "commit_ok": False,
+                "fallback": res.commit_reject_reason or "commit_rejected",
+            }
+        receipt = dict(
+            status="applied" if res.text != native else "unchanged",
+            engine="steno_v3",
+            arm="steno_v3",
+            multi_query=len(active_queries) >= 2,
+            commit_ok=True,
+            sources=len(view.turns),
+            l0_admitted=res.trace.l0_admitted,
+            l0_rejected=len(res.trace.l0_rejected),
+            delivered_spans=len(res.trace.delivered_spans),
+            tokens_before=before,
+            tokens_after=res.final_tokens,
+        )
+        return res.text, receipt
+
     def enrich(self, slot, native, meta, deadline):
         if not self._lock.acquire(blocking=False):
             return native,{"status":"busy"}
@@ -155,6 +257,8 @@ class DesktopReader:
             self._last=key
             if not view.turns:
                 return native,{"status":"no_authorized_originals"}
+            if _steno_v3_enabled():
+                return self._enrich_steno_v3(slot, native, meta, view, trace, deadline)
             before=count_tokens(native)
             budget=_LIMIT-before
             if budget<100:
@@ -225,6 +329,10 @@ def install_reader(app, *, domain, memory_root, authorize, provider, timeout):
                 return await native(context)
             started=monotonic()
             slot=dict(context=context,query=question.strip(),now=datetime.now(tz),root=root)
+            if _steno_v3_enabled():
+                raw_queries=context.get("queries")
+                if isinstance(raw_queries,(list,tuple)):
+                    slot["queries"]=list(raw_queries)
             token=_ACTIVE.set(slot)
             try:
                 response=await native(context)
