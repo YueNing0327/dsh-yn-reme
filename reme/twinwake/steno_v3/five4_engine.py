@@ -246,22 +246,34 @@ def build_links_and_status(
         key=lambda r: (r.timestamp or "", r.turn if r.turn is not None else 0, r.record_id),
     )
     by_id = {r.record_id: r for r in ordered}
+    by_path: dict[str, list[str]] = defaultdict(list)
+    for r in ordered:
+        if r.path:
+            by_path[r.path].append(r.record_id)
     supersedes_map: dict[str, list[str]] = defaultdict(list)
     superseded_by: dict[str, list[str]] = defaultdict(list)
     status_map: dict[str, str] = {}
 
-    # 1. Explicit supersedes_ids & five4_target links
+    # 1. Explicit supersedes_ids & five4_target links (matches record_id or normalized path)
     for rec in ordered:
         targets: list[str] = list(rec.supersedes_ids)
         f4_target = str(rec.extra.get("five4_target") or "").strip()
         if f4_target and f4_target not in targets:
             targets.append(f4_target)
-        for old_id in targets:
-            if old_id in by_id and old_id != rec.record_id:
-                if old_id not in supersedes_map[rec.record_id]:
-                    supersedes_map[rec.record_id].append(old_id)
-                if rec.record_id not in superseded_by[old_id]:
-                    superseded_by[old_id].append(rec.record_id)
+        for raw_target in targets:
+            resolved_ids: list[str] = []
+            if raw_target in by_id:
+                resolved_ids.append(raw_target)
+            else:
+                norm_t = raw_target.replace("\\", "/").strip()
+                if norm_t in by_path:
+                    resolved_ids.extend(by_path[norm_t])
+            for old_id in resolved_ids:
+                if old_id != rec.record_id:
+                    if old_id not in supersedes_map[rec.record_id]:
+                        supersedes_map[rec.record_id].append(old_id)
+                    if rec.record_id not in superseded_by[old_id]:
+                        superseded_by[old_id].append(rec.record_id)
 
     # 2. Implicit same-topic update/cancel chain (chronological order, same five4_item or entity_key)
     last_by_topic: dict[str, str] = {}
@@ -270,7 +282,7 @@ def build_links_and_status(
         txt = rec.user_text or rec.raw_text
         op = str(rec.extra.get("five4_op") or "").strip().lower()
         is_cancel = op in ("cancel", "delete", "retract", "done", "complete") or bool(_CANCEL_RE.search(txt))
-        is_update = op in ("update", "replace", "reschedule") or bool(_RESCHEDULE_RE.search(txt))
+        is_update = op in ("update", "replace", "reschedule", "correct", "correction") or bool(_RESCHEDULE_RE.search(txt))
         if topic and topic in last_by_topic and (is_update or is_cancel):
             prev_id = last_by_topic[topic]
             if prev_id != rec.record_id:

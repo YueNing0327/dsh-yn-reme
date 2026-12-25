@@ -851,6 +851,10 @@ jobs:
         metadata:
           type: object
           description: "Optional extra frontmatter fields (md only)."
+        create_only:
+          type: boolean
+          description: "When true, atomically refuse to overwrite an existing file."
+          default: false
       required:
         - path
         - name
@@ -858,6 +862,36 @@ jobs:
         - content
     steps:
       - backend: write_step
+
+  write_create_only:
+    backend: base
+    description: "Create a new markdown summary file with name/description frontmatter (server-enforced create-only; atomically refuses overwriting existing files)."
+    parameters:
+      type: object
+      properties:
+        path:
+          type: string
+          description: "workspace-relative path; markdown only"
+        name:
+          type: string
+          description: "frontmatter name"
+        description:
+          type: string
+          description: "frontmatter description"
+        content:
+          type: string
+          description: "body"
+        metadata:
+          type: object
+          description: "Optional extra frontmatter fields (e.g. supersedes_ids, five4_op, five4_item, five4_target, event_type, date_clue_text)."
+      required:
+        - path
+        - name
+        - description
+        - content
+    steps:
+      - backend: write_step
+        force_create_only: true
 
   save:
     backend: base

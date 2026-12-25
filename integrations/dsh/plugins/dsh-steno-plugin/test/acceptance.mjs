@@ -285,8 +285,19 @@ await runCase('steno_search: multi-query queries[] deduplicates, preserves q_0, 
   assert.equal(trunc.queries[1].length, 40);
 });
 
-// 7. steno_list / steno_load / steno_write contracts + path traversal guard + enableWriteTools switch
-await runCase('file-tools: steno_list, steno_load, steno_write contracts & path traversal guards', async () => {
+// 7. steno_list / steno_load / steno_write (create-only /write_create_only, zero /save) + path traversal guards
+await runCase('file-tools: steno_list, steno_load, steno_write create-only (/write_create_only, 0 /save) & guards', async () => {
+  // Static assertion: ZERO calls or references to /save inside dsh-steno-plugin/package/
+  const packageFiles = walkFiles(PACKAGE_DIR);
+  for (const file of packageFiles) {
+    const content = readFileSync(file, 'utf8');
+    assert.equal(
+      /\/save\b|request\s*\(\s*['"]save['"]/i.test(content),
+      false,
+      `Forbidden /save reference found in ${file}`,
+    );
+  }
+
   const calls = [];
   const fetchImpl = async (url, init) => {
     const body = JSON.parse(init.body);
@@ -317,12 +328,12 @@ await runCase('file-tools: steno_list, steno_load, steno_write contracts & path 
         },
       };
     }
-    if (url.endsWith('/write') || url.endsWith('/save')) {
+    if (url.endsWith('/write_create_only')) {
       return {
         ok: true,
         status: 200,
         async json() {
-          return { success: true, answer: `ok:${url.split('/').pop()}:${body.path}`, metadata: {} };
+          return { success: true, answer: `ok:write_create_only:${body.path}`, metadata: {} };
         },
       };
     }
@@ -347,47 +358,51 @@ await runCase('file-tools: steno_list, steno_load, steno_write contracts & path 
   assert.equal(calls[1].url, 'http://127.0.0.1:3457/load');
   assert.deepEqual(calls[1].body, { path: 'digest/preferences.md' });
 
-  // steno_write -> structured markdown /write when name + description provided
+  // steno_write -> create-only /write_create_only with full metadata passthrough
   const writeTool = registeredTools.get(TOOL_STENO_WRITE);
+  assert.equal(writeTool.parameters.name.required, true);
+  assert.equal(writeTool.parameters.description.required, true);
+  assert.equal('expected_mtime' in writeTool.parameters, false);
+
+  const correctionMeta = {
+    supersedes_ids: ['digest/summary-v1.md'],
+    five4_op: 'correct',
+    five4_target: 'digest/summary-v1.md',
+    five4_item: 'budget',
+    event_type: 'correction',
+    date_clue_text: '[2026-12-25] Budget updated',
+  };
   const written = await writeTool.execute(
     {
-      path: 'digest/summary.md',
-      name: 'Summary',
-      description: 'Project summary note',
-      content: 'Body text',
-      metadata: { tags: ['steno'] },
+      path: 'digest/summary-v2.md',
+      name: 'Summary v2',
+      description: 'Corrected project summary note',
+      content: 'Updated budget is 150,000 CNY.',
+      metadata: correctionMeta,
     },
     {},
   );
-  assert.equal(written, 'ok:write:digest/summary.md');
-  assert.equal(calls[2].url, 'http://127.0.0.1:3457/write');
+  assert.equal(written, 'ok:write_create_only:digest/summary-v2.md');
+  assert.equal(calls[2].url, 'http://127.0.0.1:3457/write_create_only');
   assert.deepEqual(calls[2].body, {
-    path: 'digest/summary.md',
-    name: 'Summary',
-    description: 'Project summary note',
-    content: 'Body text',
-    metadata: { tags: ['steno'] },
+    path: 'digest/summary-v2.md',
+    name: 'Summary v2',
+    description: 'Corrected project summary note',
+    content: 'Updated budget is 150,000 CNY.',
+    metadata: correctionMeta,
   });
 
-  // steno_write -> verbatim /save when name/description omitted
-  const saved = await writeTool.execute(
-    {
-      path: 'digest/summary.md',
-      content: 'Updated body',
-      expected_mtime: '2026-12-25T08:00:00Z',
-    },
+  // Missing name/description or non-markdown extension must be rejected locally (must NEVER hit /save or HTTP)
+  const callsBeforeValidation = calls.length;
+  const missingMetaErr = await writeTool.execute({ path: 'digest/summary.md', content: 'No frontmatter' }, {});
+  assert.match(missingMetaErr, /^Error:/);
+  const nonMdErr = await writeTool.execute(
+    { path: 'digest/plain.txt', name: 'Plain', description: 'Non-md', content: 'x' },
     {},
   );
-  assert.equal(saved, 'ok:save:digest/summary.md');
-  assert.equal(calls[3].url, 'http://127.0.0.1:3457/save');
-  assert.deepEqual(calls[3].body, {
-    path: 'digest/summary.md',
-    content: 'Updated body',
-    expected_mtime: '2026-12-25T08:00:00Z',
-  });
+  assert.match(nonMdErr, /^Error:/);
 
   // Path traversal & dangerous extension blocking (must NEVER hit fetch)
-  const callsBeforeGuard = calls.length;
   for (const badPath of [
     '../secret.md',
     'digest/../../etc/passwd.md',
@@ -398,13 +413,16 @@ await runCase('file-tools: steno_list, steno_load, steno_write contracts & path 
   ]) {
     const loadErr = await loadTool.execute({ path: badPath }, {});
     assert.match(loadErr, /^Error:/, `steno_load should reject ${badPath}`);
-    const writeErr = await writeTool.execute({ path: badPath, content: 'x' }, {});
+    const writeErr = await writeTool.execute(
+      { path: badPath, name: 'Bad', description: 'Bad', content: 'x' },
+      {},
+    );
     assert.match(writeErr, /^Error:/, `steno_write should reject ${badPath}`);
   }
   const listTraversalErr = await listTool.execute({ path: '../outside' }, {});
   assert.match(listTraversalErr, /^Error:/);
   assert.throws(() => sanitizeRelativePath('a/./b.md'));
-  assert.equal(calls.length, callsBeforeGuard, 'Blocked paths must never issue HTTP requests');
+  assert.equal(calls.length, callsBeforeValidation, 'Blocked paths and invalid write calls must never issue HTTP requests');
 
   // enableWriteTools: false removes steno_write
   const roMock = createMockCtx();
@@ -762,6 +780,122 @@ await runCase('steno_find: real local HTTP /list+/load multi-file keyword match,
         entry.path === '/list' || entry.path === '/load',
         `Unexpected endpoint called by steno_find: ${entry.path}`,
       );
+    }
+  } finally {
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+// 12. Real local HTTP server E2E for steno_write (/write_create_only, metadata passthrough, 409/already_exists)
+await runCase('steno_write: real local HTTP /write_create_only E2E, metadata passthrough, 409/already_exists non-overwrite', async () => {
+  const store = new Map();
+  const httpLog = [];
+
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const urlPath = req.url || '/';
+      let body = {};
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+      } catch {
+        body = {};
+      }
+      httpLog.push({ method: req.method, path: urlPath, body });
+      res.setHeader('Content-Type', 'application/json');
+
+      if (urlPath === '/write_create_only') {
+        const target = body.path;
+        if (store.has(target)) {
+          res.statusCode = 409;
+          res.end(
+            JSON.stringify({
+              success: false,
+              answer: `Error: file already exists: ${target} (create-only mode forbids overwriting)`,
+              metadata: { error_code: 'already_exists', path: target },
+            }),
+          );
+          return;
+        }
+        store.set(target, body);
+        res.statusCode = 200;
+        res.end(
+          JSON.stringify({
+            success: true,
+            answer: `Wrote ${target} (${String(body.content || '').length} bytes)`,
+            metadata: { path: target },
+          }),
+        );
+        return;
+      }
+
+      res.statusCode = 403;
+      res.end(JSON.stringify({ success: false, detail: `forbidden endpoint: ${urlPath}` }));
+    });
+  });
+
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const { port } = server.address();
+  const endpoint = `http://127.0.0.1:${port}`;
+
+  try {
+    const { ctx, registeredTools } = createMockCtx();
+    await apply(ctx, { endpoint, hotEnabled: false }, { env: {} });
+    const writeTool = registeredTools.get(TOOL_STENO_WRITE);
+
+    // 12a. First write succeeds
+    const r1 = await writeTool.execute(
+      {
+        path: 'notes/v1.md',
+        name: 'Budget v1',
+        description: 'Initial budget',
+        content: 'Budget is 100k.',
+      },
+      {},
+    );
+    assert.ok(r1.includes('Wrote notes/v1.md'), `Unexpected r1: ${r1}`);
+    assert.equal(store.get('notes/v1.md').content, 'Budget is 100k.');
+
+    // 12b. Duplicate write receives 409 / already_exists -> clean error, original untouched
+    const rDup = await writeTool.execute(
+      {
+        path: 'notes/v1.md',
+        name: 'Budget v1 overwrite',
+        description: 'Overwrite attempt',
+        content: 'Tampered 999k.',
+      },
+      {},
+    );
+    assert.match(rDup, /Steno write failed:.*already exists/i);
+    assert.equal(store.get('notes/v1.md').content, 'Budget is 100k.', 'Duplicate write must not overwrite existing file');
+
+    // 12c. Follow-up correction summary at new path passes full metadata cleanly
+    const meta = {
+      supersedes_ids: ['notes/v1.md'],
+      five4_op: 'correct',
+      five4_target: 'notes/v1.md',
+      five4_item: 'budget',
+      event_type: 'correction',
+    };
+    const r2 = await writeTool.execute(
+      {
+        path: 'notes/v2.md',
+        name: 'Budget v2',
+        description: 'Corrected budget',
+        content: 'Budget corrected to 150k.',
+        metadata: meta,
+      },
+      {},
+    );
+    assert.ok(r2.includes('Wrote notes/v2.md'), `Unexpected r2: ${r2}`);
+    assert.deepEqual(store.get('notes/v2.md').metadata, meta);
+    assert.equal(store.get('notes/v1.md').content, 'Budget is 100k.');
+
+    // 12d. Every HTTP call hit ONLY /write_create_only (zero /save or /write)
+    assert.equal(httpLog.length, 3);
+    for (const entry of httpLog) {
+      assert.equal(entry.path, '/write_create_only');
     }
   } finally {
     await new Promise(resolveClose => server.close(resolveClose));

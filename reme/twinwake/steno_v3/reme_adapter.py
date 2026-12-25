@@ -43,6 +43,37 @@ def _coerce_embedding(raw: Any) -> tuple[float, ...] | None:
     return tuple(out)
 
 
+def _coerce_str_tuple(*values: Any) -> tuple[str, ...]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for val in values:
+        if val is None or isinstance(val, bool):
+            continue
+        if isinstance(val, str):
+            s = val.strip()
+            if s and s not in seen:
+                seen.add(s)
+                out.append(s)
+        elif isinstance(val, (list, tuple, set)):
+            for item in val:
+                if item is None or isinstance(item, bool):
+                    continue
+                s = str(item).strip()
+                if s and s not in seen:
+                    seen.add(s)
+                    out.append(s)
+    return tuple(out)
+
+
+def _first_present(primary: Mapping[str, Any], secondary: Mapping[str, Any], *keys: str) -> Any:
+    for mapping in (primary, secondary):
+        for key in keys:
+            val = mapping.get(key)
+            if val is not None and val != "":
+                return val
+    return None
+
+
 def evidence_map_to_records(
     evidence_map: Mapping[str, Any],
     *,
@@ -57,6 +88,8 @@ def evidence_map_to_records(
 
     for eid, ev in evidence_map.items():
         source = getattr(ev, "source", None) or {}
+        if not isinstance(source, Mapping):
+            source = {}
         chunk = getattr(ev, "chunk", None)
         utts = source.get("utterances") or ()
         user_parts = [u.get("text", "") for u in utts if isinstance(u, Mapping) and u.get("speaker") == "user"]
@@ -80,6 +113,41 @@ def evidence_map_to_records(
         if not raw_text:
             raw_text = str(getattr(ev, "body", "") or "").strip()
 
+        supersedes_ids = _coerce_str_tuple(
+            meta.get("supersedes_ids"),
+            meta.get("supersedes"),
+            source.get("supersedes_ids"),
+            source.get("supersedes"),
+        )
+        entity_keys = _coerce_str_tuple(
+            meta.get("entity_keys"),
+            source.get("entity_keys"),
+        )
+
+        extra: dict[str, Any] = {
+            "is_neighbor": str(eid) in nbr_set,
+            "is_recent": str(eid) in rec_set,
+        }
+        five4_op = _first_present(meta, source, "five4_op", "op")
+        five4_item = _first_present(meta, source, "five4_item", "item")
+        five4_target = _first_present(meta, source, "five4_target", "target")
+        event_type = _first_present(meta, source, "event_type")
+        date_clue_text = _first_present(meta, source, "date_clue_text")
+        status_val = _first_present(meta, source, "status")
+
+        if five4_op is not None:
+            extra["five4_op"] = five4_op
+        if five4_item is not None:
+            extra["five4_item"] = five4_item
+        if five4_target is not None:
+            extra["five4_target"] = five4_target
+        if event_type is not None:
+            extra["event_type"] = event_type
+        if date_clue_text is not None:
+            extra["date_clue_text"] = date_clue_text
+        if status_val is not None:
+            extra["status"] = status_val
+
         rec: dict[str, Any] = {
             "id": str(source.get("source_id") or eid),
             "path": str(source.get("path") or (getattr(chunk, "path", "") if chunk is not None else "")),
@@ -93,13 +161,22 @@ def evidence_map_to_records(
             "user": "\n".join(p for p in user_parts if p).strip(),
             "assistant": "\n".join(p for p in asst_parts if p).strip(),
             "text": raw_text,
-            "entity_keys": tuple(meta.get("entity_keys") or ()),
-            "supersedes_ids": tuple(meta.get("supersedes_ids") or ()),
-            "extra": {
-                "is_neighbor": str(eid) in nbr_set,
-                "is_recent": str(eid) in rec_set,
-            },
+            "entity_keys": entity_keys,
+            "supersedes_ids": supersedes_ids,
+            "extra": extra,
         }
+        if five4_op is not None:
+            rec["five4_op"] = five4_op
+        if five4_item is not None:
+            rec["five4_item"] = five4_item
+        if five4_target is not None:
+            rec["five4_target"] = five4_target
+        if event_type is not None:
+            rec["event_type"] = event_type
+        if date_clue_text is not None:
+            rec["date_clue_text"] = date_clue_text
+        if status_val is not None:
+            rec["status"] = status_val
         emb = _coerce_embedding(getattr(chunk, "embedding", None)) if chunk is not None else None
         if emb is not None:
             rec["embedding"] = emb
@@ -107,9 +184,13 @@ def evidence_map_to_records(
 
     for idx, row in enumerate(five4_turns):
         rid = str(row.get("id") or f"five4_{idx}")
-        extra: dict[str, Any] = {}
+        extra = {}
         if row.get("source"):
             extra["source_locator"] = str(row["source"])
+        if row.get("event_type") is not None:
+            extra["event_type"] = row["event_type"]
+        if row.get("status") is not None:
+            extra["status"] = row["status"]
         rec = {
             "id": rid,
             "path": str(row.get("path") or ""),
@@ -123,14 +204,18 @@ def evidence_map_to_records(
             "user": str(row.get("user") or "").strip(),
             "assistant": str(row.get("assistant") or "").strip(),
             "text": str(row.get("text") or row.get("user") or "").strip(),
-            "entity_keys": tuple(row.get("entity_keys") or ()),
-            "supersedes_ids": tuple(row.get("supersedes_ids") or ()),
+            "entity_keys": _coerce_str_tuple(row.get("entity_keys")),
+            "supersedes_ids": _coerce_str_tuple(row.get("supersedes_ids"), row.get("supersedes")),
             "five4_op": row.get("op") or row.get("five4_op"),
             "five4_item": row.get("item") or row.get("five4_item"),
             "five4_target": row.get("target") or row.get("five4_target"),
             "date_clue_text": row.get("date_clue_text") or "",
             "extra": extra,
         }
+        if row.get("event_type") is not None:
+            rec["event_type"] = row["event_type"]
+        if row.get("status") is not None:
+            rec["status"] = row["status"]
         if row.get("source_version"):
             rec["source_version"] = str(row["source_version"])
         records.append(rec)

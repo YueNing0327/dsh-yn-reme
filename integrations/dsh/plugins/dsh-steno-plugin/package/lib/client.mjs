@@ -350,49 +350,37 @@ export class StenoClient {
     };
   }
 
+  /**
+   * Create-only markdown summary writer.
+   * Always invokes server-enforced POST /write_create_only; never overwrites existing files.
+   */
   async writeFile(path, content, options = {}) {
     const config = this.configSource();
     if (typeof content !== 'string') {
       throw new TypeError('content must be a string');
     }
 
-    const hasFrontmatter =
-      typeof options.name === 'string' &&
-      options.name.trim().length > 0 &&
-      typeof options.description === 'string' &&
-      options.description.trim().length > 0;
-
-    const useWriteJob = options.mode === 'write' || (options.mode !== 'save' && hasFrontmatter);
+    const name = typeof options.name === 'string' ? options.name.trim() : '';
+    const description = typeof options.description === 'string' ? options.description.trim() : '';
+    if (!name || !description) {
+      throw new TypeError('name and description are required for create-only markdown summary writes');
+    }
 
     const safePath = sanitizeRelativePath(path, {
       allowEmpty: false,
-      allowedExtensions: useWriteJob ? ALLOWED_MARKDOWN_EXTENSIONS : ALLOWED_TEXT_EXTENSIONS,
+      allowedExtensions: ALLOWED_MARKDOWN_EXTENSIONS,
     });
-
-    if (useWriteJob) {
-      if (!hasFrontmatter) {
-        throw new TypeError('name and description are required when using frontmatter write mode');
-      }
-      const payload = {
-        path: safePath,
-        name: options.name.trim(),
-        description: options.description.trim(),
-        content,
-      };
-      if (options.metadata && typeof options.metadata === 'object' && !Array.isArray(options.metadata)) {
-        payload.metadata = options.metadata;
-      }
-      return this.request('write', payload, config, config.requestTimeoutMs, options.signal);
-    }
 
     const payload = {
       path: safePath,
+      name,
+      description,
       content,
     };
-    if (typeof options.expectedMtime === 'string' && options.expectedMtime.trim()) {
-      payload.expected_mtime = options.expectedMtime.trim();
+    if (options.metadata && typeof options.metadata === 'object' && !Array.isArray(options.metadata)) {
+      payload.metadata = options.metadata;
     }
-    return this.request('save', payload, config, config.requestTimeoutMs, options.signal);
+    return this.request('write_create_only', payload, config, config.requestTimeoutMs, options.signal);
   }
 
   async request(job, payload, config, timeoutMs, externalSignal) {

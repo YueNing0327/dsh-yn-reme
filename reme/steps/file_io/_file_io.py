@@ -198,6 +198,46 @@ async def write_file_safe(
     await complete_in_thread(publish)
 
 
+async def write_file_create_only(
+    file_path: Path,
+    content: str | bytes,
+    encoding: str = "utf-8",
+    *,
+    max_bytes: int | None = None,
+) -> None:
+    """Atomically create a new file, failing with FileExistsError if it already exists.
+
+    Uses OS-level ``O_WRONLY | O_CREAT | O_EXCL`` so concurrent writers (in-process
+    or cross-process) can never overwrite or truncate an existing file.
+    """
+    if isinstance(content, str):
+        try:
+            payload = content.encode(encoding)
+        except (UnicodeEncodeError, LookupError):
+            logger.warning(
+                "write_file_create_only: %r cannot encode all chars, falling back to utf-8",
+                encoding,
+            )
+            payload = content.encode("utf-8")
+    else:
+        payload = content
+    if max_bytes is not None and len(payload) > max_bytes:
+        raise ValueError(f"file size {len(payload)} exceeds the editor limit of {max_bytes} bytes")
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def create_only():
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        fd = os.open(file_path, flags, 0o644)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(payload)
+        except Exception:
+            Path(file_path).unlink(missing_ok=True)
+            raise
+
+    await complete_in_thread(create_only)
+
+
 # ---------------------------------------------------------------------------
 # Output truncation
 # ---------------------------------------------------------------------------

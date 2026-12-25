@@ -3,7 +3,7 @@
 import frontmatter
 
 from ._base import _FileIOStep
-from ._file_io import detect_file_encoding, write_file_safe
+from ._file_io import detect_file_encoding, write_file_create_only, write_file_safe
 from ...utils.files.path_lock import get_path_lock
 from ._path import check_path_permission, NON_MD_WARNING, gate_md, resolve_path
 from ...core.registry import R
@@ -19,12 +19,19 @@ class WriteStep(_FileIOStep):
     ``metadata`` are ignored — only the top-level explicit parameters are
     honored for those two reserved fields.
 
+    Create-only control supports two levels:
+    - Step-level ``force_create_only: bool`` (server-side hard lock; cannot be
+      bypassed by callers).
+    - Request-level ``create_only: bool`` parameter.
+    When effective create-only is enabled, existing files are never overwritten
+    and writes go through OS-atomic ``write_file_create_only`` (``O_CREAT|O_EXCL``).
+
     Permission: honors the request-scoped ``_allowed_paths`` constraint
     injected by the server into the RuntimeContext.
 
     Concurrency: in-process per-path ``asyncio.Lock`` serializes concurrent
-    writes to the same file (multi-worker / multi-process safety is out of
-    scope).
+    writes to the same file; create-only mode additionally enforces OS-level
+    atomic exclusivity across processes.
     """
 
     async def execute(self):  # pylint: disable=too-many-return-statements
@@ -33,17 +40,20 @@ class WriteStep(_FileIOStep):
         content = self.context.get("content")
         content = "" if content is None else str(content)
         metadata_raw = self.context.get("metadata")
+        force_create_only = bool(self.kwargs.get("force_create_only", False))
+        request_create_only = bool(self.context.get("create_only", False))
+        effective_create_only = force_create_only or request_create_only
 
         target, err = resolve_path(self.workspace_path, raw)
         if err:
             self._fail(err)
-            return None
+            return self.context.response
 
         target, is_md = gate_md(target)
 
         if not check_path_permission(self.workspace_path, target, self.context.get("_allowed_paths")):
             self._fail("no permission to write this file", path=str(target))
-            return None
+            return self.context.response
 
         # Non-markdown files have no frontmatter convention: name/description
         # and metadata are silently dropped and the body is written verbatim.
@@ -80,15 +90,40 @@ class WriteStep(_FileIOStep):
         lock = await get_path_lock(target)
         async with lock:
             existed = target.exists()
-            # Preserve the existing file's encoding when overwriting (e.g. GBK
-            # CSV stays GBK). New files are written as UTF-8.
-            encoding = await detect_file_encoding(target) if existed else "utf-8"
-            try:
-                await write_file_safe(target, body, encoding=encoding)
-                await self._index_file_changes([target])
-            except Exception as e:  # pylint: disable=broad-except
-                self._fail(f"write failed: {e}", path=str(target))
-                return None
+            if effective_create_only:
+                if existed:
+                    self._fail(
+                        f"file already exists: {target} (create-only mode forbids overwriting; "
+                        "create a new file and link via metadata instead)",
+                        error_code="already_exists",
+                        path=str(target),
+                    )
+                    return self.context.response
+                encoding = "utf-8"
+                try:
+                    await write_file_create_only(target, body, encoding=encoding)
+                    await self._index_file_changes([target])
+                except FileExistsError:
+                    self._fail(
+                        f"file already exists: {target} (create-only mode forbids overwriting; "
+                        "create a new file and link via metadata instead)",
+                        error_code="already_exists",
+                        path=str(target),
+                    )
+                    return self.context.response
+                except Exception as e:  # pylint: disable=broad-except
+                    self._fail(f"write failed: {e}", path=str(target))
+                    return self.context.response
+            else:
+                # Preserve the existing file's encoding when overwriting (e.g. GBK
+                # CSV stays GBK). New files are written as UTF-8.
+                encoding = await detect_file_encoding(target) if existed else "utf-8"
+                try:
+                    await write_file_safe(target, body, encoding=encoding)
+                    await self._index_file_changes([target])
+                except Exception as e:  # pylint: disable=broad-except
+                    self._fail(f"write failed: {e}", path=str(target))
+                    return self.context.response
 
         try:
             nbytes = len(body.encode(encoding))
@@ -104,6 +139,6 @@ class WriteStep(_FileIOStep):
         self.context.response.answer = answer
         self.logger.info(
             f"[{self.name}] wrote path={target} bytes={nbytes} encoding={encoding} "
-            f"overwritten={existed} is_md={is_md}",
+            f"overwritten={existed} is_md={is_md} create_only={effective_create_only}",
         )
         return self.context.response

@@ -111,7 +111,7 @@ export function registerStenoTools(ctx, { client, configSource, hotController, d
   registerOne({
     name: TOOL_STENO_FIND,
     description:
-      '【查摘要/笔记正文内容】按字面关键词在工作区摘要/记忆文件中定位文件路径、行号与上下文片段（纯只读 /list + /load 逐文件匹配，绝不走语义召回或记忆装箱）。用于定位后配合 steno_load / steno_write 读改具体文件；若要语义回忆个人历史记忆请用 steno_search。',
+      '【查摘要/笔记正文内容】按字面关键词在工作区摘要/记忆文件中定位文件路径、行号与上下文片段（纯只读 /list + /load 逐文件匹配，绝不走语义召回或记忆装箱）。用于定位后配合 steno_load 读取具体文件，或配合 steno_write 新增关联摘要；若要语义回忆个人历史记忆请用 steno_search。',
     parameters: {
       keyword: {
         type: 'string',
@@ -275,41 +275,39 @@ export function registerStenoTools(ctx, { client, configSource, hotController, d
     }),
   });
 
-  // 5. steno_write (controlled by enableWriteTools)
+  // 5. steno_write (controlled by enableWriteTools; create-only via /write_create_only)
   if (initialConfig.enableWriteTools) {
     registerOne({
       name: TOOL_STENO_WRITE,
       description: [
-        '【写改摘要/笔记文件】Create or revise a memory summary or personal note under a workspace-relative text path.',
-        'Provide `name` and `description` to write structured markdown frontmatter (`/write`),',
-        'or omit them to save text verbatim (`/save`, optionally with `expected_mtime`).',
+        '【仅新增摘要/笔记文件】Create a new structured markdown summary under a workspace-relative `.md`/`.markdown` path via server-enforced create-only `/write_create_only`.',
+        'Overwriting existing files in place is strictly forbidden and atomically rejected.',
+        'To update, correct, or invalidate an earlier summary, create a new summary file at a new path and link the prior summary using existing `metadata` fields (`supersedes_ids`, `five4_op`, `five4_item`, `five4_target`, `event_type`, `date_clue_text`).',
       ].join(' '),
       parameters: {
         path: {
           type: 'string',
           required: true,
-          description: 'Workspace-relative text path (e.g. "digest/project-notes.md"). Path traversal is forbidden.',
+          description: 'Workspace-relative markdown path (`.md` or `.markdown`, e.g. "digest/project-notes-v2.md"). Must not already exist; path traversal is forbidden.',
+        },
+        name: {
+          type: 'string',
+          required: true,
+          description: 'Required frontmatter name for the new markdown summary.',
+        },
+        description: {
+          type: 'string',
+          required: true,
+          description: 'Required frontmatter description for the new markdown summary.',
         },
         content: {
           type: 'string',
           required: true,
-          description: 'Body or full text content to write.',
-        },
-        name: {
-          type: 'string',
-          description: 'Optional frontmatter name (together with `description`, uses structured markdown `/write`).',
-        },
-        description: {
-          type: 'string',
-          description: 'Optional frontmatter description (together with `name`, uses structured markdown `/write`).',
+          description: 'Markdown body content for the new summary.',
         },
         metadata: {
           type: 'object',
-          description: 'Optional extra frontmatter fields when writing structured markdown.',
-        },
-        expected_mtime: {
-          type: 'string',
-          description: 'Optional ISO mtime guard for verbatim `/save` updates.',
+          description: 'Optional frontmatter metadata fields to link or annotate the summary (e.g. `supersedes_ids`, `five4_op`, `five4_item`, `five4_target`, `event_type`, `date_clue_text`).',
         },
       },
       async execute(args = {}, exec = {}) {
@@ -325,14 +323,13 @@ export function registerStenoTools(ctx, { client, configSource, hotController, d
             name: args.name,
             description: args.description,
             metadata: args.metadata,
-            expectedMtime: args.expected_mtime,
             signal: exec?.signal,
           });
           if (!result.ok) {
             return `Steno write failed: ${result.error || 'unknown error'}`;
           }
           const answer = typeof result.answer === 'string' ? result.answer.trim() : '';
-          return answer || `Saved memory file: ${args.path}`;
+          return answer || `Created memory summary: ${args.path}`;
         } catch (error) {
           return `Error: ${error.message}`;
         }
@@ -344,7 +341,7 @@ export function registerStenoTools(ctx, { client, configSource, hotController, d
       presentCall: args => ({
         card: 'generic',
         kind: 'edit',
-        title: `Steno write: ${args?.path ?? ''}`,
+        title: `Steno write (create-only): ${args?.path ?? ''}`,
         rawInput: { path: args?.path, name: args?.name, description: args?.description },
       }),
     });
