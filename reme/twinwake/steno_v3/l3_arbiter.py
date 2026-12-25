@@ -21,6 +21,7 @@ Core guarantees:
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import replace
 from functools import lru_cache
 import logging
 from pathlib import Path
@@ -43,6 +44,113 @@ from .l4_renderer import count_tokens, dry_run_tokens, strip_inline_dates
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？.!?\n])\s*")
 _CODE_BLOCK_RE = re.compile(r"```[\s\S]*?```")
+_WS_RE = re.compile(r"\s+")
+_G8_SENT_SPLIT_RE = re.compile(r"(?<=[。！？.!?\n])\s+|\n+")
+_G8_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9'-]{1,}|[\u4e00-\u9fff]{2,}")
+_G8_NUM_DATE_AMT_RE = re.compile(
+    r"(?:\$\s*\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?\s*(?:%|percent|dollars?|usd|eur|gbp|km|miles?|lbs?|kg|"
+    r"hours?|hrs?|mins?|minutes?|days?|weeks?|months?|years?|元|块|万|千|亿|小时|分钟|天|周|个月|年|公里|米|斤|公斤)\b|"
+    r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
+    r"Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s*\d{4})?\b|"
+    r"\b\d{4}[-/年]\d{1,2}(?:[-/月]\d{1,2}[日号]?)?|\d{1,2}月\d{1,2}[日号]|\b\d{1,2}:\d{2}(?:\s*(?:am|pm))?\b|"
+    r"\b\d+(?:,\d{3})*(?:\.\d+)?(?:st|nd|rd|th)?\b)",
+    re.IGNORECASE,
+)
+_G8_PROPER_PHRASE_RE = re.compile(r"\b(?:[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+|[A-Z]{2,}[A-Z0-9]*)\b")
+_G8_CAP_WORD_RE = re.compile(r"\b[A-Z][a-z]{2,}\b")
+_G8_EN_STOPWORDS = frozenset({
+    "the", "and", "for", "that", "with", "this", "from", "your", "have", "are", "was", "were",
+    "will", "would", "could", "should", "can", "may", "might", "must", "shall", "not", "but",
+    "you", "they", "them", "their", "our", "his", "her", "its", "she", "him", "who", "whom",
+    "what", "which", "when", "where", "why", "how", "all", "any", "both", "each", "few", "more",
+    "most", "other", "some", "such", "only", "own", "same", "than", "too", "very", "just", "also",
+    "about", "above", "after", "again", "against", "between", "into", "through", "during", "before",
+    "under", "over", "then", "once", "here", "there", "these", "those", "been", "being", "has",
+    "had", "having", "does", "did", "doing", "make", "made", "get", "got", "use", "used", "using",
+    "like", "well", "even", "back", "still", "way", "take", "want", "need", "help", "let", "know",
+    "sure", "yes", "please", "thank", "thanks", "hello", "great", "good", "best", "feel", "free",
+    "hope", "based", "however", "therefore", "furthermore", "additionally", "overall", "summary",
+    "note", "remember", "important", "consider", "include", "including", "example", "examples",
+})
+
+
+def _g8_norm_ws(s: str) -> str:
+    return _WS_RE.sub(" ", s).strip()
+
+
+def _g8_split_sents(text: str) -> list[str]:
+    if not text:
+        return []
+    return [p.strip() for p in _G8_SENT_SPLIT_RE.split(text) if p.strip()]
+
+
+def _g8_extract_delta_text(full_text: str, pruned_text: str) -> str:
+    if not full_text:
+        return ""
+    p_norm = _g8_norm_ws(pruned_text).lower()
+    out: list[str] = []
+    for s in _g8_split_sents(full_text):
+        sn = _g8_norm_ws(s).lower()
+        if not sn or sn in p_norm:
+            continue
+        sn_clean = re.sub(r"^[\-\*\•\d\.\)\s#]+", "", sn).strip()
+        if sn_clean and len(sn_clean) >= 6 and sn_clean in p_norm:
+            continue
+        out.append(s)
+    return "\n".join(out)
+
+
+def _g8_extract_content_words(text: str) -> set[str]:
+    out: set[str] = set()
+    for m in _G8_WORD_RE.finditer(text.lower()):
+        w = m.group(0).strip("'-")
+        if w and (len(w) >= 3 or "\u4e00" <= w[0] <= "\u9fff") and w not in _G8_EN_STOPWORDS:
+            out.add(w)
+    return out
+
+
+def _g8_extract_num_date_amt(text: str) -> set[str]:
+    return {_g8_norm_ws(m.group(0)).lower() for m in _G8_NUM_DATE_AMT_RE.finditer(text) if m.group(0).strip()}
+
+
+def _g8_extract_proper_nouns(text: str) -> set[str]:
+    out: set[str] = set()
+    for m in _G8_PROPER_PHRASE_RE.finditer(text):
+        tok = _g8_norm_ws(m.group(0))
+        if tok.lower() not in _G8_EN_STOPWORDS and len(tok) >= 2:
+            out.add(tok.lower())
+    for s in _g8_split_sents(text):
+        words = s.split()
+        if len(words) <= 1:
+            continue
+        mid = " ".join(words[1:])
+        for m in _G8_CAP_WORD_RE.finditer(mid):
+            w = m.group(0).lower()
+            if w not in _G8_EN_STOPWORDS:
+                out.add(w)
+    return out
+
+
+def _compute_unfold_new_info_proxy(
+    item: EvidenceItem,
+    pruned_text: str,
+    p1_primary: Sequence[EvidenceItem],
+    text_overrides: dict[str, str],
+    query: str,
+) -> int:
+    """Compute NewInfo_proxy(full \\ pruned, packed_p1) for Phase 3b G8 unfold gating."""
+    delta_txt = _g8_extract_delta_text(item.text, pruned_text)
+    if not delta_txt:
+        return 0
+    base_txt = "\n".join(text_overrides.get(it.item_id, it.text) for it in p1_primary)
+    q_words = _g8_extract_content_words(query or "")
+    d_pn = _g8_extract_proper_nouns(delta_txt)
+    d_nda = _g8_extract_num_date_amt(delta_txt)
+    d_w = _g8_extract_content_words(delta_txt)
+    b_pn = _g8_extract_proper_nouns(base_txt)
+    b_nda = _g8_extract_num_date_amt(base_txt)
+    b_w = _g8_extract_content_words(base_txt)
+    return len(d_pn - b_pn) + len(d_nda - b_nda) + len((q_words & d_w) - b_w)
 _TEMPORAL_CUE_RE = re.compile(
     r"(?:\d{4}[-/年]\d{1,2}(?:[-/月]\d{1,2}[日号]?)?|\d{1,2}月\d{1,2}[日号]|\d{1,2}:\d{2}|"
     r"昨天|今天|明天|上周|本周|下周|改期|改为|改成|截止|到期|取消|"
@@ -442,6 +550,102 @@ def arbitrate_and_pack(view: AuthorizedView, adj: AdjudicationPlan) -> PackingPl
         skipped_primary_for_space.append(item)
         dropped[item.item_id] = "p1_exceeded_cap"
 
+    # Cut 2 (D5-L1b): Phase 1 Giant-Turn Anti-Collapse Hard Guard (0% gold FER)
+    # If any compressed item still > 2,000 tok AND collapsed p1_primary below 12 seats while
+    # subsequent primaries were skipped for space, evict the giant(s) and pack the skipped primaries.
+    if len(p1_primary) < 12 and skipped_primary_for_space:
+        giants = [
+            it for it in p1_primary
+            if count_tokens(text_overrides.get(it.item_id, it.text)) > 2000
+        ]
+        if giants:
+            giant_ids = {g.item_id for g in giants}
+            p1_primary = [it for it in p1_primary if it.item_id not in giant_ids]
+            for g in giants:
+                text_overrides.pop(g.item_id, None)
+                dropped[g.item_id] = "p1_giant_anticollapse"
+            packed_roots.clear()
+            packed_coords.clear()
+            packed_user_texts.clear()
+            for it in p1_primary:
+                _register_packed(it, packed_roots, packed_coords, packed_user_texts)
+            est_tokens = measure()
+            retry_skipped = list(skipped_primary_for_space)
+            skipped_primary_for_space = []
+            for item in retry_skipped:
+                if _is_duplicate_of_packed(item, packed_roots, packed_coords, packed_user_texts):
+                    dedup_skipped += 1
+                    dropped[item.item_id] = "dedup_primary_duplicate"
+                    continue
+                p1_primary.append(item)
+                dt = item_est_tok(item)
+                if fits(p1_cap, dt):
+                    _register_packed(item, packed_roots, packed_coords, packed_user_texts)
+                    dropped.pop(item.item_id, None)
+                    continue
+                if profile.enable_compression_proposals and item.allow_assistant_compress:
+                    folded = _compress_long_assistant(item, view.query, target_ratio=0.62)
+                    if folded is not None:
+                        orig_t = count_tokens(item.text)
+                        new_t = count_tokens(folded)
+                        text_overrides[item.item_id] = folded
+                        if measure() <= p1_cap:
+                            est_tokens = measure()
+                            compressed_items += 1
+                            saved_by_compression += max(0, orig_t - new_t)
+                            _register_packed(item, packed_roots, packed_coords, packed_user_texts)
+                            dropped.pop(item.item_id, None)
+                            continue
+                        text_overrides.pop(item.item_id, None)
+                if profile.enable_compression_proposals:
+                    fit_after_1b = False
+                    for pass_idx in (0, 1):
+                        for rank_idx in range(len(p1_primary) - 1, -1, -1):
+                            prev = p1_primary[rank_idx]
+                            tag = f"{prev.item_id}:p{pass_idx}"
+                            if not prev.allow_assistant_compress or tag in stage1b_compressed:
+                                continue
+                            if pass_idx == 0:
+                                if rank_idx >= 8:
+                                    ratio, max_asst, min_trig = 0.18, 90, 70
+                                elif rank_idx >= 4:
+                                    ratio, max_asst, min_trig = 0.30, 160, 80
+                                elif rank_idx >= 2:
+                                    ratio, max_asst, min_trig = 0.45, 260, 100
+                                else:
+                                    ratio, max_asst, min_trig = 0.60, 380, 120
+                            else:
+                                ratio = 0.35 if rank_idx < 4 else (0.20 if rank_idx < 8 else 0.12)
+                                max_asst = 220 if rank_idx < 4 else (110 if rank_idx < 8 else 65)
+                                min_trig = 70
+                            folded_prev = _compress_long_assistant(
+                                prev, view.query, target_ratio=ratio, max_asst_tokens=max_asst, min_asst_trigger=min_trig
+                            )
+                            stage1b_compressed.add(tag)
+                            if folded_prev is not None:
+                                prev_cur = text_overrides.get(prev.item_id, prev.text)
+                                orig_t = count_tokens(prev_cur)
+                                new_t = count_tokens(folded_prev)
+                                if new_t < orig_t - 8:
+                                    text_overrides[prev.item_id] = folded_prev
+                                    compressed_items += 1
+                                    saved_by_compression += max(0, orig_t - new_t)
+                                    actual = measure()
+                                    est_tokens = actual
+                                    if actual <= p1_cap:
+                                        fit_after_1b = True
+                                        break
+                        if fit_after_1b:
+                            break
+                    if fit_after_1b:
+                        _register_packed(item, packed_roots, packed_coords, packed_user_texts)
+                        dropped.pop(item.item_id, None)
+                        continue
+                p1_primary.pop()
+                text_overrides.pop(item.item_id, None)
+                skipped_primary_for_space.append(item)
+                dropped[item.item_id] = "p1_exceeded_cap"
+
     # Pack anchored dependencies bound to delivered primaries (dedup against already-packed primaries)
     for dep in adj.anchored_dependencies:
         if _is_duplicate_of_packed(dep, packed_roots, packed_coords, packed_user_texts):
@@ -479,11 +683,26 @@ def arbitrate_and_pack(view: AuthorizedView, adj: AdjudicationPlan) -> PackingPl
     temp_event_cands = [it for it in adj.supplement_candidates if it.channel == ChannelKind.EVENT and it.metadata.get("temporal_mode")]
     ord_event_cands = [it for it in adj.supplement_candidates if it.channel == ChannelKind.EVENT and not it.metadata.get("temporal_mode")]
 
+    # Cut 1A (True L1 Dedup): skip temporal events whose root_id is already packed in P1,
+    # preserving any leading date_window_note for the first non-skipped temporal event.
+    pending_date_window_note = ""
     for eit in temp_event_cands:
-        p2_events.append(eit)
+        if eit.span.root_id in packed_roots:
+            txt = eit.text or ""
+            if not pending_date_window_note and "\n" in txt and not txt.startswith("["):
+                pending_date_window_note = txt[: txt.index("\n") + 1]
+            dedup_skipped += 1
+            dropped[eit.item_id] = "dedup_covered_by_p1"
+            continue
+        eit_use = eit
+        if pending_date_window_note and not (eit.text or "").startswith(pending_date_window_note):
+            eit_use = replace(eit, text=pending_date_window_note + (eit.text or ""))
+        p2_events.append(eit_use)
         if measure() > total_budget:
             p2_events.pop()
             dropped[eit.item_id] = "p2_event_exceeded_budget"
+        else:
+            pending_date_window_note = ""
 
     broad_seg_counts: dict[str, int] = defaultdict(int)
     broad_packed_roots: set[str] = set()
@@ -598,11 +817,19 @@ def arbitrate_and_pack(view: AuthorizedView, adj: AdjudicationPlan) -> PackingPl
             p3_neighbors.pop()
         remaining_neighbors.append(nit)
 
+    # Cut 3 (L2 Phase 3b G8 Unfold Risk Control): only allow unfolding rank <= 1 compressed items
+    # whose excluded delta carries positive NewInfo_proxy against packed P1.
     if text_overrides:
         cur_tok = measure()
         if cur_tok < total_budget - 30:
-            for item in p1_primary:
+            for rank_idx, item in enumerate(p1_primary):
+                if rank_idx > 1:
+                    break
                 if item.item_id not in text_overrides:
+                    continue
+                if _compute_unfold_new_info_proxy(
+                    item, text_overrides[item.item_id], p1_primary, text_overrides, view.query
+                ) <= 0:
                     continue
                 saved_override = text_overrides.pop(item.item_id)
                 new_tok = measure()

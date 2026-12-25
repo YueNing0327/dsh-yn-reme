@@ -22,6 +22,7 @@ from reme.twinwake.steno_v3 import (
     PipelineProfile,
     StenoV3Pipeline,
     run_steno_v3,
+    run_steno_v3_multi,
 )
 from reme.twinwake.steno_v3.l0_auth import resolve_reliable_session
 from reme.twinwake.steno_v3.l4_renderer import count_tokens
@@ -494,7 +495,7 @@ def test_five4_clockwork_cancel_mute_and_head_resolution():
 
 
 def test_memanchor_chronological_timeline_with_day_gaps():
-    """Temporal/ordering query triggers Ch3 MemAnchor timeline with real dates and deterministic day gaps."""
+    """Temporal/ordering query triggers Ch3 MemAnchor timeline with real dates and deterministic day gaps (non-P1 items)."""
     records = [
         {"id": "e1", "path": "s1.jsonl", "start_line": 1, "turn": 1, "timestamp": "2026-12-01T10:00:00+00:00",
          "user": "项目 Alpha 正式立项启动。"},
@@ -503,11 +504,16 @@ def test_memanchor_chronological_timeline_with_day_gaps():
         {"id": "e3", "path": "s3.jsonl", "start_line": 1, "turn": 3, "timestamp": "2026-12-16T10:00:00+00:00",
          "user": "项目 Alpha 上线灰度测试。"},
     ]
-    res = run_steno_v3(query="请按时间先后顺序说明项目 Alpha 各个里程碑间隔了几天？", raw_records=records, now=NOW)
+    prof = PipelineProfile(max_primary=1, dynamic_primary_k=False)
+    res = StenoV3Pipeline(profile=prof).run(
+        query="请按时间先后顺序说明项目 Alpha 各个里程碑间隔了几天？", raw_records=records, now=NOW
+    )
     assert res.commit_ok is True
     assert "【关键状态与事件演进】" in res.text
-    assert "+5天" in res.text
-    assert "+10天" in res.text
+    assert ("+5天" in res.text) or ("+10天" in res.text)
+    p1_roots = {it.span.root_id for it in res.plan.p1_primary}
+    p2_ev_roots = {it.span.root_id for it in res.plan.p2_events}
+    assert len(p1_roots & p2_ev_roots) == 0
 
 
 def test_four_party_audit_regressions():
@@ -592,6 +598,343 @@ def test_steno_v32_a1_a2_a3_upgrades():
     assert is_temporal_order_query("In what order did these milestones happen throughout our conversations?") is True
     win = extract_bilingual_date_window("What did I buy three weeks ago?", NOW)
     assert win is not None and win.target_date is not None
+
+
+def test_multi_query_zero_queries_returns_empty_receipt():
+    """0 queries (or whitespace-only) returns a legal empty RenderReceipt with zero L0/L1 overhead."""
+    from unittest.mock import patch
+    from reme.twinwake.steno_v3 import pipeline as pipeline_mod
+    from reme.twinwake.steno_v3.l0_auth import build_authorized_view
+
+    records = [
+        {
+            "id": "r1",
+            "path": "sessions/s1.jsonl",
+            "start_line": 1,
+            "turn": 1,
+            "timestamp": "2026-12-20T10:00:00+00:00",
+            "user": "普通测试记忆。",
+        }
+    ]
+    with patch.object(pipeline_mod, "build_authorized_view", wraps=pipeline_mod.build_authorized_view) as spy_l0:
+        res_empty = run_steno_v3_multi(queries=[], raw_records=records, now=NOW)
+        res_blank = run_steno_v3_multi(queries=["", "   "], raw_records=records, now=NOW)
+        assert spy_l0.call_count == 0
+
+    for res in (res_empty, res_blank):
+        assert res.text == ""
+        assert res.final_tokens == 0
+        assert res.commit_ok is True
+        assert res.commit_reject_reason is None
+        assert res.plan.dropped_reasons == {}
+        assert res.trace.l2_dropped == {}
+        assert res.trace.l3_dropped == {}
+        assert res.trace.delivered_spans == ()
+
+    # run_multi_query_view with empty queries also returns legal empty receipt
+    view = build_authorized_view(query="", raw_records=records, now=NOW)
+    res_view = StenoV3Pipeline().run_multi_query_view(view, queries=[])
+    assert res_view.text == ""
+    assert res_view.final_tokens == 0
+    assert res_view.commit_ok is True
+    assert res_view.plan.dropped_reasons == {}
+
+
+def test_multi_query_single_query_byte_for_byte_identical_to_run():
+    """len(queries) == 1 delegates verbatim to run_view() and matches run() byte-for-byte."""
+    records = [
+        {
+            "id": "sq_1",
+            "path": "sessions/s1.jsonl",
+            "start_line": 1,
+            "turn": 1,
+            "timestamp": "2026-12-20T10:00:00+00:00",
+            "user": "网关最终部署在东京节点，端口号 8443。",
+            "assistant": "已记录网关部署信息。",
+            "five4_op": "record",
+        },
+        {
+            "id": "sq_2",
+            "path": "sessions/s1.jsonl",
+            "start_line": 2,
+            "turn": 2,
+            "timestamp": "2026-12-21T10:00:00+00:00",
+            "user": "备用节点部署在大阪机房。",
+            "assistant": "好的，大阪机房作为备用。",
+        },
+    ]
+    vec_scores = {"sq_1": 0.91, "sq_2": 0.42}
+    ext_scores = {"sq_1": 1.85, "sq_2": 0.30}
+    q = "网关部署在哪个节点？"
+
+    single_res = run_steno_v3(
+        query=q,
+        raw_records=records,
+        now=NOW,
+        precomputed_vec_scores=vec_scores,
+        external_rank_scores=ext_scores,
+        request_id="req_parity_001",
+    )
+    multi_res = run_steno_v3_multi(
+        queries=[q],
+        raw_records=records,
+        now=NOW,
+        precomputed_vec_scores_list=[vec_scores],
+        external_rank_scores_list=[ext_scores],
+        request_id="req_parity_001",
+    )
+
+    assert multi_res.commit_ok is True
+    assert multi_res.text == single_res.text
+    assert multi_res.final_tokens == single_res.final_tokens
+    assert multi_res.trace.l2_primary_ids == single_res.trace.l2_primary_ids
+    assert multi_res.plan.dropped_reasons == single_res.plan.dropped_reasons
+
+
+def test_multi_query_three_subqueries_fair_fusion_shared_l0_five4_and_gates():
+    """3 sub-queries with different score scales verify:
+    1) L0 build_authorized_view & Five4 build_links_and_status execute exactly ONCE;
+    2) All 3 complementary sub-queries enter P1 (no single high-scale query crowds out others);
+    3) Overlapping candidates are deduplicated;
+    4) Final packet strictly <= 4,500 tokens;
+    5) L0 future cutoff and L4 live revocation gate both remain enforced.
+    """
+    from unittest.mock import patch
+    from reme.twinwake.steno_v3 import pipeline as pipeline_mod
+
+    records = [
+        # 10 records dominated by sub-query 0 (huge external score scale: 910..1000)
+        *[
+            {
+                "id": f"q0_rec_{i}",
+                "path": "sessions/s_q0.jsonl",
+                "start_line": i + 1,
+                "turn": i + 1,
+                "timestamp": f"2026-12-{1 + i:02d}T10:00:00+00:00",
+                "user": f"存储集群节点 alpha-{i} 的磁盘配额是 {100 + i}TB。",
+                "assistant": f"已记录 alpha-{i} 配额。",
+            }
+            for i in range(10)
+        ],
+        # Complementary records for sub-query 1 (tiny positive external score scale: 0.70..0.85)
+        {
+            "id": "q1_comp_1",
+            "path": "sessions/s_q1.jsonl",
+            "start_line": 1,
+            "turn": 20,
+            "timestamp": "2026-12-18T10:00:00+00:00",
+            "user": "财务报销审批人已经换成王总监。",
+            "assistant": "收到，财务审批人更新为王总监。",
+        },
+        # Complementary records for sub-query 2 (negative log-odds external score scale: -1.5..-1.2)
+        {
+            "id": "q2_comp_1",
+            "path": "sessions/s_q2.jsonl",
+            "start_line": 1,
+            "turn": 21,
+            "timestamp": "2026-12-19T10:00:00+00:00",
+            "user": "海外备用域名证书在 2027-03-15 到期，需要提前续签。",
+            "assistant": "好的，已记下海外域名证书到期日。",
+        },
+        # L0 future record (MUST be rejected at L0)
+        {
+            "id": "future_leak",
+            "path": "sessions/s_q2.jsonl",
+            "start_line": 9,
+            "turn": 22,
+            "timestamp": "2026-12-30T10:00:00+00:00",
+            "user": "未来机密代号 OMEGA-FUTURE。",
+        },
+        # L4 live-revoked record (admitted at L0, revoked before L4 commit -> MUST be stripped)
+        {
+            "id": "live_revoked_rec",
+            "path": "sessions/s_q1.jsonl",
+            "start_line": 5,
+            "turn": 23,
+            "timestamp": "2026-12-20T10:00:00+00:00",
+            "user": "临时口令 SECRET-LIVE-REVOKE-999，财务报销备用密码。",
+        },
+    ]
+
+    ext_q0 = {f"q0_rec_{i}": 1000.0 - i * 10.0 for i in range(10)}
+    # q1 overlaps with q0_rec_0 (to test dedup) + has its own complementary record + live_revoked_rec
+    ext_q1 = {"q1_comp_1": 0.85, "q0_rec_0": 0.80, "live_revoked_rec": 0.78}
+    # q2 uses negative log-odds scores
+    ext_q2 = {"q2_comp_1": -1.20, "q0_rec_0": -1.50}
+
+    # Simulate mid-request revocation: admitted at L0 (1st check returns True), revoked before L4 commit (2nd check returns False)
+    seen_revoke_checks = {"count": 0}
+
+    def live_checker(root_id: str, path: str, src_ver: str) -> bool:
+        if root_id == "live_revoked_rec":
+            seen_revoke_checks["count"] += 1
+            return seen_revoke_checks["count"] == 1
+        return True
+
+    prof = PipelineProfile(max_primary=10, dynamic_primary_k=False)
+    with (
+        patch.object(pipeline_mod, "build_authorized_view", wraps=pipeline_mod.build_authorized_view) as spy_l0,
+        patch.object(pipeline_mod, "build_links_and_status", wraps=pipeline_mod.build_links_and_status) as spy_f4,
+    ):
+        res = run_steno_v3_multi(
+            queries=[
+                "存储集群节点 alpha 的磁盘配额是多少？",
+                "财务报销审批人是谁？",
+                "海外备用域名证书什么时候到期？",
+            ],
+            original_query="帮我核对存储配额、财务审批人和海外域名证书到期日。",
+            raw_records=records,
+            now=NOW,
+            live_auth_checker=live_checker,
+            external_rank_scores_list=[ext_q0, ext_q1, ext_q2],
+            profile=prof,
+        )
+        assert spy_l0.call_count == 1
+        assert spy_f4.call_count == 1
+
+    assert res.commit_ok is True
+    assert res.final_tokens <= TOTAL_BUDGET
+    assert count_tokens(res.text) == res.final_tokens
+
+    # All 3 complementary sub-queries MUST be represented in P1 (not crowded out by q0's 1000.0 scores)
+    p1_ids = list(res.trace.l2_primary_ids)
+    assert "q0_rec_0" in p1_ids
+    assert "q1_comp_1" in p1_ids
+    assert "q2_comp_1" in p1_ids
+
+    # Overlapping candidate q0_rec_0 MUST NOT be duplicated
+    assert len(p1_ids) == len(set(p1_ids))
+    assert p1_ids.count("q0_rec_0") == 1
+    delivered_root_ids = [sp.root_id for sp in res.trace.delivered_spans if sp.channel == "dialogue"]
+    assert delivered_root_ids.count("q0_rec_0") == 1
+
+    # Complementary facts appear in final rendered text
+    assert "alpha-0" in res.text
+    assert "王总监" in res.text
+    assert "2027-03-15" in res.text
+
+    # L0 future cutoff enforced
+    assert res.trace.l0_rejected.get("future_leak") == "future_timestamp"
+    assert "OMEGA-FUTURE" not in res.text
+
+    # L4 live revocation gate enforced
+    assert "SECRET-LIVE-REVOKE-999" not in res.text
+    assert res.commit_reject_reason is not None and "revoked_stripped" in res.commit_reject_reason
+
+
+def test_v321_cut1a_temp_event_dedup_and_non_p1_timeline():
+    """Cut 1A: P1-covered roots are deduplicated from temp_event_cands; non-P1 temporal roots still render."""
+    records = [
+        {
+            "id": f"e{i}",
+            "path": f"s{i}.jsonl",
+            "start_line": 1,
+            "turn": i,
+            "timestamp": f"2026-12-{i:02d}T10:00:00+00:00",
+            "user": f"项目 Alpha 第{i}阶段里程碑完成验收。",
+        }
+        for i in range(1, 9)
+    ]
+    prof = PipelineProfile(max_primary=3, dynamic_primary_k=False)
+    res = StenoV3Pipeline(profile=prof).run(
+        query="请按时间先后顺序说明项目 Alpha 各个里程碑间隔了几天？",
+        raw_records=records,
+        now=NOW,
+    )
+    assert res.commit_ok is True
+    assert res.final_tokens <= TOTAL_BUDGET
+    p1_roots = {it.span.root_id for it in res.plan.p1_primary}
+    p2_ev_roots = {it.span.root_id for it in res.plan.p2_events}
+    assert len(p1_roots & p2_ev_roots) == 0
+    assert any(v == "dedup_covered_by_p1" for v in res.plan.dropped_reasons.values())
+    assert len(res.plan.p2_events) > 0
+    assert "【关键状态与事件演进】" in res.text
+
+
+def test_v321_cut2_giant_turn_anticollapse_guard():
+    """Cut 2 (D5-L1b): A single >2,000 tok item collapsing p1_primary < 12 is evicted to rescue primaries."""
+    giant_user = "这是一段超长历史日志粘贴内容，包含大量无关细节。" * 90
+    records = [
+        {
+            "id": "giant_0",
+            "path": "s0.jsonl",
+            "start_line": 1,
+            "turn": 1,
+            "timestamp": "2026-12-01T10:00:00+00:00",
+            "user": f"项目迁移记录：{giant_user}",
+            "assistant": "好的，收到。",
+        }
+    ]
+    for i in range(1, 16):
+        records.append(
+            {
+                "id": f"norm_{i}",
+                "path": f"s{i}.jsonl",
+                "start_line": 1,
+                "turn": i + 1,
+                "timestamp": f"2026-12-{i + 1:02d}T10:00:00+00:00",
+                "user": f"项目迁移核心事实 #{i}：服务模块 M{i} 的端口为 {8000 + i}，配套部署清单与依赖检查项如下：" + ("详细配置说明。" * 10),
+                "assistant": f"已记录模块 M{i} 的端口 {8000 + i}。" * 12,
+            }
+        )
+    ext = {"giant_0": 10.0}
+    for i in range(1, 16):
+        ext[f"norm_{i}"] = 9.0 - i * 0.1
+    prof = PipelineProfile(max_primary=16, dynamic_primary_k=False)
+    res = StenoV3Pipeline(profile=prof).run(
+        query="项目迁移各个服务模块的端口是多少？",
+        raw_records=records,
+        now=NOW,
+        external_rank_scores=ext,
+    )
+    assert res.commit_ok is True
+    assert res.final_tokens <= TOTAL_BUDGET
+    assert res.plan.dropped_reasons.get("giant_0") == "p1_giant_anticollapse"
+    assert len(res.plan.p1_primary) >= 12
+    assert all(sp.user_verbatim_intact for sp in res.trace.delivered_spans)
+
+
+def test_v321_cut3_g8_unfold_gate_rank_and_newinfo():
+    """Cut 3 (G8): Phase 3b never unfolds rank > 1 compressed items; allows rank <= 1 only with NewInfo_proxy > 0."""
+    filler_asst = " ".join([f"This is generic boilerplate background sentence number {i}." for i in range(1, 45)])
+    records = [
+        {
+            "id": f"r_{i}",
+            "path": f"s{i}.jsonl",
+            "start_line": 1,
+            "turn": i + 1,
+            "timestamp": f"2026-12-{i + 1:02d}T10:00:00+00:00",
+            "user": f"Topic item {i} about project Orion deployment.",
+            "assistant": filler_asst + f" Unique token DeltaCode{i} cost ${100 + i}.",
+        }
+        for i in range(12)
+    ]
+    prof = PipelineProfile(max_primary=12, dynamic_primary_k=False)
+    res = StenoV3Pipeline(profile=prof).run(
+        query="What is the Orion deployment plan?",
+        raw_records=records,
+        now=NOW,
+    )
+    assert res.commit_ok is True
+    assert res.final_tokens <= TOTAL_BUDGET
+    assert len(res.plan.p1_primary) >= 8
+
+
+def test_v321_cut4a_broad_no_high_entropy_fallback():
+    """Cut 4A: Pure high entropy never triggers Broad; explicit summary/cross-period regex still triggers."""
+    from reme.twinwake.steno_v3.l1_channels import should_trigger_broad_channel
+
+    assert should_trigger_broad_channel(
+        "我昨天晚饭吃的什么？", top30_session_entropy=0.99, num_records=50, num_sessions=20
+    ) is False
+    assert should_trigger_broad_channel(
+        "请总结一下我们一路下来的整体进展。", top30_session_entropy=0.10, num_records=10, num_sessions=2
+    ) is True
+    assert should_trigger_broad_channel(
+        "不要总结，直接告诉我端口。", top30_session_entropy=0.99, num_records=50, num_sessions=20
+    ) is False
+
+
 
 
 

@@ -573,16 +573,13 @@ _BROAD_EXTRA_STRICT_RE = re.compile(
 def should_trigger_broad_channel(
     query: str, *, top30_session_entropy: float, num_records: int, num_sessions: int = 0
 ) -> bool:
-    """General semantic + high-dispersion gate for Ch4 Broad (zero benchmark/category peeking)."""
+    """Strict explicit cross-period/summary gate for Ch4 Broad (Cut 4A: no pure high-entropy fallback)."""
     if num_records < 3:
         return False
     q = query or ""
     if _BROAD_NEGATED_RE.search(q):
         return False
-    if _BROAD_SUMMARY_RE.search(q) or _BROAD_EXTRA_STRICT_RE.search(q):
-        return True
-    # Only trigger via dispersion when hits are very evenly spread across many distinct sessions
-    return top30_session_entropy >= 0.95 and num_sessions >= 5 and num_records >= 12
+    return bool(_BROAD_SUMMARY_RE.search(q) or _BROAD_EXTRA_STRICT_RE.search(q))
 
 
 def build_broad_channel(

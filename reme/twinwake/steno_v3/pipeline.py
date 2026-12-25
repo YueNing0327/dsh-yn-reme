@@ -4,15 +4,21 @@ Zero monkey-patching, zero global mutable state, zero LLMSelector calls.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from time import perf_counter
 from typing import Any, Iterable, Mapping, Sequence
+from uuid import uuid4
 
 from .contracts import (
     AuthorizedView,
+    BudgetLedger,
+    EvidenceItem,
     LiveAuthChecker,
+    PackingPlan,
     PipelineProfile,
     RenderReceipt,
+    StageTrace,
 )
 from .five4_engine import build_links_and_status
 from .l0_auth import build_authorized_view
@@ -27,6 +33,187 @@ from .l2_adjudicator import adjudicate
 from .l3_arbiter import arbitrate_and_pack
 from .l4_renderer import commit_and_render
 from .temporal_broad import build_enhanced_broad_channel, build_enhanced_event_channel
+
+
+def _merge_tuples(a: tuple[str, ...], b: tuple[str, ...]) -> tuple[str, ...]:
+    if not b:
+        return a
+    if not a:
+        return b
+    out = list(a)
+    seen = set(a)
+    for x in b:
+        if x not in seen:
+            out.append(x)
+            seen.add(x)
+    return tuple(out)
+
+
+def _merge_evidence_item(existing: EvidenceItem, incoming: EvidenceItem) -> EvidenceItem:
+    winner, other = (incoming, existing) if incoming.score > existing.score else (existing, incoming)
+    merged_meta = dict(other.metadata)
+    merged_meta.update(winner.metadata)
+    if existing.metadata.get("temporal_mode") or incoming.metadata.get("temporal_mode"):
+        merged_meta["temporal_mode"] = True
+    return replace(
+        winner,
+        score=max(existing.score, incoming.score),
+        entity_keys=_merge_tuples(winner.entity_keys, other.entity_keys),
+        supersedes_ids=_merge_tuples(winner.supersedes_ids, other.supersedes_ids),
+        anchor_ids=_merge_tuples(winner.anchor_ids, other.anchor_ids),
+        date_clue_text=winner.date_clue_text or other.date_clue_text,
+        date_clue_sources=_merge_tuples(winner.date_clue_sources, other.date_clue_sources),
+        metadata=merged_meta,
+    )
+
+
+def _merge_channel_items(
+    item_lists: Sequence[Sequence[EvidenceItem]],
+    *,
+    sort_by_score: bool = True,
+) -> list[EvidenceItem]:
+    merged: dict[str, EvidenceItem] = {}
+    for items in item_lists:
+        for it in items:
+            key = it.item_id
+            if key in merged:
+                merged[key] = _merge_evidence_item(merged[key], it)
+            else:
+                merged[key] = it
+    out = list(merged.values())
+    if sort_by_score:
+        out.sort(key=lambda it: (-it.score, it.turn if it.turn is not None else 0, it.item_id))
+    return out
+
+
+def _fuse_dialogue_channels(
+    per_query_dialogue: Sequence[tuple[Sequence[EvidenceItem], Mapping[str, float] | None]],
+    *,
+    max_primary: int,
+) -> tuple[list[EvidenceItem], dict[str, float] | None]:
+    """Merge multi-query L1 dialogue pools with scale-invariant RRF + per-query quota floor."""
+    merged_by_key: dict[str, EvidenceItem] = {}
+    rank_entries: dict[str, list[tuple[int, float]]] = {}
+    has_any_ext = False
+    active_queries_with_signal = 0
+
+    for d_items, eff_ext in per_query_dialogue:
+        if eff_ext:
+            has_any_ext = True
+        local_best: dict[str, tuple[float, EvidenceItem]] = {}
+        floor_ext = (min(eff_ext.values()) - 10.0) if eff_ext else 0.0
+        for it in d_items:
+            key = it.span.root_id or it.item_id
+            if key in merged_by_key:
+                merged_by_key[key] = _merge_evidence_item(merged_by_key[key], it)
+            else:
+                merged_by_key[key] = it
+
+            has_signal = (bool(eff_ext) and it.item_id in eff_ext) or it.score > 0.0
+            if not has_signal:
+                continue
+            if eff_ext:
+                raw_s = float(eff_ext[it.item_id]) if it.item_id in eff_ext else float(floor_ext + it.score * 1e-3)
+            else:
+                raw_s = float(it.score)
+            prev = local_best.get(key)
+            if prev is None or raw_s > prev[0]:
+                local_best[key] = (raw_s, it)
+
+        if not local_best:
+            continue
+        active_queries_with_signal += 1
+        ordered = sorted(
+            local_best.items(),
+            key=lambda kv: (-kv[1][0], kv[1][1].turn if kv[1][1].turn is not None else 0, kv[1][1].item_id),
+        )
+        s_max = ordered[0][1][0]
+        s_min = ordered[-1][1][0]
+        span = s_max - s_min
+        for rank, (key, (raw_s, _)) in enumerate(ordered):
+            norm_s = ((raw_s - s_min) / span) if span > 1e-12 else 1.0
+            rank_entries.setdefault(key, []).append((rank, norm_s))
+
+    quota_per_query = max(1, min(3, max_primary // max(1, active_queries_with_signal)))
+    fused_items: list[EvidenceItem] = []
+    for key, it in merged_by_key.items():
+        entries = rank_entries.get(key)
+        if entries:
+            rrf = sum(1.0 / (60.0 + r + 1.0) for r, _ in entries)
+            best_rank = min(r for r, _ in entries)
+            max_norm = max(ns for _, ns in entries)
+            quota_bonus = (0.05 / (1.0 + best_rank)) if best_rank < quota_per_query else 0.0
+            fused_score = quota_bonus + rrf + 0.002 * max_norm
+        else:
+            fused_score = 0.0
+        fused_items.append(replace(it, score=fused_score))
+
+    fused_items.sort(key=lambda it: (-it.score, it.turn if it.turn is not None else 0, it.item_id))
+    if has_any_ext:
+        merged_ext = {it.item_id: it.score for it in fused_items if it.score > 0.0}
+        return fused_items, (merged_ext or None)
+    return fused_items, None
+
+
+def _empty_render_receipt(
+    *,
+    request_id: str,
+    profile: PipelineProfile,
+    l0_admitted: int = 0,
+    l0_rejected: Mapping[str, str] | None = None,
+    elapsed_ms: float = 0.0,
+) -> RenderReceipt:
+    ledger = BudgetLedger(
+        total_budget=profile.total_budget,
+        p0_tokens=0,
+        p1_tokens=0,
+        p2_floor_requested=0,
+        p2_tokens_used=0,
+        p2_floor_returned=0,
+        p3_refill_tokens=0,
+        final_tokens=0,
+        dry_run_calls=0,
+        reclaimed_items=0,
+        eviction_refill_recovered=0,
+        compressed_items=0,
+        saved_by_compression=0,
+        dedup_skipped=0,
+    )
+    plan = PackingPlan(
+        p1_primary=(),
+        p1_anchored=(),
+        p2_verbatim=(),
+        p2_date_clues=(),
+        p2_events=(),
+        p2_broad=(),
+        p3_neighbors=(),
+        p3_recent=(),
+        text_overrides={},
+        dropped_reasons={},
+        ledger=ledger,
+    )
+    trace = StageTrace(
+        request_id=request_id,
+        profile_name=profile.name,
+        l0_admitted=l0_admitted,
+        l0_rejected=dict(l0_rejected or {}),
+        l1_channel_counts={},
+        l2_primary_ids=(),
+        l2_dropped={},
+        l3_dropped={},
+        delivered_spans=(),
+        commit_ok=True,
+        commit_reject_reason=None,
+        elapsed_ms=elapsed_ms,
+    )
+    return RenderReceipt(
+        text="",
+        final_tokens=0,
+        plan=plan,
+        trace=trace,
+        commit_ok=True,
+        commit_reject_reason=None,
+    )
 
 
 class StenoV3Pipeline:
@@ -198,8 +385,313 @@ class StenoV3Pipeline:
             external_rank_scores=external_rank_scores,
         )
 
+    def run_multi_query_view(
+        self,
+        view: AuthorizedView,
+        queries: Sequence[str],
+        *,
+        original_query: str | None = None,
+        query_embeddings: Sequence[Sequence[float] | None] | None = None,
+        precomputed_vec_scores_list: Sequence[Mapping[str, float] | None] | None = None,
+        external_rank_scores_list: Sequence[Mapping[str, float] | None] | None = None,
+    ) -> RenderReceipt:
+        t0 = perf_counter()
+        active_indices = [i for i, q in enumerate(queries) if isinstance(q, str) and q.strip()]
+
+        # 0 queries -> legal empty RenderReceipt, zero retrieval overhead
+        if not active_indices:
+            return _empty_render_receipt(
+                request_id=view.request_id,
+                profile=view.profile,
+                l0_admitted=len(view.records),
+                l0_rejected=view.rejected_by_l0,
+                elapsed_ms=(perf_counter() - t0) * 1000.0,
+            )
+
+        # 1 query -> 100% verbatim delegation to run_view() for byte-for-byte parity
+        if len(active_indices) == 1:
+            idx = active_indices[0]
+            q0 = queries[idx]
+            sub_view = view if view.query == q0 else replace(view, query=q0)
+            emb0 = query_embeddings[idx] if (query_embeddings and idx < len(query_embeddings)) else None
+            vec0 = (
+                precomputed_vec_scores_list[idx]
+                if (precomputed_vec_scores_list and idx < len(precomputed_vec_scores_list))
+                else None
+            )
+            ext0 = (
+                external_rank_scores_list[idx]
+                if (external_rank_scores_list and idx < len(external_rank_scores_list))
+                else None
+            )
+            return self.run_view(
+                sub_view,
+                query_embedding=emb0,
+                precomputed_vec_scores=vec0,
+                external_rank_scores=ext0,
+            )
+
+        # >= 2 queries -> share L0 AuthorizedView + Five4 links/status once, run L1 per query, merge before L2
+        supersedes_map, head_map, status_map = build_links_and_status(view.records)
+        num_sessions = len({r.session_id for r in view.records if r.session_id})
+        rec_dicts: list[dict[str, Any]] | None = None
+
+        per_query_dialogue: list[tuple[list[EvidenceItem], Mapping[str, float] | None]] = []
+        all_verbatim: list[list[EvidenceItem]] = []
+        all_events: list[list[EvidenceItem]] = []
+        all_broad: list[list[EvidenceItem]] = []
+        all_neighbors: list[list[EvidenceItem]] = []
+        all_recent: list[list[EvidenceItem]] = []
+        active_queries: list[str] = []
+
+        for idx in active_indices:
+            q_i = queries[idx]
+            active_queries.append(q_i)
+            sub_view = replace(view, query=q_i)
+            emb_i = query_embeddings[idx] if (query_embeddings and idx < len(query_embeddings)) else None
+            vec_map_i = (
+                precomputed_vec_scores_list[idx]
+                if (precomputed_vec_scores_list and idx < len(precomputed_vec_scores_list))
+                else None
+            )
+            ext_map_i = (
+                external_rank_scores_list[idx]
+                if (external_rank_scores_list and idx < len(external_rank_scores_list))
+                else None
+            )
+
+            bm25_i = _bm25f_scores(q_i, view.records)
+            if vec_map_i is not None:
+                vec_i = [float(vec_map_i.get(r.record_id, 0.0)) for r in view.records]
+            else:
+                vec_i = [
+                    cosine_sim(emb_i, r.embedding) if (emb_i and r.embedding) else 0.0
+                    for r in view.records
+                ]
+
+            date_window_note_i: str | None = None
+            eff_ext_i = ext_map_i
+            if ext_map_i and view.records:
+                from .bilingual_temporal import enhance_external_scores
+
+                if rec_dicts is None:
+                    rec_dicts = [
+                        {
+                            "id": r.record_id,
+                            "timestamp": r.timestamp,
+                            "session": r.session_id,
+                            "user": r.user_text,
+                            "assistant": r.assistant_text,
+                            "text": r.raw_text,
+                        }
+                        for r in view.records
+                    ]
+                eff_ext_i, temp_meta = enhance_external_scores(
+                    query=q_i,
+                    records=rec_dicts,
+                    vec_scores=vec_map_i or {},
+                    base_ext_scores=ext_map_i,
+                    now_dt=view.now,
+                    top_k=view.profile.max_primary,
+                )
+                date_window_note_i = temp_meta.get("date_window_note")
+
+            ext_ids_i = set(eff_ext_i.keys()) if eff_ext_i else None
+            d_i, n_i, r_i, ent_i = build_dialogue_channel(
+                sub_view,
+                query_embedding=emb_i,
+                precomputed_vec_scores=vec_map_i,
+                precomputed_bm25=bm25_i,
+                supersedes_map=supersedes_map,
+                status_map=status_map,
+                include_record_ids=ext_ids_i,
+            )
+            v_i = build_verbatim_channel(
+                sub_view,
+                precomputed_bm25=bm25_i,
+                supersedes_map=supersedes_map,
+                head_map=head_map,
+                status_map=status_map,
+            )
+            e_i = build_enhanced_event_channel(
+                sub_view,
+                bm25_scores=bm25_i,
+                vec_scores=vec_i,
+                status_map=status_map,
+                external_rank_scores=eff_ext_i,
+                date_window_note=date_window_note_i,
+            )
+            broad_trigger_i = should_trigger_broad_channel(
+                q_i,
+                top30_session_entropy=ent_i,
+                num_records=len(view.records),
+                num_sessions=num_sessions,
+            )
+            b_i = build_enhanced_broad_channel(
+                sub_view,
+                bm25_scores=bm25_i,
+                vec_scores=vec_i,
+                top30_session_entropy=ent_i,
+                should_trigger=broad_trigger_i,
+            )
+
+            per_query_dialogue.append((d_i, eff_ext_i))
+            all_verbatim.append(v_i)
+            all_events.append(e_i)
+            all_broad.append(b_i)
+            all_neighbors.append(n_i)
+            all_recent.append(r_i)
+
+        # Post-L1, Pre-L2 candidate pool merge (dedup + scale-invariant fair rank fusion)
+        dialogue_items, merged_ext_scores = _fuse_dialogue_channels(
+            per_query_dialogue,
+            max_primary=view.profile.max_primary,
+        )
+        verbatim_items = _merge_channel_items(all_verbatim, sort_by_score=True)
+        event_items = _merge_channel_items(all_events, sort_by_score=False)
+        broad_items = _merge_channel_items(all_broad, sort_by_score=False)
+        neighbor_items = _merge_channel_items(all_neighbors, sort_by_score=True)
+        recent_items = _merge_channel_items(all_recent, sort_by_score=True)
+
+        merged_query = (
+            original_query.strip()
+            if (original_query and original_query.strip())
+            else " ; ".join(active_queries)
+        )
+        merged_view = view if view.query == merged_query else replace(view, query=merged_query)
+
+        l1_counts = {
+            "dialogue": len(dialogue_items),
+            "verbatim": len(verbatim_items),
+            "event": len(event_items),
+            "broad": len(broad_items),
+            "neighbor": len(neighbor_items),
+            "recent": len(recent_items),
+        }
+
+        # L2 -> L3 -> L4 on unified merged candidate pool (single <= 4,500 tok packet)
+        adj = adjudicate(
+            merged_view,
+            dialogue_items=dialogue_items,
+            verbatim_items=verbatim_items,
+            event_items=event_items,
+            broad_items=broad_items,
+            neighbor_items=neighbor_items,
+            recent_items=recent_items,
+            external_rank_scores=merged_ext_scores,
+            head_map=head_map,
+        )
+        plan = arbitrate_and_pack(merged_view, adj)
+        elapsed_ms = (perf_counter() - t0) * 1000.0
+        return commit_and_render(
+            merged_view,
+            plan,
+            l1_counts=l1_counts,
+            l2_primary_ids=tuple(it.item_id for it in adj.primary_items),
+            l2_dropped=adj.dropped_reasons,
+            elapsed_ms=elapsed_ms,
+        )
+
+    def run_multi_query(
+        self,
+        *,
+        queries: Sequence[str],
+        raw_records: Sequence[Mapping[str, Any]],
+        original_query: str | None = None,
+        now: datetime | str | None = None,
+        cutoff_turn: int | None = None,
+        domain: str = "default",
+        auth_version: str = "v1",
+        allowed_paths: Iterable[str] | None = None,
+        revoked_ids: Iterable[str] | None = None,
+        scoped_filter_active: bool = False,
+        live_auth_checker: LiveAuthChecker | None = None,
+        query_embeddings: Sequence[Sequence[float] | None] | None = None,
+        precomputed_vec_scores_list: Sequence[Mapping[str, float] | None] | None = None,
+        external_rank_scores_list: Sequence[Mapping[str, float] | None] | None = None,
+        request_id: str | None = None,
+    ) -> RenderReceipt:
+        t0 = perf_counter()
+        active_indices = [i for i, q in enumerate(queries) if isinstance(q, str) and q.strip()]
+        if not active_indices:
+            return _empty_render_receipt(
+                request_id=request_id or f"req_{uuid4().hex[:12]}",
+                profile=self.profile,
+                elapsed_ms=(perf_counter() - t0) * 1000.0,
+            )
+
+        if len(active_indices) == 1:
+            idx = active_indices[0]
+            q0 = queries[idx]
+            view = build_authorized_view(
+                query=q0,
+                raw_records=raw_records,
+                now=now,
+                cutoff_turn=cutoff_turn,
+                domain=domain,
+                auth_version=auth_version,
+                allowed_paths=allowed_paths,
+                revoked_ids=revoked_ids,
+                profile=self.profile,
+                scoped_filter_active=scoped_filter_active,
+                live_auth_checker=live_auth_checker,
+                request_id=request_id,
+            )
+            emb0 = query_embeddings[idx] if (query_embeddings and idx < len(query_embeddings)) else None
+            vec0 = (
+                precomputed_vec_scores_list[idx]
+                if (precomputed_vec_scores_list and idx < len(precomputed_vec_scores_list))
+                else None
+            )
+            ext0 = (
+                external_rank_scores_list[idx]
+                if (external_rank_scores_list and idx < len(external_rank_scores_list))
+                else None
+            )
+            return self.run_view(
+                view,
+                query_embedding=emb0,
+                precomputed_vec_scores=vec0,
+                external_rank_scores=ext0,
+            )
+
+        active_queries = [queries[i] for i in active_indices]
+        merged_query = (
+            original_query.strip()
+            if (original_query and original_query.strip())
+            else " ; ".join(active_queries)
+        )
+        view = build_authorized_view(
+            query=merged_query,
+            raw_records=raw_records,
+            now=now,
+            cutoff_turn=cutoff_turn,
+            domain=domain,
+            auth_version=auth_version,
+            allowed_paths=allowed_paths,
+            revoked_ids=revoked_ids,
+            profile=self.profile,
+            scoped_filter_active=scoped_filter_active,
+            live_auth_checker=live_auth_checker,
+            request_id=request_id,
+        )
+        return self.run_multi_query_view(
+            view,
+            queries,
+            original_query=original_query,
+            query_embeddings=query_embeddings,
+            precomputed_vec_scores_list=precomputed_vec_scores_list,
+            external_rank_scores_list=external_rank_scores_list,
+        )
+
 
 def run_steno_v3(**kwargs: Any) -> RenderReceipt:
     """Convenience one-shot entry point for Steno v3."""
     profile = kwargs.pop("profile", None)
     return StenoV3Pipeline(profile=profile).run(**kwargs)
+
+
+def run_steno_v3_multi(**kwargs: Any) -> RenderReceipt:
+    """Convenience one-shot multi-query entry point for Steno v3."""
+    profile = kwargs.pop("profile", None)
+    return StenoV3Pipeline(profile=profile).run_multi_query(**kwargs)

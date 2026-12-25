@@ -26,7 +26,7 @@ from .contracts import (
     SpanRef,
     StageTrace,
 )
-from .pipeline import StenoV3Pipeline, run_steno_v3
+from .pipeline import StenoV3Pipeline, run_steno_v3, run_steno_v3_multi
 
 __all__ = [
     "TOTAL_BUDGET",
@@ -43,4 +43,5 @@ __all__ = [
     "RenderReceipt",
     "StenoV3Pipeline",
     "run_steno_v3",
+    "run_steno_v3_multi",
 ]
