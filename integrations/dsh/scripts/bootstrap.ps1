@@ -98,8 +98,9 @@ function Find-Python311Plus([string]$Explicit) {
     }
     foreach ($cand in ($candidates | Select-Object -Unique)) {
         try {
-            $args = if ((Split-Path -Leaf $cand).ToLower() -eq 'py.exe') { @('-3', '-c', 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}|{sys.executable}")') } else { @('-c', 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}|{sys.executable}")') }
-            $out = & $cand @args 2>$null
+            $probeCode = 'import sys; print(str(sys.version_info[0])+chr(46)+str(sys.version_info[1])+chr(124)+sys.executable)'
+            $pyProbeArgs = if ((Split-Path -Leaf $cand).ToLower() -eq 'py.exe') { @('-3', '-c', $probeCode) } else { @('-c', $probeCode) }
+            $out = & $cand @pyProbeArgs 2>$null
             if ($LASTEXITCODE -eq 0 -and $out) {
                 $parts = ($out | Select-Object -Last 1).Trim().Split('|')
                 if ($parts.Length -eq 2) {
@@ -239,8 +240,14 @@ for ep in endpoints:
 print(f"[steno-bootstrap] ERROR: Model download failed after fallback: {last_err}", file=sys.stderr)
 sys.exit(1)
 '@
-    & $VenvPython -c $dlScript $EmbeddingModel $ModelCacheDir
-    if ($LASTEXITCODE -ne 0) { throw "Failed to download embedding model $EmbeddingModel." }
+    $dlScriptPath = Join-Path $WorkspaceDir '_download_embedding_model.py'
+    Write-Utf8NoBom $dlScriptPath $dlScript
+    try {
+        & $VenvPython $dlScriptPath $EmbeddingModel $ModelCacheDir
+        if ($LASTEXITCODE -ne 0) { throw "Failed to download embedding model $EmbeddingModel." }
+    } finally {
+        Remove-Item -Force -ErrorAction SilentlyContinue $dlScriptPath
+    }
 }
 
 # Step 4: Optional DSH plugin registration
