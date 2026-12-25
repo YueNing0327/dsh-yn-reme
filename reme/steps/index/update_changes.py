@@ -81,6 +81,12 @@ class ChangeApplyStep(BaseStep):
     async def delete_paths(self, paths: list[str]) -> None:
         """Delete target-relative paths from the target."""
 
+    async def delete_oversized_path(self, abs_path: Path, max_file_bytes: int) -> tuple[bool, int]:
+        """Remove stale target state for an oversized file and confirm its size."""
+        del max_file_bytes
+        await self.delete_paths([self.to_workspace_relative(abs_path)])
+        return True, abs_path.stat().st_size
+
     @abstractmethod
     async def dump_target(self) -> None:
         """Persist the target."""
@@ -212,9 +218,11 @@ class ChangeApplyStep(BaseStep):
             size_bytes = abs_path.stat().st_size
             max_file_bytes = self.max_file_bytes()
             if self.reads_file_content and size_bytes > max_file_bytes:
-                await self.delete_paths([self.to_workspace_relative(abs_path)])
+                still_oversized, current_size = await self.delete_oversized_path(abs_path, max_file_bytes)
+                if not still_oversized:
+                    return abs_path, current_size
                 self.logger.warning(
-                    f"Skipping oversized file: {path} size_bytes={size_bytes} max_file_bytes={max_file_bytes}",
+                    f"Skipping oversized file: {path} size_bytes={current_size} max_file_bytes={max_file_bytes}",
                 )
                 results.append(
                     {
@@ -223,7 +231,7 @@ class ChangeApplyStep(BaseStep):
                         "success": True,
                         "skipped": True,
                         "reason": "file_too_large",
-                        "size_bytes": size_bytes,
+                        "size_bytes": current_size,
                         "max_file_bytes": max_file_bytes,
                     },
                 )
@@ -506,6 +514,24 @@ class UpdateIndexStep(ChangeApplyStep):
             missing = [path for path in paths if not self._to_abs_path(path).is_file()]
             if missing:
                 await self.file_store.delete(missing)
+
+    async def delete_oversized_path(self, abs_path: Path, max_file_bytes: int) -> tuple[bool, int]:
+        rel_path = self.to_workspace_relative(abs_path)
+        async with self.file_store._maintenance_guard():  # pylint: disable=protected-access
+            # Recheck under the store guard so a concurrent save that brings the
+            # file back within max_file_bytes is never evicted by a stale check.
+            try:
+                if not abs_path.is_file():
+                    await self.file_store.delete([rel_path])
+                    raise FileNotFoundError(f"not a file: {abs_path}")
+                current_size = abs_path.stat().st_size
+            except FileNotFoundError:
+                await self.file_store.delete([rel_path])
+                raise
+            if current_size <= max_file_bytes:
+                return False, current_size
+            await self.file_store.delete([rel_path])
+            return True, current_size
 
     async def dump_target(self) -> None:
         await self.file_store.dump()
