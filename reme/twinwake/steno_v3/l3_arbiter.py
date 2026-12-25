@@ -189,8 +189,12 @@ def _is_duplicate_of_packed(
                 return True
     if cand.user_text:
         u_clean = strip_inline_dates(cand.user_text).strip()
-        if u_clean and any(u_clean in existing for existing in packed_user_texts):
-            return True
+        if u_clean:
+            if len(u_clean) < 12:
+                if u_clean in packed_user_texts:
+                    return True
+            elif any(u_clean in existing for existing in packed_user_texts):
+                return True
     return False
 
 

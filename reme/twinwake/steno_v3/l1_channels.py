@@ -471,7 +471,7 @@ def build_verbatim_channel(
     if len(clue_indices) > 2:
         clue_indices.sort(
             key=lambda i: (
-                0 if "日程冲突线索" in items[i].date_clue_text else 1,
+                0 if "今日事项" in items[i].date_clue_text else (1 if "日程冲突线索" in items[i].date_clue_text else 2),
                 -(items[i].turn if items[i].turn is not None else -1),
                 -items[i].score,
             )

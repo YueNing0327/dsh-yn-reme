@@ -505,3 +505,60 @@ def test_memanchor_chronological_timeline_with_day_gaps():
     assert "+5天" in res.text
     assert "+10天" in res.text
 
+
+def test_four_party_audit_regressions():
+    """Locks in all P0/P1 regressions found in the 2026-12-25 four-party audit."""
+    from datetime import date, timedelta
+    from reme.twinwake.steno_v3.contracts import ChannelKind, EvidenceItem, SpanRef
+    from reme.twinwake.steno_v3.five4_engine import resolve_dates_v3
+    from reme.twinwake.steno_v3.l0_auth import build_authorized_view
+    from reme.twinwake.steno_v3.l3_arbiter import _is_duplicate_of_packed
+    from reme.twinwake.steno_v3.l4_renderer import _detect_self_contradictions
+
+    # 1. L0 numeric future timestamp + fail-closed missing turn under cutoff_turn
+    future_epoch = int((NOW + timedelta(days=2)).timestamp())
+    v = build_authorized_view(
+        query="测试",
+        raw_records=[
+            {"id": "num_fut", "path": "a.jsonl", "turn": 1, "timestamp": future_epoch, "user": "未来数值时间"},
+            {"id": "no_turn", "path": "a.jsonl", "timestamp": "2026-12-20T10:00:00+00:00", "user": "缺turn记录"},
+            {"id": "ok_rec", "path": "a.jsonl", "turn": 2, "timestamp": "2026-12-20T10:00:00+00:00", "user": "正常记录"},
+        ],
+        now=NOW,
+        cutoff_turn=5,
+    )
+    assert [r.record_id for r in v.records] == ["ok_rec"]
+    assert v.rejected_by_l0.get("num_fut") == "future_timestamp"
+    assert v.rejected_by_l0.get("no_turn") == "missing_turn_under_cutoff"
+
+    # 2. Five4 Chinese date edge cases: 上个周末 / 元旦后三天(10月) / 当天裸周三
+    wed_dt = datetime(2026, 12, 23, 9, 0, tzinfo=timezone.utc)  # 2026-12-23 is Wednesday
+    assert resolve_dates_v3("上个周末去爬山了", wed_dt) == []
+    assert date(2026, 12, 23) in resolve_dates_v3("周三下午开会", wed_dt)
+    oct_dt = datetime(2026, 10, 5, 9, 0, tzinfo=timezone.utc)
+    assert resolve_dates_v3("元旦后三天汇报", oct_dt) == [date(2027, 1, 4)]
+
+    # 3. L3 dedup must NOT kill short user turns as substrings of longer turns
+    short_item = EvidenceItem(
+        item_id="s1", channel=ChannelKind.DIALOGUE, span=SpanRef(root_id="s1", path="t.jsonl"),
+        text="用户：好的", user_text="好的",
+    )
+    assert not _is_duplicate_of_packed(short_item, set(), [], {"好的，明天下午三点开会"})
+    assert _is_duplicate_of_packed(short_item, set(), [], {"好的"})
+
+    # 4. L4 self-contradiction detector supports Chinese 2-char entities
+    it_pos = EvidenceItem(
+        item_id="c1", channel=ChannelKind.DIALOGUE, span=SpanRef(root_id="c1", path="t.jsonl"),
+        text="用户：上周我去杭州西湖旅游了", user_text="上周我去杭州西湖旅游了",
+        turn=1, timestamp="2026-12-10T10:00:00Z",
+    )
+    it_neg = EvidenceItem(
+        item_id="c2", channel=ChannelKind.DIALOGUE, span=SpanRef(root_id="c2", path="t.jsonl"),
+        text="用户：我从来没有去过杭州西湖", user_text="我从来没有去过杭州西湖",
+        turn=5, timestamp="2026-12-20T10:00:00Z",
+    )
+    pairs = _detect_self_contradictions([it_pos, it_neg], "我有没有去过杭州？")
+    assert len(pairs) == 1
+    assert pairs[0][0].span.root_id == "c1" and pairs[0][1].span.root_id == "c2"
+
+

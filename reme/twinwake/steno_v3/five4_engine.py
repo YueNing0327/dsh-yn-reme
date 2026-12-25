@@ -136,9 +136,13 @@ def resolve_dates_v3(text: str, base_dt: datetime | None) -> list[date]:
                         anchor = cny - timedelta(days=1) if fest == "除夕" else cny
                         break
             elif fest == "元旦":
-                anchor = date(base_d.year + (1 if base_d.month >= 11 else 0), 1, 1)
+                anchor = date(base_d.year, 1, 1)
+                if (anchor - base_d).days < -30:
+                    anchor = date(base_d.year + 1, 1, 1)
             elif fest == "国庆":
-                anchor = date(base_d.year + (1 if base_d.month >= 11 else 0), 10, 1)
+                anchor = date(base_d.year, 10, 1)
+                if (anchor - base_d).days < -30:
+                    anchor = date(base_d.year + 1, 10, 1)
             if anchor is not None:
                 out.append(anchor + timedelta(days=sign * num))
         if "大后天" in text:
@@ -162,9 +166,8 @@ def resolve_dates_v3(text: str, base_dt: datetime | None) -> list[date]:
                 out.append(monday_this_week + timedelta(days=target_wd))
             else:
                 diff = (target_wd - cur_wd) % 7
-                if diff > 0:
-                    out.append(base_d + timedelta(days=diff))
-        if "周末" in text:
+                out.append(base_d + timedelta(days=diff))
+        if re.search(r"(?<!上)(?<!上个)周末", text):
             cur_wd = base_d.weekday()
             if cur_wd < 5:
                 sat = base_d + timedelta(days=(5 - cur_wd))

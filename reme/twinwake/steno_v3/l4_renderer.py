@@ -288,7 +288,16 @@ _CONTRADICTION_STOPWORDS = {
     "them", "their", "our", "out", "now", "before", "after", "never", "ever", "kinda", "want", "wanting", "need",
     "help", "make", "sure", "trying", "thinking", "wondering", "really", "actually", "still", "like", "project",
     "process", "something", "anything",
+    "没有", "有没有", "是否", "曾经", "什么", "怎么", "这个", "那个", "之前", "以后", "一直", "从来", "去过", "用过",
 }
+
+
+def _is_salient_cr_token(tok: str) -> bool:
+    if tok in _CONTRADICTION_STOPWORDS:
+        return False
+    if len(tok) >= 3:
+        return True
+    return len(tok) == 2 and any("\u4e00" <= ch <= "\u9fff" for ch in tok)
 
 
 def _detect_self_contradictions(items: Sequence[EvidenceItem], query: str) -> list[tuple[EvidenceItem, EvidenceItem]]:
@@ -296,7 +305,7 @@ def _detect_self_contradictions(items: Sequence[EvidenceItem], query: str) -> li
         return []
     from .l1_channels import bilingual_tokens
 
-    q_toks = {t for t in bilingual_tokens(query) if len(t) >= 3 and t not in _CONTRADICTION_STOPWORDS}
+    q_toks = {t for t in bilingual_tokens(query) if _is_salient_cr_token(t)}
     if not q_toks:
         return []
     neg_items, pos_items = [], []
@@ -304,7 +313,7 @@ def _detect_self_contradictions(items: Sequence[EvidenceItem], query: str) -> li
         ut = (it.user_text or "").strip()
         if not ut:
             continue
-        toks = {t for t in bilingual_tokens(ut) if len(t) >= 3 and t not in _CONTRADICTION_STOPWORDS}
+        toks = {t for t in bilingual_tokens(ut) if _is_salient_cr_token(t)}
         q_ov = toks & q_toks
         if not q_ov:
             continue
