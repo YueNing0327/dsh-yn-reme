@@ -226,10 +226,10 @@ if (-not $SkipPythonInstall) {
     if (-not $SkipLocalEmbeddingDeps) {
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
-        & $VenvPython -c "import importlib.util, sys; sys.exit(0 if (importlib.util.find_spec('torch') and importlib.util.find_spec('transformers')) else 1)"
+        & $VenvPython -c "import torch, transformers" 2>$null
         $hasLocalEmbDeps = ($LASTEXITCODE -eq 0)
         if (-not $hasLocalEmbDeps) {
-            Write-Host '[steno-bootstrap] Installing lightweight CPU torch + transformers for local 0.6B v2 embeddings...'
+            Write-Host '[steno-bootstrap] Installing lightweight CPU torch + transformers + msvc-runtime for local 0.6B v2 embeddings...'
             $torchArgs = @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', 'torch')
             if ($PipIndexUrl) {
                 $torchArgs += @('--index-url', $PipIndexUrl)
@@ -238,12 +238,30 @@ if (-not $SkipPythonInstall) {
             }
             & $VenvPython @torchArgs
             $torchExit = $LASTEXITCODE
-            $tfArgs = @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', 'transformers', 'huggingface_hub')
+            $tfArgs = @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', 'transformers', 'huggingface_hub', 'msvc-runtime')
             if ($PipIndexUrl) { $tfArgs += @('--index-url', $PipIndexUrl) }
             & $VenvPython @tfArgs
             $tfExit = $LASTEXITCODE
-            if ($torchExit -ne 0 -or $tfExit -ne 0) {
-                Write-Warning 'Optional local embedding deps (torch/transformers) could not be installed; Steno will gracefully run in BM25-only mode.'
+            # Copy msvc-runtime DLLs into torch\lib so PyTorch loads cleanly on fresh Windows hosts without system VC++ Redistributable
+            $sitePkgDir = Join-Path $VenvDir 'Lib\site-packages'
+            $torchLibDir = Join-Path $sitePkgDir 'torch\lib'
+            if (Test-Path -LiteralPath $torchLibDir) {
+                foreach ($dllSrcDir in @($sitePkgDir, (Join-Path $VenvDir 'Scripts'), (Join-Path $VenvDir 'DLLs'))) {
+                    if (-not (Test-Path -LiteralPath $dllSrcDir)) { continue }
+                    Get-ChildItem -LiteralPath $dllSrcDir -Filter '*.dll' -ErrorAction SilentlyContinue | Where-Object {
+                        $_.Name -match '^(msvcp|vcruntime|concrt|vcomp|ucrtbase)'
+                    } | ForEach-Object {
+                        $destDll = Join-Path $torchLibDir $_.Name
+                        if (-not (Test-Path -LiteralPath $destDll)) {
+                            Copy-Item -LiteralPath $_.FullName -Destination $destDll -ErrorAction SilentlyContinue
+                        }
+                    }
+                }
+            }
+            & $VenvPython -c "import torch, transformers; print('[steno-bootstrap] Verified local_hf runtime: torch=' + torch.__version__ + ' transformers=' + transformers.__version__)"
+            $verifyExit = $LASTEXITCODE
+            if ($torchExit -ne 0 -or $tfExit -ne 0 -or $verifyExit -ne 0) {
+                Write-Warning 'Optional local embedding deps (torch/transformers) could not be verified; Steno will gracefully run in BM25-only mode.'
             }
         }
         $ErrorActionPreference = $prevEap
