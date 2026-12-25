@@ -1,0 +1,596 @@
+"""L1 Four Orthogonal Evidence Channels (No 72-slot zero-sum fighting).
+
+Channels:
+- Ch1 DialoguePair: User+Assistant paired dialogue units + 2-hop cross-session entity expansion (RouteA session).
+- Ch2 Verbatim (Five4): Authorized user verbatim, 5-field update/correction links, and date clues.
+- Ch3 Event (MemCell): Out-of-body state changes, instructions, preferences, cancellations/reschedules.
+- Ch4 Broad (MapReduce): Early/Mid/Late 3-period traceable fact coverage for macro/summary queries.
+
+All channels consume ONLY L0 `AuthorizedView` (never touch raw disk or bypass auth/cutoff).
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+import math
+import re
+from typing import Mapping, Sequence
+
+from .contracts import (
+    AuthorizedRecord,
+    AuthorizedView,
+    ChannelKind,
+    EvidenceItem,
+    SpanRef,
+)
+
+_EN_WORD_RE = re.compile(r"[a-z0-9_]+(?:[-/.][a-z0-9_]+)*", re.IGNORECASE)
+_CJK_SEQ_RE = re.compile(r"[\u4e00-\u9fff]+")
+_DATE_TOKEN_RE = re.compile(r"\d{4}[-/年]\d{1,2}(?:[-/月]\d{1,2}[日号]?)?|\d{1,2}月\d{1,2}[日号]")
+
+_BROAD_SUMMARY_RE = re.compile(
+    r"(?:\bsummar(?:y|ize|ise)\b|\brecap\b|\boverview\b|\bover\s+time\b|\bso\s+far\b|"
+    r"\bprogressed\b|\bdeveloped\b|\bthroughout\b|\bour\s+conversations?\b|"
+    r"总结|概括|回顾|梳理|脉络|进展|历程|整体|所有.*阶段|一路下来)",
+    re.IGNORECASE,
+)
+_BROAD_NEGATED_RE = re.compile(r"(?:不要总结|别总结|无需概括|\bno\s+summary\b|\bdon't\s+summarize\b)", re.IGNORECASE)
+
+_EVENT_UPDATE_RE = re.compile(
+    r"(?:改为|改成|换成|改期|推迟|延后|提前到|取消|作废|不再|停用|更新为|最新决定|记住|以后都|务必|不要再|"
+    r"\bchanged\s+to\b|\bswitched\s+to\b|\brescheduled\b|\bcancel(?:led|ed)\b|\bupdated\s+to\b|"
+    r"\binstead\s+of\b|\bno\s+longer\b|\bfrom\s+now\s+on\b|\balways\b|\bnever\b|\bprefer\b)",
+    re.IGNORECASE,
+)
+
+
+def bilingual_tokens(text: str) -> list[str]:
+    """Fast bilingual tokenizer (EN words + CJK unigrams/bigrams + dates)."""
+    if not text:
+        return []
+    lower = text.lower()
+    tokens: list[str] = []
+    tokens.extend(_EN_WORD_RE.findall(lower))
+    for seq in _CJK_SEQ_RE.findall(text):
+        n = len(seq)
+        if n == 1:
+            tokens.append(seq)
+        else:
+            for i in range(n):
+                tokens.append(seq[i])
+                if i + 1 < n:
+                    tokens.append(seq[i : i + 2])
+    return tokens
+
+
+try:
+    import numpy as _np  # type: ignore
+except Exception:  # pragma: no cover
+    _np = None
+
+
+def cosine_sim(a: Sequence[float] | None, b: Sequence[float] | None) -> float:
+    if a is None or b is None or len(a) == 0 or len(a) != len(b):
+        return 0.0
+    if _np is not None:
+        va = _np.asarray(a, dtype=_np.float32)
+        vb = _np.asarray(b, dtype=_np.float32)
+        na = float(_np.linalg.norm(va))
+        nb = float(_np.linalg.norm(vb))
+        if na <= 0.0 or nb <= 0.0:
+            return 0.0
+        val = float(_np.dot(va, vb)) / (na * nb)
+        return max(0.0, min(1.0, val))
+    dot = 0.0
+    na = 0.0
+    nb = 0.0
+    for x, y in zip(a, b):
+        dot += x * y
+        na += x * x
+        nb += y * y
+    if na <= 0.0 or nb <= 0.0:
+        return 0.0
+    val = dot / (math.sqrt(na) * math.sqrt(nb))
+    return max(0.0, min(1.0, val))
+
+
+def _bm25f_scores(query: str, records: Sequence[AuthorizedRecord]) -> list[float]:
+    """Field-weighted BM25F (user=1.85, entity/header=0.90, assistant=0.72), zero position bias."""
+    q_tokens = bilingual_tokens(query)
+    if not q_tokens or not records:
+        return [0.0] * len(records)
+
+    q_set = set(q_tokens)
+    n_docs = len(records)
+    df: dict[str, int] = defaultdict(int)
+    doc_fields: list[tuple[dict[str, int], dict[str, int], dict[str, int], float]] = []
+
+    total_len = 0.0
+    for rec in records:
+        u_toks = bilingual_tokens(rec.user_text or rec.raw_text)
+        e_toks = bilingual_tokens(" ".join(rec.entity_keys))
+        a_toks = bilingual_tokens(rec.assistant_text[:900]) if rec.assistant_text else []
+
+        u_tf: dict[str, int] = defaultdict(int)
+        for t in u_toks:
+            u_tf[t] += 1
+        e_tf: dict[str, int] = defaultdict(int)
+        for t in e_toks:
+            e_tf[t] += 1
+        a_tf: dict[str, int] = defaultdict(int)
+        for t in a_toks:
+            a_tf[t] += 1
+
+        seen = set(u_tf) | set(e_tf) | set(a_tf)
+        for t in seen:
+            if t in q_set:
+                df[t] += 1
+
+        w_len = 1.85 * len(u_toks) + 0.90 * len(e_toks) + 0.72 * len(a_toks) + 1.0
+        total_len += w_len
+        doc_fields.append((u_tf, e_tf, a_tf, w_len))
+
+    avg_len = max(1.0, total_len / n_docs)
+    k1 = 1.2
+    b = 0.75
+    scores: list[float] = []
+    for u_tf, e_tf, a_tf, w_len in doc_fields:
+        s = 0.0
+        for t in q_tokens:
+            f_df = df.get(t, 0)
+            if f_df <= 0:
+                continue
+            idf = math.log(1.0 + (n_docs - f_df + 0.5) / (f_df + 0.5))
+            tf = 1.85 * u_tf.get(t, 0) + 0.90 * e_tf.get(t, 0) + 0.72 * a_tf.get(t, 0)
+            if tf <= 0.0:
+                continue
+            denom = tf + k1 * (1.0 - b + b * (w_len / avg_len))
+            s += idf * (tf * (k1 + 1.0)) / denom
+        scores.append(s)
+    return scores
+
+
+def _format_dialogue_text(rec: AuthorizedRecord, *, pair_enabled: bool) -> str:
+    if pair_enabled and rec.user_text and rec.assistant_text:
+        return f"用户：{rec.user_text}\n助手：{rec.assistant_text}"
+    if rec.user_text and not rec.assistant_text:
+        return f"用户：{rec.user_text}"
+    if rec.assistant_text and not rec.user_text:
+        return f"助手：{rec.assistant_text}"
+    return rec.raw_text
+
+
+def _make_span(rec: AuthorizedRecord) -> SpanRef:
+    return SpanRef(
+        root_id=rec.record_id,
+        path=rec.path,
+        start_line=rec.start_line,
+        end_line=rec.end_line,
+        source_version=rec.source_version,
+    )
+
+
+def build_dialogue_channel(
+    view: AuthorizedView,
+    *,
+    query_embedding: Sequence[float] | None = None,
+    precomputed_vec_scores: Mapping[str, float] | None = None,
+    precomputed_bm25: Sequence[float] | None = None,
+    supersedes_map: Mapping[str, tuple[str, ...]] | None = None,
+    status_map: Mapping[str, str] | None = None,
+    include_record_ids: set[str] | None = None,
+    max_pool: int = 120,
+) -> tuple[list[EvidenceItem], list[EvidenceItem], list[EvidenceItem], float]:
+    """L1-Ch1: Paired User+Assistant dialogue channel with 2-hop cross-session entity expansion.
+
+    Returns: (dialogue_items, neighbor_refills, recent_refills, top30_session_entropy)
+    """
+    records = view.records
+    if not records:
+        return [], [], [], 0.0
+
+    bm25 = list(precomputed_bm25) if precomputed_bm25 is not None else _bm25f_scores(view.query, records)
+    if precomputed_vec_scores is not None:
+        vec = [float(precomputed_vec_scores.get(r.record_id, 0.0)) for r in records]
+    else:
+        vec = [
+            cosine_sim(query_embedding, r.embedding) if (query_embedding and r.embedding) else 0.0
+            for r in records
+        ]
+
+    # Rank-based RRF60 fusion (scale-invariant, zero position bias)
+    bm25_order = sorted(range(len(records)), key=lambda i: (-bm25[i], i))
+    vec_order = sorted(range(len(records)), key=lambda i: (-vec[i], i))
+    bm25_rank = {idx: r + 1 for r, idx in enumerate(bm25_order)}
+    vec_rank = {idx: r + 1 for r, idx in enumerate(vec_order)}
+
+    # Min-max normalized weighted fusion (0.68 dense + 0.32 BM25F) + RRF stability boost; zero position bias
+    has_vec = any(v > 0.0 for v in vec)
+    max_bm = max(bm25) if bm25 else 0.0
+    max_vc = max(vec) if vec else 0.0
+    min_vc = min((v for v in vec if v > 0.0), default=0.0) if has_vec else 0.0
+    vc_span = max(1e-9, max_vc - min_vc)
+
+    fused: list[float] = []
+    for i in range(len(records)):
+        n_bm = (bm25[i] / max_bm) if max_bm > 1e-9 else 0.0
+        if has_vec:
+            n_vc = max(0.0, (vec[i] - min_vc) / vc_span) if vec[i] > 0.0 else 0.0
+            rrf = (1.0 / (60.0 + vec_rank[i])) * 1.4 + ((1.0 / (60.0 + bm25_rank[i])) * 0.6 if bm25[i] > 0.0 else 0.0)
+            base = 0.68 * n_vc + 0.32 * n_bm + 2.5 * rrf
+        else:
+            rrf = (1.0 / (60.0 + bm25_rank[i])) if bm25[i] > 0.0 else 0.0
+            base = n_bm + 2.0 * rrf
+        if records[i].is_daily_index:
+            base *= 0.65
+        fused.append(base)
+
+    # 2-Hop cross-session entity expansion using L0 reliable session_id (RouteA)
+    entity_sessions: dict[str, set[str]] = defaultdict(set)
+    entity_indices: dict[str, list[int]] = defaultdict(list)
+    for i, rec in enumerate(records):
+        sess = rec.session_id
+        for e in rec.entity_keys:
+            if sess:
+                entity_sessions[e].add(sess)
+            entity_indices[e].append(i)
+
+    seed_indices = sorted(range(len(records)), key=lambda i: (-fused[i], i))[:10]
+    two_hop_bonus: dict[int, float] = defaultdict(float)
+    for s_idx in seed_indices:
+        if fused[s_idx] <= 0.0:
+            continue
+        seed_sess = records[s_idx].session_id
+        for e in records[s_idx].entity_keys:
+            # Strict cross-session 2-hop: entity must bridge >= 2 distinct real sessions
+            if len(entity_sessions.get(e, ())) < 2:
+                continue
+            for cand_idx in entity_indices[e]:
+                if cand_idx == s_idx:
+                    continue
+                if seed_sess and records[cand_idx].session_id == seed_sess:
+                    continue
+                two_hop_bonus[cand_idx] = max(two_hop_bonus[cand_idx], 0.35 * fused[s_idx])
+
+    final_scores = [fused[i] + two_hop_bonus.get(i, 0.0) for i in range(len(records))]
+
+    # Compute normalized session entropy over top-30 for Ch4 Broad trigger
+    ranked_all = sorted(range(len(records)), key=lambda i: (-final_scores[i], i))
+    top30 = [i for i in ranked_all[:30] if final_scores[i] > 0.0]
+    sess_counts: dict[str, int] = defaultdict(int)
+    for i in top30:
+        sess_key = records[i].session_id or f"anon_{i}"
+        sess_counts[sess_key] += 1
+    if len(sess_counts) >= 2 and top30:
+        total_t = float(len(top30))
+        ent = -sum((c / total_t) * math.log(c / total_t) for c in sess_counts.values())
+        norm_entropy = ent / math.log(len(sess_counts))
+    else:
+        norm_entropy = 0.0
+
+    dialogue_items: list[EvidenceItem] = []
+    neighbor_items: list[EvidenceItem] = []
+    recent_items: list[EvidenceItem] = []
+    pair_enabled = view.profile.enable_dialogue_pairing
+
+    selected_indices = list(ranked_all[:max_pool])
+    if include_record_ids:
+        seen_idx = set(selected_indices)
+        for idx in ranked_all[max_pool:]:
+            if records[idx].record_id in include_record_ids and idx not in seen_idx:
+                selected_indices.append(idx)
+                seen_idx.add(idx)
+
+    for idx in selected_indices:
+        rec = records[idx]
+        if rec.extra.get("is_neighbor"):
+            neighbor_items.append(
+                EvidenceItem(
+                    item_id=f"nbr:{rec.record_id}",
+                    channel=ChannelKind.NEIGHBOR,
+                    span=_make_span(rec),
+                    text=_format_dialogue_text(rec, pair_enabled=pair_enabled),
+                    user_text=rec.user_text,
+                    assistant_text=rec.assistant_text,
+                    session_id=rec.session_id,
+                    turn=rec.turn,
+                    timestamp=rec.timestamp,
+                    known_at=rec.known_at,
+                    score=final_scores[idx],
+                    entity_keys=rec.entity_keys,
+                    supersedes_ids=rec.supersedes_ids,
+                    embedding=rec.embedding,
+                    allow_assistant_compress=bool(rec.assistant_text),
+                    is_daily_index=rec.is_daily_index,
+                )
+            )
+            continue
+        if rec.extra.get("is_recent"):
+            recent_items.append(
+                EvidenceItem(
+                    item_id=f"rec:{rec.record_id}",
+                    channel=ChannelKind.RECENT,
+                    span=_make_span(rec),
+                    text=_format_dialogue_text(rec, pair_enabled=pair_enabled),
+                    user_text=rec.user_text,
+                    assistant_text=rec.assistant_text,
+                    session_id=rec.session_id,
+                    turn=rec.turn,
+                    timestamp=rec.timestamp,
+                    known_at=rec.known_at,
+                    score=final_scores[idx],
+                    entity_keys=rec.entity_keys,
+                    supersedes_ids=rec.supersedes_ids,
+                    embedding=rec.embedding,
+                    allow_assistant_compress=bool(rec.assistant_text),
+                    is_daily_index=rec.is_daily_index,
+                )
+            )
+            continue
+
+        sup_ids = tuple(dict.fromkeys((*rec.supersedes_ids, *((supersedes_map or {}).get(rec.record_id, ())))))
+        if final_scores[idx] <= 0.0 and not sup_ids:
+            continue
+
+        st_tag = (status_map or {}).get(rec.record_id)
+        dialogue_items.append(
+            EvidenceItem(
+                item_id=rec.record_id,
+                channel=ChannelKind.DIALOGUE,
+                span=_make_span(rec),
+                text=_format_dialogue_text(rec, pair_enabled=pair_enabled),
+                user_text=rec.user_text,
+                assistant_text=rec.assistant_text,
+                session_id=rec.session_id,
+                turn=rec.turn,
+                timestamp=rec.timestamp,
+                known_at=rec.known_at,
+                score=final_scores[idx],
+                entity_keys=rec.entity_keys,
+                supersedes_ids=sup_ids,
+                embedding=rec.embedding,
+                allow_assistant_compress=bool(rec.assistant_text),
+                is_daily_index=rec.is_daily_index,
+                metadata={"two_hop_bonus": two_hop_bonus.get(idx, 0.0), "status_tag": st_tag},
+            )
+        )
+
+    return dialogue_items, neighbor_items, recent_items, norm_entropy
+
+
+def build_verbatim_channel(
+    view: AuthorizedView,
+    *,
+    precomputed_bm25: Sequence[float] | None = None,
+    supersedes_map: Mapping[str, tuple[str, ...]] | None = None,
+    head_map: Mapping[str, tuple[str, ...]] | None = None,
+    status_map: Mapping[str, str] | None = None,
+) -> list[EvidenceItem]:
+    """L1-Ch2: Five4 authorized user verbatim, Clockwork (due/cancel-mute), and Links head resolution.
+
+    Silent when scoped_filter_active is True (respects desktop _SCOPED safety boundary).
+    """
+    if not view.profile.enable_verbatim_channel or view.scoped_filter_active:
+        return []
+
+    from .five4_engine import evaluate_clockwork_clue
+
+    all_records = view.records
+    if not all_records:
+        return []
+
+    bm25_all = list(precomputed_bm25) if precomputed_bm25 is not None else _bm25f_scores(view.query, all_records)
+    q_dates = set(_DATE_TOKEN_RE.findall(view.query or ""))
+    head_targets: set[str] = set()
+    for heads in (head_map or {}).values():
+        head_targets.update(heads)
+
+    items: list[EvidenceItem] = []
+    for rec, sc in zip(all_records, bm25_all):
+        if not rec.user_text:
+            continue
+        st = (status_map or {}).get(rec.record_id)
+        sup_ids = tuple(dict.fromkeys((*rec.supersedes_ids, *((supersedes_map or {}).get(rec.record_id, ())))))
+        has_five4 = bool(rec.extra.get("five4_op") or rec.extra.get("five4_item") or rec.extra.get("five4_target"))
+        date_clue = evaluate_clockwork_clue(rec, now_dt=view.now, status=st)
+        date_hit = bool(q_dates and any(d in rec.user_text or (rec.timestamp and d in rec.timestamp) for d in q_dates))
+        is_update = bool(sup_ids or has_five4 or rec.record_id in head_targets)
+
+        # Precision-only gate: Ch2 Verbatim fires ONLY on verified Five4/update/head-resolution,
+        # active Clockwork due-date clues, or explicit query date hits (NEVER floods on generic BM25 overlap).
+        if not (is_update or date_clue or date_hit):
+            continue
+
+        boost = 0.0
+        if is_update:
+            boost += 0.25
+        if date_hit or date_clue:
+            boost += 0.20
+
+        anchors: list[str] = list(sup_ids)
+        target = str(rec.extra.get("five4_target") or "").strip()
+        if target and target not in anchors:
+            anchors.append(target)
+
+        group_id = f"f4grp:{rec.record_id}" if (date_clue or anchors) else None
+        vid = f"v54:{rec.record_id}"
+        items.append(
+            EvidenceItem(
+                item_id=vid,
+                channel=ChannelKind.VERBATIM,
+                span=_make_span(rec),
+                text=rec.user_text,
+                user_text=rec.user_text,
+                assistant_text="",
+                session_id=rec.session_id,
+                turn=rec.turn,
+                timestamp=rec.timestamp,
+                known_at=rec.known_at,
+                score=sc + boost,
+                entity_keys=rec.entity_keys,
+                supersedes_ids=sup_ids,
+                anchor_ids=tuple(anchors),
+                atomic_group_id=group_id,
+                date_clue_text=date_clue,
+                date_clue_sources=(vid,) if date_clue else (),
+                embedding=rec.embedding,
+                allow_assistant_compress=False,  # User verbatim is NEVER truncated
+                is_daily_index=rec.is_daily_index,
+                metadata={
+                    "five4_op": rec.extra.get("five4_op"),
+                    "five4_item": rec.extra.get("five4_item"),
+                    "status_tag": st,
+                },
+            )
+        )
+
+    items.sort(key=lambda it: (-it.score, it.turn if it.turn is not None else -1, it.item_id))
+    return items[:28]
+
+
+def build_event_channel(view: AuthorizedView) -> list[EvidenceItem]:
+    """L1-Ch3: Independent Event/State Evolution channel (audit-clean MemCell equivalent).
+
+    Captures out-of-body status updates, directives, preferences, and reschedules bound strictly
+    to physical L0 spans (zero fabricated facts).
+    """
+    if not view.profile.enable_event_channel:
+        return []
+
+    records = view.records
+    if not records:
+        return []
+
+    bm25 = _bm25f_scores(view.query, records)
+    items: list[EvidenceItem] = []
+    for rec, sc in zip(records, bm25):
+        text_body = rec.user_text or rec.raw_text
+        explicit_event = bool(rec.extra.get("event_type") or rec.supersedes_ids or rec.extra.get("five4_op"))
+        lexical_event = bool(_EVENT_UPDATE_RE.search(text_body))
+        if not (explicit_event or lexical_event):
+            continue
+        if sc <= 0.0 and not explicit_event:
+            continue
+
+        ts_prefix = f"[{rec.timestamp[:10]}] " if rec.timestamp else ""
+        ev_label = str(rec.extra.get("event_type") or rec.extra.get("five4_op") or "状态演进")
+        summary_line = f"{ts_prefix}({ev_label}) {text_body}"
+        items.append(
+            EvidenceItem(
+                item_id=f"ev:{rec.record_id}",
+                channel=ChannelKind.EVENT,
+                span=_make_span(rec),
+                text=summary_line,
+                user_text=rec.user_text,
+                assistant_text="",
+                session_id=rec.session_id,
+                turn=rec.turn,
+                timestamp=rec.timestamp,
+                known_at=rec.known_at,
+                score=sc + (0.30 if explicit_event else 0.10),
+                entity_keys=rec.entity_keys,
+                supersedes_ids=rec.supersedes_ids,
+                anchor_ids=rec.supersedes_ids,
+                allow_assistant_compress=False,
+                is_daily_index=rec.is_daily_index,
+                metadata={"event_type": ev_label},
+            )
+        )
+
+    # Order chronologically for readable state evolution after selecting top-20 by relevance
+    items.sort(key=lambda it: (-it.score, it.item_id))
+    top_events = items[:20]
+    top_events.sort(key=lambda it: (it.timestamp or "", it.turn if it.turn is not None else 0, it.item_id))
+    return top_events
+
+
+def should_trigger_broad_channel(
+    query: str, *, top30_session_entropy: float, num_records: int, num_sessions: int = 0
+) -> bool:
+    """General semantic + high-dispersion gate for Ch4 Broad (zero benchmark/category peeking)."""
+    if num_records < 3:
+        return False
+    q = query or ""
+    if _BROAD_NEGATED_RE.search(q):
+        return False
+    if _BROAD_SUMMARY_RE.search(q):
+        return True
+    # Only trigger via dispersion when hits are very evenly spread across many distinct sessions
+    return top30_session_entropy >= 0.95 and num_sessions >= 5 and num_records >= 12
+
+
+def build_broad_channel(
+    view: AuthorizedView,
+    *,
+    top30_session_entropy: float,
+    per_segment_limit: int = 2,
+) -> list[EvidenceItem]:
+    """L1-Ch4: Cross-Period Early / Mid / Late traceable coverage (audit-clean MapReduce equivalent).
+
+    Partitions L0 authorized records chronologically into 3 buckets and selects the most relevant
+    verbatim-backed facts from each period, preserving real physical timestamps (zero unknown dates).
+    """
+    if not view.profile.enable_broad_channel:
+        return []
+    records = view.records
+    if not should_trigger_broad_channel(
+        view.query,
+        top30_session_entropy=top30_session_entropy,
+        num_records=len(records),
+        num_sessions=len({r.session_id for r in records if r.session_id}),
+    ):
+        return []
+
+    ordered = sorted(
+        records,
+        key=lambda r: (r.timestamp or "", r.turn if r.turn is not None else 0, r.record_id),
+    )
+    n = len(ordered)
+    c1 = max(1, n // 3)
+    c2 = max(c1 + 1, (2 * n) // 3)
+    buckets = (
+        ("早期(1/3)", ordered[:c1]),
+        ("中期(2/3)", ordered[c1:c2]),
+        ("近期(3/3)", ordered[c2:]),
+    )
+
+    broad_items: list[EvidenceItem] = []
+    for seg_label, seg_records in buckets:
+        if not seg_records:
+            continue
+        seg_scores = _bm25f_scores(view.query, seg_records)
+        ranked = sorted(range(len(seg_records)), key=lambda i: (-seg_scores[i], i))
+        picked = 0
+        for i in ranked:
+            if picked >= per_segment_limit:
+                break
+            rec = seg_records[i]
+            # Even if lexical overlap is modest, guarantee at least 1 representative anchor per period
+            if seg_scores[i] <= 0.0 and picked > 0:
+                continue
+            body = (rec.user_text or rec.raw_text).strip()
+            if not body:
+                continue
+            ts_str = rec.timestamp[:10] if rec.timestamp else f"Turn#{rec.turn}" if rec.turn is not None else "历史记录"
+            broad_items.append(
+                EvidenceItem(
+                    item_id=f"broad:{seg_label}:{rec.record_id}",
+                    channel=ChannelKind.BROAD,
+                    span=_make_span(rec),
+                    text=f"[{seg_label} | {ts_str}] {body}",
+                    user_text=rec.user_text,
+                    assistant_text="",
+                    session_id=rec.session_id,
+                    turn=rec.turn,
+                    timestamp=rec.timestamp,
+                    known_at=rec.known_at,
+                    score=seg_scores[i] + 0.05,
+                    entity_keys=rec.entity_keys,
+                    supersedes_ids=rec.supersedes_ids,
+                    allow_assistant_compress=False,
+                    is_daily_index=rec.is_daily_index,
+                    metadata={"segment": seg_label},
+                )
+            )
+            picked += 1
+
+    return broad_items
