@@ -6,7 +6,7 @@
 
 **Steno 是 DeepSeek Harness 桌面端的长期记忆插件。** 跨会话查找过去的约定、决定和原话，也可以在只读侧栏查看来源。记忆以 Markdown 文件保存在本地，你可以直接打开、编辑和备份。
 
-[下载 Steno v3.1.0](https://github.com/YueNing0327/dsh-yn-steno/releases/tag/v3.1.0) · [安装与配置](./integrations/dsh/README_ZH.md)
+[下载 Steno v3.1.0](https://github.com/YueNing0327/dsh-yn-steno/releases/tag/v3.1.0) · [安装与配置](./integrations/dsh/README_ZH.md) · [架构手册](docs/steno/architecture.md) · [读取方法论](docs/steno/methodology.md)
 
 安装好 DSH Desktop 后，在终端运行：
 
