@@ -16,6 +16,29 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import math
+import os
+from pathlib import Path
+import sys
+import unittest
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+try:
+    import agentscope  # noqa: F401
+except ModuleNotFoundError:
+    import types
+
+    _reme_root = str(_REPO_ROOT / "reme")
+    if "reme" not in sys.modules:
+        _m = types.ModuleType("reme")
+        _m.__path__ = [_reme_root]
+        sys.modules["reme"] = _m
+    if "reme.twinwake" not in sys.modules:
+        _tw = types.ModuleType("reme.twinwake")
+        _tw.__path__ = [os.path.join(_reme_root, "twinwake")]
+        sys.modules["reme.twinwake"] = _tw
 
 from reme.twinwake.steno_v3 import (
     TOTAL_BUDGET,
@@ -933,6 +956,102 @@ def test_v321_cut4a_broad_no_high_entropy_fallback():
     assert should_trigger_broad_channel(
         "不要总结，直接告诉我端口。", top30_session_entropy=0.99, num_records=50, num_sessions=20
     ) is False
+
+
+def test_7arm_fusion_modes_exact_math_and_budget():
+    """Verify all 3 native 7-Arm fusion modes: Equal RRF (1.0/0), Asymmetric Anchored (2.0/6), Weighted RRF (1.5/0)."""
+    from reme.twinwake.steno_v3.contracts import ChannelKind, EvidenceItem, SpanRef
+    from reme.twinwake.steno_v3.pipeline import _fuse_dialogue_channels
+
+    def _ev(eid: str, turn: int, score: float) -> EvidenceItem:
+        return EvidenceItem(
+            item_id=eid,
+            channel=ChannelKind.DIALOGUE,
+            span=SpanRef(root_id=eid, path="s.jsonl", start_line=turn, end_line=turn),
+            text=f"turn {turn} content for {eid}",
+            user_text=f"user {eid}",
+            turn=turn,
+            score=score,
+        )
+
+    # q0 ranks p0..p7 (ranks 0..7); q1 & q2 both rank s0..s2 at ranks 0..2 and p0..p5 absent.
+    q0_items = [_ev(f"p{i}", i + 1, 100.0 - i) for i in range(8)]
+    q0_ext = {f"p{i}": 100.0 - i for i in range(8)}
+    q1_items = [_ev(f"s{i}", 20 + i, 100.0 - i) for i in range(4)]
+    q1_ext = {f"s{i}": 100.0 - i for i in range(4)}
+    q2_items = [_ev(f"s{i}", 20 + i, 99.0 - i) for i in range(4)]
+    q2_ext = {f"s{i}": 99.0 - i for i in range(4)}
+    per_q = [(q0_items, q0_ext), (q1_items, q1_ext), (q2_items, q2_ext)]
+
+    # 1) Equal RRF (Standard / Arm 00 / Arm 01): s0 appears in q1 & q2 at rank 0 -> beats p0 (only in q0 rank 0)
+    fused_eq, ext_eq = _fuse_dialogue_channels(per_q, max_primary=12, primary_weight=1.0, primary_top_k_floor=0)
+    eq_order = [it.item_id for it in fused_eq]
+    assert eq_order[0] == "s0"
+    assert ext_eq is not None and math.isclose(
+        ext_eq["s0"], 0.05 / 1.0 + 2.0 / 61.0 + 0.002 * 1.0, rel_tol=1e-9
+    )
+
+    # 2) Asymmetric Primary Anchoring (Arm 10 / Arm 11: 2.0 / 6): p0..p5 strictly locked into Top-6 seats!
+    fused_asym, ext_asym = _fuse_dialogue_channels(per_q, max_primary=12, primary_weight=2.0, primary_top_k_floor=6)
+    asym_order = [it.item_id for it in fused_asym]
+    assert asym_order[:6] == [f"p{i}" for i in range(6)]
+    assert ext_asym is not None and math.isclose(
+        ext_asym["p0"], 0.20 + 0.05 / 1.0 + 2.0 / 61.0 + 0.002 * 1.0, rel_tol=1e-9
+    )
+    assert ext_asym["p5"] > ext_asym["s0"]
+
+    # 3) Weighted RRF without seat locking (Arm 20: 1.5 / 0): q0 gets 1.5x weight, NO Top-6 seat lock
+    fused_w, ext_w = _fuse_dialogue_channels(per_q, max_primary=12, primary_weight=1.5, primary_top_k_floor=0)
+    w_order = [it.item_id for it in fused_w]
+    # s0 gets 2.0/61 from q1+q2 vs p0's 1.5/61 from q0 -> s0 still outranks p0 (no seat lock)
+    assert w_order[0] == "s0"
+    assert ext_w is not None and math.isclose(
+        ext_w["p0"], 0.05 / 1.0 + 1.5 / 61.0 + 0.002 * 1.0, rel_tol=1e-9
+    )
+    # p0 strictly beats s1 (which has rank 1 in q1+q2 -> lower quota_bonus) and p6 beats equal-RRF score
+    assert ext_w["p0"] > ext_eq["p0"]
+    assert ext_w["p5"] < ext_w["s0"]
+
+    # 4) End-to-end deterministic run_multi_query across all 3 profiles under <= 4,500 budget
+    records = [
+        {
+            "id": f"r{i}",
+            "path": f"s{i}.jsonl",
+            "start_line": 1,
+            "turn": i + 1,
+            "timestamp": f"2026-12-{(i % 20) + 1:02d}T10:00:00+00:00",
+            "user": f"Record {i}: gateway host node-{i} uses port {8000 + i} and backup vault B{i}.",
+            "assistant": f"Confirmed node-{i} port {8000 + i}.",
+        }
+        for i in range(16)
+    ]
+    for pw, pf in ((1.0, 0), (2.0, 6), (1.5, 0)):
+        prof = PipelineProfile(
+            max_primary=12,
+            multi_query_primary_weight=pw,
+            multi_query_primary_top_k_floor=pf,
+        )
+        r1 = StenoV3Pipeline(profile=prof).run_multi_query(
+            queries=["gateway host port", "backup vault location"],
+            raw_records=records,
+            now=NOW,
+        )
+        r2 = StenoV3Pipeline(profile=prof).run_multi_query(
+            queries=["gateway host port", "backup vault location"],
+            raw_records=records,
+            now=NOW,
+        )
+        assert r1.commit_ok is True
+        assert r1.final_tokens <= TOTAL_BUDGET
+        assert r1.text == r2.text
+
+
+def load_tests(loader, tests, pattern):  # pragma: no cover - unittest discovery bridge
+    suite = unittest.TestSuite()
+    for name, obj in list(globals().items()):
+        if name.startswith("test_") and callable(obj):
+            suite.addTest(unittest.FunctionTestCase(obj))
+    return suite
 
 
 

@@ -142,8 +142,12 @@ from reme.twinwake import search as tw_search  # noqa: E402
 from reme.twinwake.projection import Evidence  # noqa: E402
 from reme.twinwake.steno_v3 import (  # noqa: E402
     ENV_STENO_V3,
+    ENV_STENO_V3_PRIMARY_TOP_K_FLOOR,
+    ENV_STENO_V3_PRIMARY_WEIGHT,
+    ENV_STENO_V3_R4,
     TOTAL_BUDGET,
     is_steno_v3_enabled,
+    is_steno_v3_r4_enabled,
 )
 from reme.twinwake.steno_v3.l4_renderer import count_tokens  # noqa: E402
 
@@ -344,13 +348,28 @@ def _patch_scoped_retrieval(evidence: dict[str, Evidence], chunks: list[_FakeChu
 
 
 class TestStenoV3Toggle(unittest.TestCase):
-    def test_toggle_default_off_and_explicit_on(self):
-        self.assertFalse(is_steno_v3_enabled({}))
-        self.assertFalse(is_steno_v3_enabled({ENV_STENO_V3: "0"}))
-        self.assertFalse(is_steno_v3_enabled({ENV_STENO_V3: ""}))
-        self.assertFalse(is_steno_v3_enabled({ENV_STENO_V3: "false"}))
+    def test_toggle_default_on_and_explicit_rollback(self):
+        # Default ON when REME_STENO_V3 is unset or empty
+        self.assertTrue(is_steno_v3_enabled({}))
+        self.assertTrue(is_steno_v3_enabled({ENV_STENO_V3: ""}))
         self.assertTrue(is_steno_v3_enabled({ENV_STENO_V3: "1"}))
         self.assertTrue(is_steno_v3_enabled({ENV_STENO_V3: " 1 "}))
+        self.assertTrue(is_steno_v3_enabled({ENV_STENO_V3: "true"}))
+        # Explicit rollback to legacy via 0 / false / off / no
+        self.assertFalse(is_steno_v3_enabled({ENV_STENO_V3: "0"}))
+        self.assertFalse(is_steno_v3_enabled({ENV_STENO_V3: " 0 "}))
+        self.assertFalse(is_steno_v3_enabled({ENV_STENO_V3: "false"}))
+        self.assertFalse(is_steno_v3_enabled({ENV_STENO_V3: "FALSE"}))
+        self.assertFalse(is_steno_v3_enabled({ENV_STENO_V3: "off"}))
+        self.assertFalse(is_steno_v3_enabled({ENV_STENO_V3: "OFF"}))
+        self.assertFalse(is_steno_v3_enabled({ENV_STENO_V3: "no"}))
+
+    def test_r4_toggle_default_on_and_explicit_disable(self):
+        self.assertTrue(is_steno_v3_r4_enabled({}))
+        self.assertTrue(is_steno_v3_r4_enabled({ENV_STENO_V3_R4: "1"}))
+        self.assertFalse(is_steno_v3_r4_enabled({ENV_STENO_V3_R4: "0"}))
+        self.assertFalse(is_steno_v3_r4_enabled({ENV_STENO_V3_R4: "false"}))
+        self.assertFalse(is_steno_v3_r4_enabled({ENV_STENO_V3_R4: "off"}))
 
 
 class TestSearchPyAdapter(unittest.TestCase):
@@ -378,8 +397,63 @@ class TestSearchPyAdapter(unittest.TestCase):
         store = _FakeLocalFileStore({"c1": c1, "c2": c2})
         return store, evidence, chunks
 
+    def test_default_on_when_env_unset_and_r4_active(self):
+        """When REME_STENO_V3 is unset, Steno v3 runs by default with R4 reranker active."""
+        store, evidence, chunks = self._build_fixture()
+        step = _FakeStep(store)
+        settings = SimpleNamespace(visibility=None)
+        clean_env = {k: v for k, v in os.environ.items() if k not in (ENV_STENO_V3, ENV_STENO_V3_R4)}
+
+        with (
+            patch.dict(os.environ, clean_env, clear=True),
+            patch.object(tw_search, "settings_for", return_value=settings),
+            _patch_scoped_retrieval(evidence, chunks),
+            patch.object(
+                tw_search,
+                "build_selector",
+                side_effect=AssertionError("LLMSelector must NEVER be called in default-ON Steno v3"),
+            ),
+        ):
+            resp = asyncio.run(tw_search.run_search(step, "网关部署在哪里？", {}, 5, 0.0, None))
+
+        tw_trace = resp.metadata["twinwake"]["trace"]
+        steno_meta = tw_trace["steno_v3"]
+        self.assertEqual(tw_trace["selection_path"], "steno_v3")
+        self.assertFalse(tw_trace["model_called"])
+        self.assertTrue(steno_meta["commit_ok"])
+        self.assertTrue(steno_meta["r4_reranker_active"])
+        self.assertIn("r4", steno_meta["r4_model_version"].lower())
+        self.assertGreater(steno_meta["r4_scored_count"], 0)
+        self.assertEqual(
+            steno_meta["fusion_strategy"],
+            {"mode": "equal_rrf", "primary_weight": 1.0, "primary_top_k_floor": 0},
+        )
+        self.assertEqual(resp.metadata["runtime_trace"], steno_meta)
+        self.assertLessEqual(count_tokens(resp.answer), TOTAL_BUDGET)
+        self.assertIn("东京节点", resp.answer)
+
+    def test_r4_disable_switch_fallback(self):
+        """REME_STENO_V3_R4=0 cleanly disables R4 reranker and reports r4_reranker_active=False."""
+        store, evidence, chunks = self._build_fixture()
+        step = _FakeStep(store)
+        settings = SimpleNamespace(visibility=None)
+
+        with (
+            patch.dict(os.environ, {ENV_STENO_V3: "1", ENV_STENO_V3_R4: "0"}, clear=False),
+            patch.object(tw_search, "settings_for", return_value=settings),
+            _patch_scoped_retrieval(evidence, chunks),
+        ):
+            resp = asyncio.run(tw_search.run_search(step, "网关部署在哪里？", {}, 5, 0.0, None))
+
+        steno_meta = resp.metadata["twinwake"]["trace"]["steno_v3"]
+        self.assertTrue(steno_meta["commit_ok"])
+        self.assertFalse(steno_meta["r4_reranker_active"])
+        self.assertEqual(steno_meta["r4_model_version"], "disabled")
+        self.assertEqual(steno_meta["r4_scored_count"], 0)
+        self.assertIn("东京节点", resp.answer)
+
     def test_off_state_zero_drift(self):
-        """REME_STENO_V3=0 (default): 100% original search.py path, never calls Steno v3."""
+        """REME_STENO_V3=0 (explicit rollback): 100% original search.py path, never calls Steno v3."""
         store, evidence, chunks = self._build_fixture()
         step = _FakeStep(store)
         settings = SimpleNamespace(visibility=None)
@@ -465,6 +539,10 @@ class TestSearchPyAdapter(unittest.TestCase):
         self.assertTrue(steno_meta["multi_query"])
         self.assertEqual(steno_meta["query_count"], 2)
         self.assertTrue(steno_meta["commit_ok"])
+        self.assertTrue(steno_meta["r4_reranker_active"])
+        self.assertIn("r4", steno_meta["r4_model_version"].lower())
+        self.assertGreater(steno_meta["r4_scored_count"], 0)
+        self.assertEqual(resp.metadata["runtime_trace"]["r4_reranker_active"], True)
         self.assertLessEqual(count_tokens(resp.answer), TOTAL_BUDGET)
         self.assertIn("东京节点", resp.answer)
         self.assertIn("120", resp.answer)
@@ -1435,6 +1513,32 @@ class TestRealDiskNonMockedE2E(unittest.TestCase):
                 self.assertLessEqual(count_tokens(resp_multi.answer), TOTAL_BUDGET)
                 self.assertIn("K-9088", resp_multi.answer)
                 self.assertIn("7 号柜", resp_multi.answer)
+
+                # 2b) Verify R4 reranker and 7-Arm fusion_strategy observability on real-disk E2E search
+                for pw_str, pf_str, expected_mode in (
+                    ("1.0", "0", "equal_rrf"),
+                    ("2.0", "6", "asymmetric_anchored"),
+                    ("1.5", "0", "weighted_rrf"),
+                ):
+                    with patch.dict(
+                        os.environ,
+                        {
+                            ENV_STENO_V3: "1",
+                            ENV_STENO_V3_R4: "1",
+                            ENV_STENO_V3_PRIMARY_WEIGHT: pw_str,
+                            ENV_STENO_V3_PRIMARY_TOP_K_FLOOR: pf_str,
+                        },
+                        clear=False,
+                    ):
+                        resp_arm = asyncio.run(job._run_steps(_FakeContext(query=q0, queries=[q0, q1])))
+                    st_trace = resp_arm.metadata["twinwake"]["trace"]["steno_v3"]
+                    self.assertTrue(st_trace["r4_reranker_active"])
+                    self.assertIn("r4", st_trace["r4_model_version"].lower())
+                    self.assertGreater(st_trace["r4_scored_count"], 0)
+                    self.assertEqual(st_trace["fusion_strategy"]["mode"], expected_mode)
+                    self.assertAlmostEqual(st_trace["fusion_strategy"]["primary_weight"], float(pw_str))
+                    self.assertEqual(st_trace["fusion_strategy"]["primary_top_k_floor"], int(pf_str))
+                    self.assertLessEqual(count_tokens(resp_arm.answer), TOTAL_BUDGET)
 
                 # 3) Live L4 revocation mid-request: revoke grants["two"] after capture succeeds -> fail-closed!
                 auth_calls = {"n": 0}

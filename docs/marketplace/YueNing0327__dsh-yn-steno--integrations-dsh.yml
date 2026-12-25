@@ -1,0 +1,22 @@
+# Draft awesome-dsh-plugin catalog entry (LOCAL DRAFT ONLY — DO NOT SUBMIT PR YET).
+# Target path in awesome-dsh-plugin/awesome-dsh-plugin:
+#   data/plugins/YueNing0327__dsh-yn-steno--integrations-dsh.yml
+# Pre-submission checks:
+#   1. Ensure GitHub repo YueNing0327/dsh-yn-steno has topic `dsh-plugin`.
+#   2. Merge feat/steno-v3-unified-release to main and publish GitHub Release v3.1.0.
+#   3. Optionally populate `tarball` with the GitHub Release asset URL for
+#      yuening0327-dsh-steno-plugin-3.1.0.tgz if prebuilt tarball install is preferred.
+
+name: "@yuening0327/dsh-steno-plugin"
+repo: "YueNing0327/dsh-yn-steno#dsh"
+url: "https://github.com/YueNing0327/dsh-yn-steno/tree/main/integrations/dsh"
+category: "memory"
+description: "Local-first Steno v3 long-term memory suite for DeepSeek Harness with six steno_* recall/content/create-only tools, hot-layer prompt injection, and a read-only five-space memory sidebar."
+description_zh: "面向 DeepSeek Harness 的本地优先 Steno v3 长期记忆套件，提供 6 个 steno_* 召回/检索/只新建工具、热层提示注入与只读五专区记忆侧栏。"
+# tarball: "https://github.com/YueNing0327/dsh-yn-steno/releases/download/v3.1.0/yuening0327-dsh-steno-plugin-3.1.0.tgz"
+license: "Apache-2.0"
+tags:
+  - "memory"
+  - "steno"
+  - "dsh-plugin"
+  - "local-first"

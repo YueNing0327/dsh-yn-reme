@@ -26,7 +26,7 @@ await build({
   logLevel: "info",
 });
 const body = await readFile(temporary, "utf8");
-const wrapped = `window.__ModuleLoader__.load({\n  id: "@agentscope-ai/reme-dsh-plugin",\n  factory: (require) => {\n    var module = { exports: {} };\n    var exports = module.exports;\n${body
+const wrapped = `window.__ModuleLoader__.load({\n  id: "@yuening0327/dsh-steno-plugin",\n  factory: (require) => {\n    var module = { exports: {} };\n    var exports = module.exports;\n${body
   .split("\n")
   .map((line) => `    ${line}`)
   .join("\n")}\n    return module.exports;\n  }\n});\n`;

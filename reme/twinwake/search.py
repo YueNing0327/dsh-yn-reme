@@ -21,9 +21,13 @@ from .nextgen_v12.v12_bridge import (
 )
 from .steno_v3 import PipelineProfile, TOTAL_BUDGET
 from .steno_v3.reme_adapter import (
+    describe_fusion_strategy,
     is_steno_v3_enabled,
+    is_steno_v3_r4_enabled,
+    resolve_steno_v3_fusion_params,
     run_reme_multi_with_steno_v3,
     run_reme_with_steno_v3,
+    score_evidence_with_r4,
 )
 from .projection import (
     Evidence,
@@ -535,11 +539,19 @@ async def _run_steno_v3_branch(
     total_start,
     snapshot_meta,
 ):
-    """Thin Steno v3.2.1 adapter branch (zero LLMSelector calls, strict <=4,500 tok cap, fail-closed L4 gate)."""
+    """Thin Steno v3.2.1 adapter branch (zero LLMSelector calls, R4 GBDT reranker, strict <=4,500 tok cap, fail-closed L4 gate)."""
     budget_cap = min(BUDGET, TOTAL_BUDGET)
+    primary_weight, primary_top_k_floor = resolve_steno_v3_fusion_params(
+        primary_weight=_context_get(step.context, "steno_v3_primary_weight"),
+        primary_top_k_floor=_context_get(step.context, "steno_v3_primary_top_k_floor"),
+    )
+    fusion_strategy = describe_fusion_strategy(primary_weight, primary_top_k_floor)
+    max_primary = max(1, min(limit, _MAX_SELECTED))
     profile = PipelineProfile(
         total_budget=budget_cap,
-        max_primary=max(1, min(limit, _MAX_SELECTED)),
+        max_primary=max_primary,
+        multi_query_primary_weight=primary_weight,
+        multi_query_primary_top_k_floor=primary_top_k_floor,
     )
     vis = settings.visibility
     allowed_paths = vis.paths if vis is not None else None
@@ -547,6 +559,7 @@ async def _run_steno_v3_branch(
     revoked_ids = getattr(settings, "revoked_ids", None) or _context_get(step.context, "revoked_ids")
     live_auth_checker = getattr(settings, "live_auth_checker", None) or _context_get(step.context, "live_auth_checker")
     scoped_filter_active = bool(search_filter or min_score > 0 or tool_context_id)
+    r4_enabled = is_steno_v3_r4_enabled()
 
     raw_queries = _context_get(step.context, "queries")
     active_queries = (
@@ -573,8 +586,46 @@ async def _run_steno_v3_branch(
                 return None
         return None
 
+    async def _score_r4_for_query(ev_map: dict[str, Evidence], q_text: str, q_emb: object):
+        if not r4_enabled:
+            return {}, {
+                "r4_reranker_active": False,
+                "r4_model_version": "disabled",
+                "r4_scored_count": 0,
+            }
+        if not ev_map:
+            return {}, {
+                "r4_reranker_active": False,
+                "r4_model_version": "none",
+                "r4_scored_count": 0,
+            }
+        try:
+            return await asyncio.to_thread(
+                score_evidence_with_r4,
+                evidence_map=ev_map,
+                query=q_text,
+                q_vec=q_emb,
+                now=now,
+                top_k=max_primary,
+            )
+        except Exception as exc:
+            step.logger.warning(
+                "Steno v3 R4 reranker fallback request_id=%s error_type=%s err=%s",
+                request_id,
+                type(exc).__name__,
+                exc,
+            )
+            return {}, {
+                "r4_reranker_active": False,
+                "r4_model_version": f"error:{type(exc).__name__}",
+                "r4_scored_count": 0,
+            }
+
     union_evidence: dict[str, Evidence] = {}
     union_scored: dict[str, object] = dict(scored)
+    r4_reranker_active = False
+    r4_model_version = "disabled" if not r4_enabled else "none"
+    r4_scored_count = 0
 
     if multi_mode:
         async def _retrieve_one(q_i: str):
@@ -595,18 +646,30 @@ async def _run_steno_v3_branch(
                 _retrieve_one(q_i),
                 _encode_query(q_i, idx),
             )
-            return ev_i, vec_i, fused_i, emb_i
+            if min_score > 0:
+                eligible_i = {c.id for c in fused_i if c.id in ev_i and c.score >= min_score}
+                r4_ev_i = {cid: ev_i[cid] for cid in eligible_i}
+            else:
+                r4_ev_i = ev_i
+            r4_scores_i, r4_meta_i = await _score_r4_for_query(r4_ev_i, q_i, emb_i)
+            return ev_i, vec_i, fused_i, emb_i, r4_scores_i, r4_meta_i
 
         fetched = await asyncio.gather(
             *(_fetch_one(idx, q_i) for idx, q_i in enumerate(active_queries))
         )
 
-        per_query_raw: list[tuple[list, list]] = []
+        per_query_raw: list[tuple[list, list, dict[str, float]]] = []
         query_embs: list = []
 
         # Aggregate strictly in active_queries order so result is 100% deterministic
         # regardless of concurrent task completion order.
-        for ev_i, vec_i, fused_i, emb_i in fetched:
+        for ev_i, vec_i, fused_i, emb_i, r4_scores_i, r4_meta_i in fetched:
+            if r4_meta_i.get("r4_reranker_active"):
+                r4_reranker_active = True
+            if r4_meta_i.get("r4_model_version") and r4_meta_i["r4_model_version"] != "none":
+                r4_model_version = str(r4_meta_i["r4_model_version"])
+            r4_scored_count += int(r4_meta_i.get("r4_scored_count") or 0)
+
             for c in fused_i:
                 if c.id in ev_i and (min_score <= 0 or c.score >= min_score):
                     prev = union_scored.get(c.id)
@@ -621,24 +684,25 @@ async def _run_steno_v3_branch(
                 for cid, ev_obj in ev_i.items():
                     union_evidence.setdefault(cid, ev_obj)
 
-            per_query_raw.append((vec_i, fused_i))
+            per_query_raw.append((vec_i, fused_i, r4_scores_i))
             query_embs.append(emb_i)
 
         vec_scores_list = [
             ({c.id: float(c.score) for c in vec_i if c.id in union_evidence} or None)
-            for vec_i, _ in per_query_raw
+            for vec_i, _, _ in per_query_raw
         ]
-        ext_scores_list = [
-            (
-                {
+        ext_scores_list: list[dict[str, float] | None] = []
+        for _, fused_i, r4_scores_i in per_query_raw:
+            filtered_r4 = {cid: float(sc) for cid, sc in r4_scores_i.items() if cid in union_evidence}
+            if filtered_r4:
+                ext_scores_list.append(filtered_r4)
+            else:
+                native_ext = {
                     c.id: float(c.score)
                     for c in fused_i
                     if c.id in union_evidence and (min_score <= 0 or c.score >= min_score)
                 }
-                or None
-            )
-            for _, fused_i in per_query_raw
-        ]
+                ext_scores_list.append(native_ext or None)
         eff_query_embs = query_embs if any(e is not None for e in query_embs) else None
 
         receipt = await asyncio.to_thread(
@@ -683,12 +747,22 @@ async def _run_steno_v3_branch(
                 else dict(evidence)
             )
             q_vec = await _encode_query(single_q, 0) if union_evidence else None
+        r4_scores_s, r4_meta_s = await _score_r4_for_query(union_evidence, single_q, q_vec)
+        r4_reranker_active = bool(r4_meta_s.get("r4_reranker_active"))
+        if r4_meta_s.get("r4_model_version") and r4_meta_s["r4_model_version"] != "none":
+            r4_model_version = str(r4_meta_s["r4_model_version"])
+        r4_scored_count = int(r4_meta_s.get("r4_scored_count") or 0)
+
         vec_scores = {c.id: float(c.score) for c in vec_s if c.id in union_evidence} or None
-        ext_scores = {
-            c.id: float(c.score)
-            for c in fused_s
-            if c.id in union_evidence and (min_score <= 0 or c.score >= min_score)
-        } or None
+        filtered_r4_s = {cid: float(sc) for cid, sc in r4_scores_s.items() if cid in union_evidence}
+        ext_scores = filtered_r4_s or (
+            {
+                c.id: float(c.score)
+                for c in fused_s
+                if c.id in union_evidence and (min_score <= 0 or c.score >= min_score)
+            }
+            or None
+        )
         receipt = await asyncio.to_thread(
             run_reme_with_steno_v3,
             query=single_q,
@@ -746,6 +820,10 @@ async def _run_steno_v3_branch(
         "multi_query": multi_mode,
         "query_count": len(active_queries) if active_queries else 1,
         "union_pool_size": len(union_evidence),
+        "r4_reranker_active": r4_reranker_active,
+        "r4_model_version": r4_model_version,
+        "r4_scored_count": r4_scored_count,
+        "fusion_strategy": fusion_strategy,
         "commit_ok": commit_ok,
         "commit_reject_reason": reject_reason,
         "final_tokens": receipt.final_tokens if commit_ok else 0,

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime
+import math
 from time import perf_counter
 from typing import Any, Iterable, Mapping, Sequence
 from uuid import uuid4
@@ -90,14 +91,32 @@ def _fuse_dialogue_channels(
     per_query_dialogue: Sequence[tuple[Sequence[EvidenceItem], Mapping[str, float] | None]],
     *,
     max_primary: int,
+    primary_weight: float = 1.0,
+    primary_top_k_floor: int = 0,
 ) -> tuple[list[EvidenceItem], dict[str, float] | None]:
-    """Merge multi-query L1 dialogue pools with scale-invariant RRF + per-query quota floor."""
+    """Merge multi-query L1 dialogue pools with scale-invariant RRF + optional primary anchoring.
+
+    Supports all 7-Arm factorial modes:
+    - Equal RRF (Standard / Arm 00 / Arm 01): primary_weight=1.0, primary_top_k_floor=0
+    - Asymmetric Primary Anchoring (Arm 10 / Arm 11): primary_weight=2.0, primary_top_k_floor=6
+    - Weighted RRF without seat locking (Arm 20): primary_weight=1.5, primary_top_k_floor=0
+    """
+    eff_primary_weight = (
+        float(primary_weight)
+        if isinstance(primary_weight, (int, float))
+        and not isinstance(primary_weight, bool)
+        and math.isfinite(float(primary_weight))
+        and float(primary_weight) > 0.0
+        else 1.0
+    )
+    eff_primary_floor = max(0, int(primary_top_k_floor)) if not isinstance(primary_top_k_floor, bool) else 0
+
     merged_by_key: dict[str, EvidenceItem] = {}
-    rank_entries: dict[str, list[tuple[int, float]]] = {}
+    rank_entries: dict[str, list[tuple[int, int, float]]] = {}  # (q_idx, rank, norm_s)
     has_any_ext = False
     active_queries_with_signal = 0
 
-    for d_items, eff_ext in per_query_dialogue:
+    for q_idx, (d_items, eff_ext) in enumerate(per_query_dialogue):
         if eff_ext:
             has_any_ext = True
         local_best: dict[str, tuple[float, EvidenceItem]] = {}
@@ -132,18 +151,27 @@ def _fuse_dialogue_channels(
         span = s_max - s_min
         for rank, (key, (raw_s, _)) in enumerate(ordered):
             norm_s = ((raw_s - s_min) / span) if span > 1e-12 else 1.0
-            rank_entries.setdefault(key, []).append((rank, norm_s))
+            rank_entries.setdefault(key, []).append((q_idx, rank, norm_s))
 
     quota_per_query = max(1, min(3, max_primary // max(1, active_queries_with_signal)))
     fused_items: list[EvidenceItem] = []
     for key, it in merged_by_key.items():
         entries = rank_entries.get(key)
         if entries:
-            rrf = sum(1.0 / (60.0 + r + 1.0) for r, _ in entries)
-            best_rank = min(r for r, _ in entries)
-            max_norm = max(ns for _, ns in entries)
-            quota_bonus = (0.05 / (1.0 + best_rank)) if best_rank < quota_per_query else 0.0
-            fused_score = quota_bonus + rrf + 0.002 * max_norm
+            rrf = sum(
+                (eff_primary_weight if qi == 0 else 1.0) / (60.0 + r + 1.0)
+                for qi, r, _ in entries
+            )
+            max_norm = max(ns for _, _, ns in entries)
+            q0_ranks = [r for qi, r, _ in entries if qi == 0]
+            if eff_primary_floor > 0 and q0_ranks and min(q0_ranks) < eff_primary_floor:
+                # Protected Top-K primary anchor seats: strictly above any non-anchored item
+                anchor_bonus = 0.20 + 0.05 / (1.0 + min(q0_ranks))
+                fused_score = anchor_bonus + rrf + 0.002 * max_norm
+            else:
+                best_rank = min(r for _, r, _ in entries)
+                quota_bonus = (0.05 / (1.0 + best_rank)) if best_rank < quota_per_query else 0.0
+                fused_score = quota_bonus + rrf + 0.002 * max_norm
         else:
             fused_score = 0.0
         fused_items.append(replace(it, score=fused_score))
@@ -546,6 +574,8 @@ class StenoV3Pipeline:
         dialogue_items, merged_ext_scores = _fuse_dialogue_channels(
             per_query_dialogue,
             max_primary=view.profile.max_primary,
+            primary_weight=view.profile.multi_query_primary_weight,
+            primary_top_k_floor=view.profile.multi_query_primary_top_k_floor,
         )
         verbatim_items = _merge_channel_items(all_verbatim, sort_by_score=True)
         event_items = _merge_channel_items(all_events, sort_by_score=False)

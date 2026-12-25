@@ -29,16 +29,26 @@ from .contracts import (
 from .pipeline import StenoV3Pipeline, run_steno_v3, run_steno_v3_multi
 from .reme_adapter import (
     ENV_STENO_V3,
+    ENV_STENO_V3_PRIMARY_TOP_K_FLOOR,
+    ENV_STENO_V3_PRIMARY_WEIGHT,
+    ENV_STENO_V3_R4,
+    describe_fusion_strategy,
     evidence_map_to_records,
     is_steno_v3_enabled,
+    is_steno_v3_r4_enabled,
+    resolve_steno_v3_fusion_params,
     run_reme_multi_with_steno_v3,
     run_reme_with_steno_v3,
+    score_evidence_with_r4,
 )
 
 __all__ = [
     "TOTAL_BUDGET",
     "DEFAULT_SUPPLEMENT_FLOOR",
     "ENV_STENO_V3",
+    "ENV_STENO_V3_R4",
+    "ENV_STENO_V3_PRIMARY_WEIGHT",
+    "ENV_STENO_V3_PRIMARY_TOP_K_FLOOR",
     "ChannelKind",
     "SpanRef",
     "EvidenceItem",
@@ -53,6 +63,10 @@ __all__ = [
     "run_steno_v3",
     "run_steno_v3_multi",
     "is_steno_v3_enabled",
+    "is_steno_v3_r4_enabled",
+    "resolve_steno_v3_fusion_params",
+    "describe_fusion_strategy",
+    "score_evidence_with_r4",
     "evidence_map_to_records",
     "run_reme_with_steno_v3",
     "run_reme_multi_with_steno_v3",

@@ -13,12 +13,138 @@ from .contracts import LiveAuthChecker, PipelineProfile, RenderReceipt
 from .pipeline import StenoV3Pipeline
 
 ENV_STENO_V3: str = "REME_STENO_V3"
+ENV_STENO_V3_R4: str = "REME_STENO_V3_R4"
+ENV_STENO_V3_PRIMARY_WEIGHT: str = "REME_STENO_V3_PRIMARY_WEIGHT"
+ENV_STENO_V3_PRIMARY_TOP_K_FLOOR: str = "REME_STENO_V3_PRIMARY_TOP_K_FLOOR"
+_FALSEY_ENV_VALUES: frozenset[str] = frozenset({"0", "false", "off", "no"})
 
 
 def is_steno_v3_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """Return True iff REME_STENO_V3 is explicitly set to '1' (default OFF / '0')."""
+    """Return True by default when REME_STENO_V3 is unset; '0'/'false'/'off'/'no' rolls back to legacy."""
     src = os.environ if env is None else env
-    return str(src.get(ENV_STENO_V3, "0")).strip() == "1"
+    raw = src.get(ENV_STENO_V3)
+    if raw is None:
+        return True
+    val = str(raw).strip().lower()
+    if not val:
+        return True
+    return val not in _FALSEY_ENV_VALUES
+
+
+def is_steno_v3_r4_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Return True by default when REME_STENO_V3_R4 is unset; '0'/'false'/'off'/'no' disables R4 reranker."""
+    src = os.environ if env is None else env
+    raw = src.get(ENV_STENO_V3_R4)
+    if raw is None:
+        return True
+    val = str(raw).strip().lower()
+    if not val:
+        return True
+    return val not in _FALSEY_ENV_VALUES
+
+
+def resolve_steno_v3_fusion_params(
+    env: Mapping[str, str] | None = None,
+    *,
+    primary_weight: float | None = None,
+    primary_top_k_floor: int | None = None,
+) -> tuple[float, int]:
+    """Resolve 7-Arm multi-query fusion parameters from explicit args or env vars (default 1.0 / 0)."""
+    src = os.environ if env is None else env
+
+    eff_weight = 1.0
+    if primary_weight is not None and not isinstance(primary_weight, bool):
+        try:
+            w = float(primary_weight)
+            if math.isfinite(w) and w > 0.0:
+                eff_weight = w
+        except (TypeError, ValueError):
+            pass
+    else:
+        raw_w = src.get(ENV_STENO_V3_PRIMARY_WEIGHT)
+        if raw_w is not None and str(raw_w).strip():
+            try:
+                w = float(str(raw_w).strip())
+                if math.isfinite(w) and w > 0.0:
+                    eff_weight = w
+            except ValueError:
+                pass
+
+    eff_floor = 0
+    if primary_top_k_floor is not None and not isinstance(primary_top_k_floor, bool):
+        try:
+            eff_floor = max(0, int(primary_top_k_floor))
+        except (TypeError, ValueError):
+            pass
+    else:
+        raw_f = src.get(ENV_STENO_V3_PRIMARY_TOP_K_FLOOR)
+        if raw_f is not None and str(raw_f).strip():
+            try:
+                eff_floor = max(0, int(str(raw_f).strip()))
+            except ValueError:
+                pass
+
+    return eff_weight, eff_floor
+
+
+def describe_fusion_strategy(primary_weight: float, primary_top_k_floor: int) -> dict[str, Any]:
+    """Return structured fusion_strategy observability payload for runtime_trace / steno_trace."""
+    if primary_top_k_floor > 0:
+        mode = "asymmetric_anchored"
+    elif abs(primary_weight - 1.0) > 1e-9:
+        mode = "weighted_rrf"
+    else:
+        mode = "equal_rrf"
+    return {
+        "mode": mode,
+        "primary_weight": float(primary_weight),
+        "primary_top_k_floor": int(primary_top_k_floor),
+    }
+
+
+def score_evidence_with_r4(
+    *,
+    evidence_map: Mapping[str, Any],
+    query: str,
+    q_vec: Any = None,
+    now: datetime | None = None,
+    top_k: int = 12,
+    env: Mapping[str, str] | None = None,
+) -> tuple[dict[str, float], dict[str, Any]]:
+    """Score visible `Evidence` map with bundled R4 GBDT reranker if enabled.
+
+    Returns `(scores_by_chunk_id, r4_meta)` where `r4_meta` has keys:
+    `r4_reranker_active`, `r4_model_version`, `r4_scored_count`.
+    """
+    if not is_steno_v3_r4_enabled(env):
+        return {}, {
+            "r4_reranker_active": False,
+            "r4_model_version": "disabled",
+            "r4_scored_count": 0,
+        }
+    from .debiased_reranker import get_default_r4_scorer
+
+    if not evidence_map or not isinstance(query, str) or not query.strip():
+        scorer = get_default_r4_scorer()
+        return {}, {
+            "r4_reranker_active": False,
+            "r4_model_version": scorer.model_version,
+            "r4_scored_count": 0,
+        }
+    scorer = get_default_r4_scorer()
+    scores = scorer.score_evidence_map(
+        evidence_map=evidence_map,
+        query=query,
+        q_vec=q_vec,
+        now=now,
+        top_k=top_k,
+        correction_protect=True,
+    )
+    return scores, {
+        "r4_reranker_active": bool(scores),
+        "r4_model_version": scorer.model_version,
+        "r4_scored_count": len(scores),
+    }
 
 
 def _coerce_embedding(raw: Any) -> tuple[float, ...] | None:
@@ -298,7 +424,15 @@ def run_reme_multi_with_steno_v3(
         neighbor_ids=neighbor_ids,
         recent_ids=recent_ids,
     )
-    return StenoV3Pipeline(profile=profile).run_multi_query(
+    eff_profile = profile
+    if eff_profile is None:
+        pw, pf = resolve_steno_v3_fusion_params()
+        if pw != 1.0 or pf != 0:
+            eff_profile = PipelineProfile(
+                multi_query_primary_weight=pw,
+                multi_query_primary_top_k_floor=pf,
+            )
+    return StenoV3Pipeline(profile=eff_profile).run_multi_query(
         queries=queries,
         raw_records=raw,
         original_query=original_query,

@@ -88,6 +88,9 @@ class PipelineProfile:
     enable_position_unbiased_rank: bool = True
     enable_correction_exempt_dedup: bool = True
     dedup_alpha: float = 0.20
+    # Multi-query dialogue fusion controls (7-Arm factorial parameters)
+    multi_query_primary_weight: float = 1.0
+    multi_query_primary_top_k_floor: int = 0
     # L3 packing controls
     rb10_pressure_threshold: int = DEFAULT_RB10_PRESSURE_THRESHOLD
     enable_compression_proposals: bool = True

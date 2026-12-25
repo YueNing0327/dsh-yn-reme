@@ -527,6 +527,7 @@ export async function startService(
       logPath: options.logPath,
       env: {
         ...options.env,
+        REME_STENO_V3: options.env.REME_STENO_V3 ?? "1",
         PYTHONUTF8: "1",
         PYTHONIOENCODING: "utf-8",
         NO_PROXY: "localhost,127.0.0.1,::1",

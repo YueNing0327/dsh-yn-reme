@@ -1,9 +1,16 @@
+# Bundle patch for @yuening0327/dsh-steno-plugin (Steno v3.1.0).
+# Mounts the unified Steno v3 memory suite (6 steno_ tools + hot-layer + read-only 5-space panel)
+# in an isolated stenoMemory realm with zero-env auto-discovery defaults.
 - insert:
-    - id: reme-memory-scope
+    - id: steno-memory-scope
       name: "@deepseek-ai/cordis-plugin-group"
       group: true
       isolate:
-        remeMemory: true
+        stenoMemory: true
       config:
-        - id: reme-memory
-          name: "@agentscope-ai/reme-dsh-plugin"
+        - id: steno-memory
+          name: "@yuening0327/dsh-steno-plugin"
+          config:
+            endpoint: "http://127.0.0.1:3457"
+            enableMemoryPanel: true
+            enableLegacyRemeAlias: false
