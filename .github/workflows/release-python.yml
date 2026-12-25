@@ -1,8 +1,8 @@
 name: Release / ReMe
 
-# A published GitHub Release builds all distributions from its tag.
+# Steno tags version the DSH plugin, not the independently versioned ReMe distributions.
 # Configure PyPI and npm trusted publishers for this workflow.
-run-name: Publish ReMe ${{ github.ref_name }}
+run-name: ${{ github.event_name == 'release' && github.repository == 'YueNing0327/dsh-yn-steno' && 'Check Steno' || 'Publish ReMe' }} ${{ github.ref_name }}
 
 on:
   workflow_dispatch:
@@ -30,13 +30,35 @@ permissions:
   contents: read
 
 concurrency:
-  group: publish-reme
+  group: ${{ github.event_name == 'release' && github.repository == 'YueNing0327/dsh-yn-steno' && format('verify-steno-{0}', github.ref) || 'publish-reme' }}
   cancel-in-progress: false
 
 jobs:
+  verify-steno:
+    name: Verify Steno plugin tag
+    if: github.event_name == 'release' && github.repository == 'YueNing0327/dsh-yn-steno'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check plugin identity and version
+        run: |
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const plugin = require('./integrations/dsh/package.json');
+          assert.equal(plugin.name, '@yuening0327/dsh-steno-plugin');
+          assert.equal(process.env.GITHUB_REF_TYPE, 'tag');
+          assert.equal(process.env.GITHUB_REF_NAME, 'v' + plugin.version);
+          NODE
+
   prepare:
     name: Verify release tag and version
-    if: github.event_name == 'release' || inputs.publish_pypi || inputs.publish_npm || inputs.publish_desktop || inputs.publish_docker
+    if: >-
+      (github.event_name == 'release' && github.repository == 'agentscope-ai/ReMe') ||
+      (github.event_name == 'workflow_dispatch' &&
+       (inputs.publish_pypi || inputs.publish_npm || inputs.publish_desktop || inputs.publish_docker))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:

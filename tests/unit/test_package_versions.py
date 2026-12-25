@@ -107,7 +107,11 @@ def test_typescript_host_plugins_are_independent_packages() -> None:
         for host in ("dsh", "openclaw")
     }
 
-    assert manifests["dsh"]["name"] == "@agentscope-ai/reme-dsh-plugin"
+    assert manifests["dsh"]["name"] == "@yuening0327/dsh-steno-plugin"
+    lock = json.loads((REPOSITORY / "integrations/dsh/package-lock.json").read_text(encoding="utf-8"))
+    for entry in (lock, lock["packages"][""]):
+        assert entry["name"] == manifests["dsh"]["name"]
+        assert entry["version"] == manifests["dsh"]["version"]
     assert manifests["openclaw"]["name"] == "@agentscope-ai/reme-openclaw-plugin"
     assert manifests["dsh"].get("dependencies", {}) == {}
     assert manifests["openclaw"].get("dependencies", {}) == {"typebox": "1.3.19"}

@@ -4,7 +4,17 @@
 
 # dsh-yn-steno
 
-**Steno 是面向 DeepSeek Harness 桌面端的长期记忆系统。** 支持跨会话记忆、定时整理、按需检索和原文追溯。长期记忆以 Markdown 文件保存在本地，用户可以直接查看、编辑和管理。
+**Steno 是 DeepSeek Harness 桌面端的长期记忆插件。** 跨会话查找过去的约定、决定和原话，也可以在只读侧栏查看来源。记忆以 Markdown 文件保存在本地，你可以直接打开、编辑和备份。
+
+[下载 Steno v3.1.0](https://github.com/YueNing0327/dsh-yn-steno/releases/tag/v3.1.0) · [安装与配置](./integrations/dsh/README_ZH.md)
+
+安装好 DSH Desktop 后，在终端运行：
+
+```powershell
+dsh plugin --profile desktop add https://github.com/YueNing0327/dsh-yn-steno/releases/download/v3.1.0/yuening0327-dsh-steno-plugin-3.1.0.tgz
+```
+
+安装插件无需登录 npm。首次配置本地向量检索时需联网下载依赖和约 1.2 GB 的[蒸馏模型](https://github.com/YueNing0327/steno-qwen3-embedding-0.6b-v2-mrl/releases/tag/v2.0.0)。模型可在 CPU 上运行，也可关闭向量检索，仅用关键词搜索。
 
 本项目重点解决的是，在上下文预算有限的情况下，尽可能让模型看到用户当时究竟说了什么，后来有没有改口，以及这句话到底管到什么时候。
 
@@ -22,9 +32,9 @@
 
 ### 跨会话检索与原文选择
 
-新会话启动时，插件会告诉模型如何查阅历史记忆。遇到依赖此前讨论的问题，模型可以调用 `reme_search`，从日记和个人知识库中查找相关记录。
+新会话启动时，插件会告诉模型如何查阅历史记忆。遇到依赖此前讨论的问题，模型可以调用 `steno_search`，从日记和个人知识库中查找相关记录。
 
-桌面版集成的 TwinWake 会补充候选记录，再从中挑选值得带回当前上下文的原文。仓库公开的 RAAP-v1 方案将这部分内容限制在 4,500 个 token 以内。空间紧张时，优先精简助手回复，保留入选的用户发言全文。
+Steno v3 结合关键词搜索和本地 0.6B 向量检索，用 R4 重排候选记录。默认记忆预算为 4,500 个 token。空间紧张时，优先精简助手回复，保留入选的用户发言全文。
 
 **「保留用户原话」限定的是裁剪方式。** 它不意味着每句原话都会被选中，更不意味着模型看完就一定会听。
 

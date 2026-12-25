@@ -127,8 +127,13 @@ test("publishes portable and accurate DSH instructions", async () => {
   const chinese = await readFile(path.join(generatedDir, "zh/integrations/dsh.md"), "utf8");
   assert.doesNotMatch(english, /\/Users\//);
   assert.doesNotMatch(chinese, /\/Users\//);
-  assert.match(english, /runtime counters refresh every 5 seconds/);
-  assert.match(chinese, /每 5 秒仅刷新 DSH 插件的运行时计数/);
+  const manifest = JSON.parse(await readFile(path.join(repoDir, "integrations/dsh/package.json"), "utf8"));
+  const archive = manifest.name.slice(1).replace("/", "-") + "-" + manifest.version + ".tgz";
+  for (const guide of [english, chinese]) {
+    assert.ok(guide.includes("dsh plugin --profile desktop add ./" + archive));
+    assert.match(guide, /steno_search/);
+    assert.match(guide, /steno_write/);
+  }
 });
 
 test("keeps Claude Code language switches on the documentation site", async () => {
@@ -233,8 +238,11 @@ test("tracks every generated input in documentation CI and deployment", async ()
     "benchmark/memlens/docs/**",
     "benchmark/mobilemem/docs/**",
   ];
-  for (const workflow of ["ci-docs.yml", "deploy-docs.yml"]) {
-    const source = await readFile(path.join(repoDir, ".github/workflows", workflow), "utf8");
-    for (const requiredPath of requiredPaths) assert.ok(source.includes(requiredPath), `${workflow}: ${requiredPath}`);
-  }
+  const workflow = async (name) => parseYaml(await readFile(path.join(repoDir, ".github/workflows", name), "utf8"));
+  const ci = await workflow("ci-docs.yml");
+  for (const requiredPath of requiredPaths) assert.ok(ci.on.pull_request.paths.includes(requiredPath), requiredPath);
+  const deploy = await workflow("deploy-docs.yml");
+  assert.deepEqual(Object.keys(deploy.on), ["workflow_dispatch"]);
+  assert.equal(deploy.jobs.build.uses, "./.github/workflows/_build-docs.yml");
+  assert.equal(deploy.jobs.build.with.run_tests, true);
 });
