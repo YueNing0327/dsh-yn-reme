@@ -99,6 +99,8 @@ def run_reme_with_steno_v3(
     scoped_filter_active: bool = False,
     live_auth_checker: LiveAuthChecker | None = None,
     profile: PipelineProfile | None = None,
+    precomputed_vec_scores: Mapping[str, float] | None = None,
+    external_rank_scores: Mapping[str, float] | None = None,
 ) -> RenderReceipt:
     """One-call drop-in entry point to run Steno v3 over ReMe + Five4 payloads."""
     raw = evidence_map_to_records(
@@ -116,4 +118,6 @@ def run_reme_with_steno_v3(
         revoked_ids=revoked_ids,
         scoped_filter_active=scoped_filter_active,
         live_auth_checker=live_auth_checker,
+        precomputed_vec_scores=precomputed_vec_scores,
+        external_rank_scores=external_rank_scores,
     )

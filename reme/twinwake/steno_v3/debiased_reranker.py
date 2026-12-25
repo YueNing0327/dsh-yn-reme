@@ -8,6 +8,7 @@ Clean separation of concerns:
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -22,12 +23,14 @@ from reme.twinwake.nextgen_v12.joint_reranker import (
 from reme.twinwake.nextgen_v12.multipath_recall import MultiPathConfig, MultiPathRecallIndex
 from reme.twinwake.nextgen_v12 import v12_bridge
 
+_WEIGHTS_DIR = Path(__file__).resolve().parent / "weights"
 DEFAULT_R3_UNIVERSAL_PATH = Path(
-    r"F:\哈吉米专用\work\reranker-v12-bilingual-debiased\models_r3\reranker_tree_v12_bilingual_debiased_r3_universal.json"
+    os.environ.get(
+        "STENO_V3_RERANKER_PATH",
+        str(_WEIGHTS_DIR / "reranker_tree_v12_r4_strict_negmono_prod.json"),
+    )
 )
-DEFAULT_R2_UNIVERSAL_PATH = Path(
-    r"F:\哈吉米专用\work\reranker-v12-bilingual-debiased\models_r2\reranker_tree_v12_bilingual_debiased_universal.json"
-)
+DEFAULT_R2_UNIVERSAL_PATH = _WEIGHTS_DIR / "reranker_tree_v12_bilingual_debiased_universal.json"
 
 
 @dataclass

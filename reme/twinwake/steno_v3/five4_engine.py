@@ -37,8 +37,8 @@ _RESCHEDULE_RE = re.compile(
     re.IGNORECASE,
 )
 _SCHEDULE_RE = re.compile(
-    r"(?:提醒我|记得|记着|替你记着|到时候提|预约|约了|开会|复查|面试|航班|火车|高铁|截止|到期|体检|聚餐|约定|日程|待办|"
-    r"培训|通知|打算|准备去|想去|说好|答应|过去看|我就给|去赶|剪头发|看病|挂号|考试|答辩|"
+    r"(?:提醒我|记得|预约|开会|复查|面试|航班|火车|高铁|截止|到期|体检|聚餐|约定|日程|待办|"
+    r"培训|挂号|考试|答辩|"
     r"\bremind\b|\bappointment\b|\bmeeting\b|\bdeadline\b|\bdue\b|\bflight\b|\bschedule\b)",
     re.IGNORECASE,
 )
@@ -71,8 +71,7 @@ _PAST_RECAP_RE = re.compile(
     re.IGNORECASE,
 )
 _EMOTIONAL_DISTRESS_RE = re.compile(
-    r"(?:难受|心里闷|憋得慌|越想越憋|手都在抖|吵起来|吵架|顶了他|脸都臊|特别废|不靠谱|"
-    r"先别劝我|不想说话|好委屈|想哭|崩溃|自责|烦死了)",
+    r"(?:难受|委屈|想哭|崩溃|自责|烦死了|先别劝我|不想说话|吵架)",
     re.IGNORECASE,
 )
 _USER_RULE_RE = re.compile(
@@ -139,7 +138,7 @@ def resolve_dates_v3(text: str, base_dt: datetime | None) -> list[date]:
             elif fest == "元旦":
                 anchor = date(base_d.year + (1 if base_d.month >= 11 else 0), 1, 1)
             elif fest == "国庆":
-                anchor = date(base_d.year, 10, 1)
+                anchor = date(base_d.year + (1 if base_d.month >= 11 else 0), 10, 1)
             if anchor is not None:
                 out.append(anchor + timedelta(days=sign * num))
         if "大后天" in text:
@@ -359,7 +358,7 @@ def evaluate_clockwork_clue(
                 continue
             if not (_SCHEDULE_RE.search(s) or _RESCHEDULE_RE.search(s)):
                 continue
-            if role == "assistant" and not re.search(r"(?:我就给|替你记着|到时候提|说好|答应|提醒你)", s):
+            if role == "assistant" and not re.search(r"(?:答应|提醒你)", s):
                 continue
             cand_dates = resolve_dates_v3(s, rec_dt)
             for d in cand_dates:

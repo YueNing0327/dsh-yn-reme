@@ -151,21 +151,31 @@ def build_authorized_view(
 
         turn_val = rec.get("turn")
         turn_int = int(turn_val) if isinstance(turn_val, int) and not isinstance(turn_val, bool) else None
-        if cutoff_turn is not None and turn_int is not None and turn_int > cutoff_turn:
-            rejected[rid] = "after_cutoff_turn"
-            continue
+        if cutoff_turn is not None:
+            if turn_int is None:
+                rejected[rid] = "missing_turn_under_cutoff"
+                continue
+            if turn_int > cutoff_turn:
+                rejected[rid] = "after_cutoff_turn"
+                continue
 
-        ts_raw = _clean_nonempty_str(rec.get("timestamp") or rec.get("time") or rec.get("spoken_at"))
-        ts_dt = parse_iso_timestamp(ts_raw)
+        raw_ts_obj = rec.get("timestamp")
+        if raw_ts_obj is None:
+            raw_ts_obj = rec.get("time")
+        if raw_ts_obj is None:
+            raw_ts_obj = rec.get("spoken_at")
+        ts_dt = parse_iso_timestamp(raw_ts_obj)
         if ts_dt is not None and ts_dt > now_dt:
             rejected[rid] = "future_timestamp"
             continue
+        ts_raw = _clean_nonempty_str(raw_ts_obj) or (ts_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if ts_dt is not None else None)
 
-        known_raw = _clean_nonempty_str(rec.get("known_at"))
-        known_dt = parse_iso_timestamp(known_raw)
+        raw_known_obj = rec.get("known_at")
+        known_dt = parse_iso_timestamp(raw_known_obj)
         if known_dt is not None and known_dt > now_dt:
             rejected[rid] = "future_known_at"
             continue
+        known_raw = _clean_nonempty_str(raw_known_obj) or (known_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if known_dt is not None else None)
 
         user_text = str(rec.get("user") or rec.get("user_text") or "").strip()
         assistant_text = str(rec.get("assistant") or rec.get("assistant_text") or "").strip()

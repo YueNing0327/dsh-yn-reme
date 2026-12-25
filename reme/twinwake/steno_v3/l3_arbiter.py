@@ -21,9 +21,12 @@ Core guarantees:
 from __future__ import annotations
 
 from functools import lru_cache
+import logging
 from pathlib import Path
 import re
 from typing import Sequence
+
+_LOG = logging.getLogger(__name__)
 
 from .contracts import (
     MAX_SUPPLEMENT_FLOOR,
@@ -61,8 +64,9 @@ def _load_rb10_pruner():
         wpath = Path(__file__).resolve().parent.parent / "rb_v10_distill_bala" / "weights" / "student_pruner_stacked_gbdt.json"
         if wpath.is_file():
             return PureJsonStackedGBDT.load(wpath), extract_block_features, split_sentences
-    except Exception:
-        pass
+        _LOG.warning("RB-10.1 pruner weights not found at %s; falling back to lexical folding.", wpath)
+    except Exception as exc:
+        _LOG.warning("Failed to load RB-10.1 pruner (%s); falling back to lexical folding.", exc)
     return None
 
 

@@ -8,6 +8,7 @@ Invariants:
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import lru_cache
 import re
 from typing import Mapping, Sequence
@@ -118,6 +119,7 @@ def render_draft(
     p3_recent: Sequence[EvidenceItem],
     text_overrides: Mapping[str, str],
     include_contract: bool = True,
+    contradiction_pairs: Sequence[tuple[EvidenceItem, EvidenceItem]] = (),
 ) -> tuple[str, tuple[DeliveredSpan, ...]]:
     """Pure single-pass renderer shared by L3 Cost Oracle and L4 Final Delivery."""
     sections: list[tuple[str, list[tuple[EvidenceItem | None, str]]]] = []
@@ -179,6 +181,20 @@ def render_draft(
             (
                 "【最近对话】",
                 [(it, _format_item_block(it, text_overrides)) for it in p3_recent],
+            )
+        )
+
+    if contradiction_pairs:
+        clines = []
+        for a, b in contradiction_pairs:
+            clines.append(
+                f"- EARLIER ({(a.timestamp or '')[:10]} | Turn #{a.turn}): \"{(a.user_text or '').strip()[:130]}\"\n"
+                f"- LATER   ({(b.timestamp or '')[:10]} | Turn #{b.turn}): \"{(b.user_text or '').strip()[:130]}\""
+            )
+        sections.append(
+            (
+                "[Potential Self-Contradiction Detected (Compare EARLIER vs LATER)]",
+                [(None, c) for c in clines],
             )
         )
 
@@ -363,6 +379,18 @@ def commit_and_render(
         dropped_merged = dict(plan.dropped_reasons)
         for rid in revoked_item_ids:
             dropped_merged[rid] = "commit_gate_revoked"
+        clean_plan = replace(
+            plan,
+            p1_primary=p1_primary,
+            p1_anchored=p1_anchored,
+            p2_verbatim=p2_verbatim,
+            p2_date_clues=p2_date_clues,
+            p2_events=p2_events,
+            p2_broad=p2_broad,
+            p3_neighbors=p3_neighbors,
+            p3_recent=p3_recent,
+            dropped_reasons=dropped_merged,
+        )
         text, spans = render_draft(
             p1_primary=p1_primary,
             p1_anchored=p1_anchored,
@@ -376,6 +404,29 @@ def commit_and_render(
             include_contract=view.profile.include_contract,
         )
         tok = count_tokens(text)
+        if tok > view.profile.total_budget:
+            trace = StageTrace(
+                request_id=view.request_id,
+                profile_name=view.profile.name,
+                l0_admitted=len(view.records),
+                l0_rejected=view.rejected_by_l0,
+                l1_channel_counts=l1_counts,
+                l2_primary_ids=l2_primary_ids,
+                l2_dropped=l2_dropped,
+                l3_dropped=dropped_merged,
+                delivered_spans=(),
+                commit_ok=False,
+                commit_reject_reason=f"hard_budget_exceeded_after_revoke:{tok}>{view.profile.total_budget}",
+                elapsed_ms=elapsed_ms,
+            )
+            return RenderReceipt(
+                text="",
+                final_tokens=0,
+                plan=clean_plan,
+                trace=trace,
+                commit_ok=False,
+                commit_reject_reason=trace.commit_reject_reason,
+            )
         trace = StageTrace(
             request_id=view.request_id,
             profile_name=view.profile.name,
@@ -393,12 +444,13 @@ def commit_and_render(
         return RenderReceipt(
             text=text,
             final_tokens=tok,
-            plan=plan,
+            plan=clean_plan,
             trace=trace,
             commit_ok=True,
             commit_reject_reason=trace.commit_reject_reason,
         )
 
+    cpairs = _detect_self_contradictions(plan.p1_primary, view.query) if plan.p1_primary else []
     text, spans = render_draft(
         p1_primary=plan.p1_primary,
         p1_anchored=plan.p1_anchored,
@@ -410,8 +462,24 @@ def commit_and_render(
         p3_recent=plan.p3_recent,
         text_overrides=plan.text_overrides,
         include_contract=view.profile.include_contract,
+        contradiction_pairs=cpairs,
     )
     tok = count_tokens(text)
+    if tok > view.profile.total_budget and cpairs:
+        # Fallback cleanly inside single renderer without contradiction pairs if surplus is tight
+        text, spans = render_draft(
+            p1_primary=plan.p1_primary,
+            p1_anchored=plan.p1_anchored,
+            p2_verbatim=plan.p2_verbatim,
+            p2_date_clues=plan.p2_date_clues,
+            p2_events=plan.p2_events,
+            p2_broad=plan.p2_broad,
+            p3_neighbors=plan.p3_neighbors,
+            p3_recent=plan.p3_recent,
+            text_overrides=plan.text_overrides,
+            include_contract=view.profile.include_contract,
+        )
+        tok = count_tokens(text)
     if tok > view.profile.total_budget:
         trace = StageTrace(
             request_id=view.request_id,
@@ -435,22 +503,6 @@ def commit_and_render(
             commit_ok=False,
             commit_reject_reason=trace.commit_reject_reason,
         )
-
-    if plan.p1_primary:
-        cpairs = _detect_self_contradictions(plan.p1_primary, view.query)
-        if cpairs:
-            clines = ["[Potential Self-Contradiction Detected (Compare EARLIER vs LATER)]"]
-            for a, b in cpairs:
-                clines.append(
-                    f"- EARLIER ({(a.timestamp or '')[:10]} | Turn #{a.turn}): \"{(a.user_text or '').strip()[:130]}\""
-                )
-                clines.append(
-                    f"- LATER   ({(b.timestamp or '')[:10]} | Turn #{b.turn}): \"{(b.user_text or '').strip()[:130]}\""
-                )
-            cand = text + "\n\n" + "\n".join(clines)
-            cand_tok = count_tokens(cand)
-            if cand_tok <= view.profile.total_budget:
-                text, tok = cand, cand_tok
 
     trace = StageTrace(
         request_id=view.request_id,
