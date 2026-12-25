@@ -1,0 +1,10 @@
+# Bundle patch applied when the profile selects @local/dsh-memory-panel.
+# Hosts both the sidebar web client and the merged read-only remePanel RPC gateway.
+# Inject machine-local paths via profile cordis.patch.yml config override or
+# environment variables STENO_ROUTER_FILE / STENO_HOT_DIR.
+- insert:
+    - id: dsh-memory-panel
+      name: "@local/dsh-memory-panel"
+      config:
+        routerFile: ""
+        hotDir: ""

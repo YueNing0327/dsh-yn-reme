@@ -1,0 +1,19 @@
+{
+  "name": "dsh-steno-plugin",
+  "version": "3.1.0",
+  "description": "Unified steno_-prefixed DSH memory plugin with multi-query SearchJob passthrough, file read/write tools, general query guidance, hot-layer system prompt attachment, and zero-env out-of-the-box defaults.",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./config": "./lib/config.mjs",
+    "./schema": "./lib/schema.mjs",
+    "./client": "./lib/client.mjs",
+    "./query-guide": "./lib/query-guide.mjs",
+    "./hot-layer": "./lib/hot-layer.mjs",
+    "./tools": "./lib/tools.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

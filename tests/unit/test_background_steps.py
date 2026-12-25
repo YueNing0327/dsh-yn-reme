@@ -928,6 +928,167 @@ async def test_update_index_skips_oversized_file_and_clears_stale_index():
 
 
 @pytest.mark.asyncio
+async def test_update_index_oversized_persists_eviction_across_restart_and_reindexes_when_shrunk():
+    """Oversized eviction persists across store restart, preserves source, and allows re-indexing."""
+
+    with tempfile.TemporaryDirectory() as tmpdir, temp_chdir(tmpdir):
+        cwd = Path.cwd()
+        source = write_file(cwd / "daily" / "a.md", "alpha unique")
+        oversized_text = "x" * 64
+        restored_text = "beta fresh"
+        chunker = DefaultFileChunker()
+        await chunker.start()
+        fs = LocalFileStore(name="default", embedding_store="")
+        await fs.start()
+        try:
+            app_ctx = _make_app_context(cwd)
+            app_ctx.components = {ComponentEnum.FILE_CHUNKER: {"default": chunker}}
+            step = UpdateIndexStep(file_store=fs, persist=True, app_context=app_ctx)
+
+            added = await step(
+                RuntimeContext(
+                    changes=[{"change": "added", "path": str(source)}],
+                    max_file_bytes=20,
+                ),
+            )
+            assert added.success is True
+            assert await fs.keyword_search("alpha", limit=5, search_filter={})
+
+            source.write_text(oversized_text, encoding="utf-8")
+            modified = await step(
+                RuntimeContext(
+                    changes=[{"change": "modified", "path": str(source)}],
+                    max_file_bytes=20,
+                ),
+            )
+            assert modified.success is True
+            assert modified.answer[0]["skipped"] is True
+            assert modified.answer[0]["reason"] == "file_too_large"
+            assert await fs.get_nodes() == []
+            assert await fs.keyword_search("alpha", limit=5, search_filter={}) == []
+            assert source.read_text(encoding="utf-8") == oversized_text
+        finally:
+            await fs.close()
+
+        restarted = LocalFileStore(name="default", embedding_store="")
+        await restarted.start()
+        try:
+            assert await restarted.get_nodes() == []
+            assert await restarted.keyword_search("alpha", limit=5, search_filter={}) == []
+
+            source.write_text(restored_text, encoding="utf-8")
+            app_ctx = _make_app_context(cwd)
+            app_ctx.components = {ComponentEnum.FILE_CHUNKER: {"default": chunker}}
+            step = UpdateIndexStep(file_store=restarted, persist=True, app_context=app_ctx)
+            reindexed = await step(
+                RuntimeContext(
+                    changes=[{"change": "modified", "path": str(source)}],
+                    max_file_bytes=20,
+                ),
+            )
+            assert reindexed.success is True
+            assert {node.path for node in await restarted.get_nodes()} == {"daily/a.md"}
+            hits = await restarted.keyword_search("beta", limit=5, search_filter={})
+            assert [chunk.text for chunk in hits] == [restored_text]
+            assert await restarted.keyword_search("alpha", limit=5, search_filter={}) == []
+        finally:
+            await chunker.close()
+            await restarted.close()
+
+
+@pytest.mark.asyncio
+async def test_update_index_oversized_eviction_preserves_concurrent_valid_save():
+    """A stale oversize check waiting on the store guard must not evict a newer valid save."""
+
+    with tempfile.TemporaryDirectory() as tmpdir, temp_chdir(tmpdir):
+        cwd = Path.cwd()
+        source = write_file(cwd / "daily" / "a.md", "stale content")
+        fs = LocalFileStore(name="default", embedding_store="")
+        chunker = DefaultFileChunker()
+        await fs.start()
+        await chunker.start()
+        try:
+            app_ctx = _make_app_context(cwd)
+            app_ctx.components = {ComponentEnum.FILE_CHUNKER: {"default": chunker}}
+            await fs.upsert([await chunker.chunk(source)])
+
+            source.write_text("x" * 64, encoding="utf-8")
+            step = UpdateIndexStep(file_store=fs, persist=False, app_context=app_ctx)
+            waiting_for_guard = asyncio.Event()
+            original_delete_oversized = step.delete_oversized_path
+
+            async def track_oversized_delete(abs_path: Path, max_file_bytes: int):
+                waiting_for_guard.set()
+                return await original_delete_oversized(abs_path, max_file_bytes)
+
+            with patch.object(step, "delete_oversized_path", side_effect=track_oversized_delete):
+                await fs._maintenance_lock.acquire()
+                try:
+                    task = asyncio.create_task(
+                        step(
+                            RuntimeContext(
+                                changes=[{"change": "modified", "path": str(source)}],
+                                max_file_bytes=20,
+                            ),
+                        ),
+                    )
+                    await asyncio.wait_for(waiting_for_guard.wait(), timeout=5)
+                    await asyncio.sleep(0)
+                    # Concurrent synchronous save shrinks file back within limit and indexes it.
+                    source.write_text("fresh valid", encoding="utf-8")
+                    node, chunks = await chunker.chunk(source)
+                    fs._maintenance_lock_owner = asyncio.current_task()
+                    try:
+                        await fs.upsert([(node, chunks)])
+                    finally:
+                        fs._maintenance_lock_owner = None
+                finally:
+                    fs._maintenance_lock.release()
+
+                response = await task
+
+            assert response.success is True
+            assert response.answer[0].get("skipped") is not True
+            assert source.read_text(encoding="utf-8") == "fresh valid"
+            nodes = await fs.get_nodes()
+            assert [n.path for n in nodes] == ["daily/a.md"]
+            hits = await fs.keyword_search("fresh", limit=5, search_filter={})
+            assert [chunk.text for chunk in hits] == ["fresh valid"]
+            assert await fs.keyword_search("stale", limit=5, search_filter={}) == []
+        finally:
+            await chunker.close()
+            await fs.close()
+
+
+@pytest.mark.asyncio
+async def test_update_index_deleted_event_preserves_concurrent_save():
+    """A stale delete event must not remove an existing file recreated by a concurrent save."""
+
+    with tempfile.TemporaryDirectory() as tmpdir, temp_chdir(tmpdir):
+        cwd = Path.cwd()
+        source = write_file(cwd / "daily" / "a.md", "recreated content")
+        fs = LocalFileStore(name="default", embedding_store="")
+        chunker = DefaultFileChunker()
+        await fs.start()
+        await chunker.start()
+        try:
+            app_ctx = _make_app_context(cwd)
+            app_ctx.components = {ComponentEnum.FILE_CHUNKER: {"default": chunker}}
+            await fs.upsert([await chunker.chunk(source)])
+
+            step = UpdateIndexStep(file_store=fs, persist=False, app_context=app_ctx)
+            await step.delete_paths(["daily/a.md"])
+
+            nodes = await fs.get_nodes()
+            assert [n.path for n in nodes] == ["daily/a.md"]
+            hits = await fs.keyword_search("recreated", limit=5, search_filter={})
+            assert [chunk.text for chunk in hits] == ["recreated content"]
+        finally:
+            await chunker.close()
+            await fs.close()
+
+
+@pytest.mark.asyncio
 async def test_update_index_handles_file_removed_before_stat():
     """A file disappearing after is_file is reported without aborting the batch."""
 

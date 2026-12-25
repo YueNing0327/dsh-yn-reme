@@ -826,3 +826,60 @@ async def test_version_is_checked_after_waiting_for_store_lock(
             assert recovered.success is True
             nodes = await store.get_nodes()
             assert store.file_chunks[nodes[0].chunk_ids[0]].text == path.read_text()
+
+
+@pytest.mark.asyncio
+async def test_parse_retry_oversize_persists_eviction_and_allows_reindex(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Oversize during parse retry clears persisted index across restart and re-indexes once shrunk."""
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "source.txt"
+    path.write_text("alpha initial")
+    context = ApplicationContext(workspace_dir=str(tmp_path))
+    chunker = DefaultFileChunker(app_context=context)
+    context.components = {ComponentEnum.FILE_CHUNKER: {"default": chunker}}
+    async with chunker:
+        async with LocalFileStore(embedding_store="") as store:
+            await store.upsert([await chunker.chunk(path)])
+            await store.dump()
+            entered, release = threading.Event(), threading.Event()
+            original_chunk = chunker._chunk_sync
+
+            def pause_first_parse(file_path: Path, rel_path: str) -> tuple[FileNode, list[FileChunk]]:
+                result = original_chunk(file_path, rel_path)
+                if not entered.is_set():
+                    entered.set()
+                    assert release.wait(5)
+                return result
+
+            step = UpdateIndexStep(file_store=store, persist=True, app_context=context)
+            with patch.object(chunker, "_chunk_sync", side_effect=pause_first_parse):
+                task = asyncio.create_task(
+                    step(RuntimeContext(changes=[{"change": "modified", "path": str(path)}], max_file_bytes=20)),
+                )
+                await _wait_started(entered)
+                path.write_text("z" * 64)
+                release.set()
+                response = await task
+
+            assert response.success is True
+            assert response.answer[0]["skipped"] is True
+            assert response.answer[0]["reason"] == "file_too_large"
+            assert await store.get_nodes() == []
+            assert await store.keyword_search("alpha", limit=5, search_filter={}) == []
+            assert path.read_text() == "z" * 64
+
+        async with LocalFileStore(embedding_store="") as restarted:
+            assert await restarted.get_nodes() == []
+            assert await restarted.keyword_search("alpha", limit=5, search_filter={}) == []
+
+            path.write_text("gamma restored")
+            step = UpdateIndexStep(file_store=restarted, persist=True, app_context=context)
+            recovered = await step(
+                RuntimeContext(changes=[{"change": "modified", "path": str(path)}], max_file_bytes=20),
+            )
+            assert recovered.success is True
+            hits = await restarted.keyword_search("gamma", limit=5, search_filter={})
+            assert [chunk.text for chunk in hits] == ["gamma restored"]
