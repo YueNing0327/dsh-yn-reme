@@ -42,13 +42,19 @@ def _check_model_effort(config: ApplicationConfig) -> None:
         if effort is None:
             continue
         if wrapper.backend == "codex":
-            from openai_codex.types import ReasoningEffort
+            try:
+                from openai_codex.types import ReasoningEffort
 
-            allowed = [level.value for level in ReasoningEffort]
+                allowed = [level.value for level in ReasoningEffort]
+            except ImportError:
+                allowed = ["minimal", "low", "medium", "high", "xhigh"]
         elif wrapper.backend == "claude_code":
-            from claude_agent_sdk.types import EffortLevel
+            try:
+                from claude_agent_sdk.types import EffortLevel
 
-            allowed = get_args(EffortLevel)
+                allowed = list(get_args(EffortLevel))
+            except ImportError:
+                allowed = ["low", "medium", "high", "max"]
         else:
             continue
         if effort not in allowed:
