@@ -196,12 +196,20 @@ class LocalHFAsEmbedding(BaseAsEmbedding):
         if self._tokenizer.pad_token is None:
             self._tokenizer.pad_token = self._tokenizer.eos_token
 
-        self._hf_model = AutoModel.from_pretrained(
-            model_id,
-            cache_dir=cache_dir,
-            local_files_only=local_only,
-            torch_dtype=dtype,
-        ).to(device)
+        try:
+            self._hf_model = AutoModel.from_pretrained(
+                model_id,
+                cache_dir=cache_dir,
+                local_files_only=local_only,
+                dtype=dtype,
+            ).to(device)
+        except TypeError:
+            self._hf_model = AutoModel.from_pretrained(
+                model_id,
+                cache_dir=cache_dir,
+                local_files_only=local_only,
+                torch_dtype=dtype,
+            ).to(device)
         self._hf_model.eval()
         self._device = device
 
