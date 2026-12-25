@@ -1,21 +1,30 @@
 """Optional local HuggingFace / Transformers embedding backend for Steno v3.
 
 Zero hard dependencies at import time: `torch` and `transformers` are imported
-lazily only when this backend is explicitly configured (`backend: local_hf`).
-Supports Qwen3-Embedding-0.6B and distilled `qwen3-0.6b-v2-mt-mrl` (1024-d,
-last-token pooling, L2-normalized).
+lazily only when this backend is actually invoked (`backend: local_hf`).
+Supports distilled `YueNing0327/steno-qwen3-embedding-0.6b-v2-mrl` (default)
+and upstream `Qwen/Qwen3-Embedding-0.6B` (1024-d MRL, last-token pooling,
+L2-normalized, exact exam query instruction prefix).
 """
 from __future__ import annotations
 
 import asyncio
 import os
+from pathlib import Path
 from typing import Any
 
 from .base_as_embedding import BaseAsEmbedding
 from ...core.registry import R
 
-_DEFAULT_LOCAL_MODEL = "Qwen/Qwen3-Embedding-0.6B"
+_DEFAULT_LOCAL_MODEL = "YueNing0327/steno-qwen3-embedding-0.6b-v2-mrl"
 _DEFAULT_DIMENSIONS = 1024
+
+# Exact query instruction prefix used in Steno v3 benchmarks (precompute_embeddings.py).
+# Applied ONLY to queries (`is_query=True` / `embed_query`); documents receive NO prefix.
+QUERY_INSTRUCT = (
+    "Instruct: Given a user question about past conversations, retrieve relevant "
+    "conversation turns that answer or provide evidence for the question.\nQuery: "
+)
 
 
 @R.register("local_hf")
@@ -24,6 +33,7 @@ class LocalHFAsEmbedding(BaseAsEmbedding):
 
     credential_cls = object  # type: ignore[assignment]
     default_endpoint = "local_hf"
+    supports_query_prefix: bool = True
 
     def __init__(self, **kwargs: Any) -> None:
         kwargs.setdefault("dimensions", _DEFAULT_DIMENSIONS)
@@ -37,10 +47,17 @@ class LocalHFAsEmbedding(BaseAsEmbedding):
         raw = (
             self.kwargs.get("model")
             or os.getenv("STENO_LOCAL_EMBEDDING_MODEL")
+            or os.getenv("STENO_EMBEDDING_MODEL")
             or os.getenv("EMBEDDING_MODEL_NAME")
             or _DEFAULT_LOCAL_MODEL
         )
         return str(raw).strip() or _DEFAULT_LOCAL_MODEL
+
+    @property
+    def query_prefix(self) -> str:
+        if "query_prefix" in self.kwargs and self.kwargs["query_prefix"] is not None:
+            return str(self.kwargs["query_prefix"])
+        return QUERY_INSTRUCT
 
     @property
     def cache_dir(self) -> str | None:
@@ -62,6 +79,38 @@ class LocalHFAsEmbedding(BaseAsEmbedding):
             self.cache_dir or "default_cache",
         )
 
+    def format_input(self, text: str, *, is_query: bool = False) -> str:
+        """Apply exact exam query prefix for queries; raw trimmed text for documents."""
+        body = (str(text) if text is not None else "").strip()
+        if is_query:
+            prefix = self.query_prefix
+            if prefix:
+                if body.startswith(prefix):
+                    return body
+                return prefix + (body if body else " ")
+        return body if body else " "
+
+    def _resolve_model_source(self) -> tuple[str, str | None]:
+        """Resolve local directory path vs HuggingFace repo ID + cache_dir."""
+        model_id = self.model_name
+        cache_dir = self.cache_dir
+        model_path = Path(model_id)
+        if model_path.is_dir() and (model_path / "config.json").is_file():
+            return str(model_path), None
+        if cache_dir:
+            cache_path = Path(cache_dir)
+            if (
+                model_id == _DEFAULT_LOCAL_MODEL
+                and cache_path.is_dir()
+                and (cache_path / "config.json").is_file()
+                and (
+                    (cache_path / "model.safetensors").is_file()
+                    or (cache_path / "pytorch_model.bin").is_file()
+                )
+            ):
+                return str(cache_path), None
+        return model_id, cache_dir
+
     def _ensure_model(self) -> None:
         if self._hf_model is not None and self._tokenizer is not None:
             return
@@ -74,8 +123,7 @@ class LocalHFAsEmbedding(BaseAsEmbedding):
                 "Install them in the Steno virtualenv or configure an OpenAI/Ollama embedding endpoint."
             ) from exc
 
-        model_id = self.model_name
-        cache_dir = self.cache_dir
+        model_id, cache_dir = self._resolve_model_source()
         local_only = bool(self.kwargs.get("local_files_only", False))
         device = str(self.kwargs.get("device") or ("cuda" if torch.cuda.is_available() else "cpu"))
         dtype = torch.bfloat16 if (device.startswith("cuda") and torch.cuda.is_bf16_supported()) else torch.float32
@@ -86,6 +134,10 @@ class LocalHFAsEmbedding(BaseAsEmbedding):
             local_files_only=local_only,
             padding_side="left",
         )
+        self._tokenizer.padding_side = "left"
+        if self._tokenizer.pad_token is None:
+            self._tokenizer.pad_token = self._tokenizer.eos_token
+
         self._hf_model = AutoModel.from_pretrained(
             model_id,
             cache_dir=cache_dir,
@@ -95,13 +147,13 @@ class LocalHFAsEmbedding(BaseAsEmbedding):
         self._hf_model.eval()
         self._device = device
 
-    def _encode_sync(self, inputs: list[str]) -> list[list[float]]:
+    def _encode_sync(self, inputs: list[str], *, is_query: bool = False) -> list[list[float]]:
         self._ensure_model()
         import torch
         import torch.nn.functional as F
 
         max_length = int(self.kwargs.get("max_length", 1024))
-        texts = [str(t) if t else " " for t in inputs]
+        texts = [self.format_input(t, is_query=is_query) for t in inputs]
         batch = self._tokenizer(
             texts,
             padding=True,
@@ -110,11 +162,11 @@ class LocalHFAsEmbedding(BaseAsEmbedding):
             return_tensors="pt",
         )
         batch = {k: v.to(self._device) for k, v in batch.items()}
-        with torch.no_grad():
+        with torch.inference_mode():
             outputs = self._hf_model(**batch)
             hidden = outputs.last_hidden_state
             # Last-token pooling (Qwen3-Embedding standard; works with left padding)
-            left_padding = (batch["attention_mask"][:, -1].sum() == batch["attention_mask"].shape[0])
+            left_padding = bool(batch["attention_mask"][:, -1].sum() == batch["attention_mask"].shape[0])
             if left_padding:
                 pooled = hidden[:, -1]
             else:
@@ -126,8 +178,25 @@ class LocalHFAsEmbedding(BaseAsEmbedding):
             pooled = F.normalize(pooled.float(), p=2, dim=-1)
         return pooled.cpu().tolist()
 
-    async def __call__(self, inputs: list[Any], **kwargs: Any) -> list[list[float]]:
+    async def __call__(
+        self,
+        inputs: list[Any],
+        *,
+        is_query: bool = False,
+        **kwargs: Any,
+    ) -> list[list[float]]:
         if not inputs:
             return []
         str_inputs = [str(x) for x in inputs]
-        return await asyncio.to_thread(self._encode_sync, str_inputs)
+        return await asyncio.to_thread(self._encode_sync, str_inputs, is_query=bool(is_query))
+
+    async def embed_query(self, query: str, **kwargs: Any) -> list[float]:
+        """Encode a single search query with the exact Steno v3 query instruction prefix."""
+        vectors = await self([query], is_query=True, **kwargs)
+        return vectors[0] if vectors else []
+
+    async def embed_queries(self, queries: list[str], **kwargs: Any) -> list[list[float]]:
+        """Encode multiple search queries with the exact Steno v3 query instruction prefix."""
+        if not queries:
+            return []
+        return await self(queries, is_query=True, **kwargs)

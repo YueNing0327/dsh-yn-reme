@@ -118,7 +118,7 @@ dsh plugin --profile desktop add ./yuening0327-dsh-steno-plugin-3.1.0.tgz
 
 - **操作系统**：Windows 10/11（x64，PowerShell 5.1+）、Linux（x64/arm64）或 macOS。
 - **运行环境**：Node.js `>= 20.0.0`（已在 Node 22 / 24 验证），Python `>= 3.11`（3.11–3.14）。
-- **本地 0.6B v2 向量模型**：默认 `Qwen/Qwen3-Embedding-0.6B`（磁盘占用约 1.2 GB）。
+- **本地 0.6B v2 向量模型**：默认 `YueNing0327/steno-qwen3-embedding-0.6b-v2-mrl`（磁盘占用约 1.2 GB，基于 `Qwen/Qwen3-Embedding-0.6B` 多教师 MRL 蒸馏，可通过 `STENO_LOCAL_EMBEDDING_MODEL` 覆盖；若未安装 `torch`/`transformers` 则自动安全降级为纯 BM25 检索）。
   - **纯 CPU 运行**：建议 4 核及以上 CPU、>= 4 GB 可用内存（整机建议 8 GB+）。
   - **GPU 加速（可选）**：>= 2 GB 显存即可加速向量编码。
   - **缓存目录**：默认 `~/.cache/steno/models`（Windows 为 `%USERPROFILE%\.cache\steno\models`），可通过 `STENO_MODEL_CACHE_DIR` 或 `HF_HOME` 自定义。

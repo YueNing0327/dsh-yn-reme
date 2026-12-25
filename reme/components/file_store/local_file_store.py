@@ -305,7 +305,7 @@ class LocalFileStore(BaseFileStore):
         embedding_generation = self._embedding_space_generation
         was_healthy = embedding_store.is_healthy
         try:
-            query_embedding = await embedding_store.get_embedding(query)
+            query_embedding = await embedding_store.get_embedding(query, is_query=True)
         except Exception as e:
             if self._embedding_request_is_current(embedding_store, embedding_generation):
                 self._mark_embedding_unhealthy(f"search: {type(e).__name__}: {e}")

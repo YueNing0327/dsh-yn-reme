@@ -6,7 +6,8 @@
   Deterministic first-run initialization designed for clean Windows / Windows Sandbox hosts:
     1. Detects Python >= 3.11 and creates an isolated virtualenv under <WorkspaceDir>\.venv.
     2. Installs the Steno Python backend from the local repository checkout (or GitHub repo URL).
-    3. Prepares the 0.6B v2 local embedding model cache path (default: Qwen/Qwen3-Embedding-0.6B,
+    3. Prepares the 0.6B v2 distilled local embedding model cache path
+       (default: YueNing0327/steno-qwen3-embedding-0.6b-v2-mrl,
        configurable via -EmbeddingModel / -ModelCacheDir / HF_ENDPOINT).
     4. Creates initial workspace directories & templates (daily/, digest/, hot/rules.json,
        hot/persona.json, and .env template with REME_STENO_V3=1 default) in UTF-8 without BOM.
@@ -20,7 +21,7 @@ param(
     [string]$WorkspaceDir = $(if ($env:STENO_WORKSPACE_DIR) { $env:STENO_WORKSPACE_DIR } else { Join-Path $env:USERPROFILE '.steno' }),
     [string]$ProfileDir = $(if ($env:DSH_PROFILE_DIR) { $env:DSH_PROFILE_DIR } else { Join-Path $env:USERPROFILE '.dsh\profiles\desktop' }),
     [string]$ModelCacheDir = $(if ($env:STENO_MODEL_CACHE_DIR) { $env:STENO_MODEL_CACHE_DIR } else { Join-Path $env:USERPROFILE '.cache\steno\models' }),
-    [string]$EmbeddingModel = $(if ($env:STENO_EMBEDDING_MODEL) { $env:STENO_EMBEDDING_MODEL } else { 'Qwen/Qwen3-Embedding-0.6B' }),
+    [string]$EmbeddingModel = $(if ($env:STENO_LOCAL_EMBEDDING_MODEL) { $env:STENO_LOCAL_EMBEDDING_MODEL } elseif ($env:STENO_EMBEDDING_MODEL) { $env:STENO_EMBEDDING_MODEL } else { 'YueNing0327/steno-qwen3-embedding-0.6b-v2-mrl' }),
     [string]$RepoUrl = 'https://github.com/YueNing0327/dsh-yn-steno.git',
     [string]$PythonExe = '',
     [string]$PipIndexUrl = $(if ($env:PIP_INDEX_URL) { $env:PIP_INDEX_URL } else { '' }),
@@ -31,6 +32,7 @@ param(
     [string]$StenoV3 = $(if ($env:REME_STENO_V3) { $env:REME_STENO_V3 } else { '1' }),
     [string]$Extras = 'twinwake',
     [switch]$SkipPythonInstall,
+    [switch]$SkipLocalEmbeddingDeps,
     [switch]$SkipModelDownload,
     [switch]$SkipStart,
     [switch]$InstallPlugin,
@@ -168,6 +170,8 @@ if (-not (Test-Path -LiteralPath $EnvFile)) {
         "REME_PORT=$Port",
         "STENO_MODEL_CACHE_DIR=$cacheSlash",
         "HF_HOME=$cacheSlash",
+        "STENO_LOCAL_EMBEDDING_MODEL=$EmbeddingModel",
+        'STENO_EMBEDDING_ENABLED=1',
         "EMBEDDING_MODEL_NAME=$EmbeddingModel",
         'EMBEDDING_API_KEY=EMPTY',
         'LLM_API_KEY=',
@@ -217,6 +221,33 @@ if (-not $SkipPythonInstall) {
     $pipExit = $LASTEXITCODE
     $ErrorActionPreference = $prevEap
     if ($pipExit -ne 0) { throw "pip install failed for $installTarget" }
+
+    # Optional lightweight CPU torch + transformers for default local_hf embedding (graceful BM25 fallback if skipped/failed)
+    if (-not $SkipLocalEmbeddingDeps) {
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        & $VenvPython -c "import importlib.util, sys; sys.exit(0 if (importlib.util.find_spec('torch') and importlib.util.find_spec('transformers')) else 1)"
+        $hasLocalEmbDeps = ($LASTEXITCODE -eq 0)
+        if (-not $hasLocalEmbDeps) {
+            Write-Host '[steno-bootstrap] Installing lightweight CPU torch + transformers for local 0.6B v2 embeddings...'
+            $torchArgs = @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', 'torch')
+            if ($PipIndexUrl) {
+                $torchArgs += @('--index-url', $PipIndexUrl)
+            } else {
+                $torchArgs += @('--index-url', 'https://download.pytorch.org/whl/cpu')
+            }
+            & $VenvPython @torchArgs
+            $torchExit = $LASTEXITCODE
+            $tfArgs = @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', 'transformers', 'huggingface_hub')
+            if ($PipIndexUrl) { $tfArgs += @('--index-url', $PipIndexUrl) }
+            & $VenvPython @tfArgs
+            $tfExit = $LASTEXITCODE
+            if ($torchExit -ne 0 -or $tfExit -ne 0) {
+                Write-Warning 'Optional local embedding deps (torch/transformers) could not be installed; Steno will gracefully run in BM25-only mode.'
+            }
+        }
+        $ErrorActionPreference = $prevEap
+    }
 }
 
 # Step 3: 0.6B v2 embedding model download / cache verification
@@ -295,6 +326,8 @@ if (-not $SkipStart) {
     $env:REME_STENO_V3 = $StenoV3
     $env:STENO_MODEL_CACHE_DIR = $ModelCacheDir
     $env:HF_HOME = $ModelCacheDir
+    $env:STENO_LOCAL_EMBEDDING_MODEL = $EmbeddingModel
+    $env:STENO_EMBEDDING_ENABLED = '1'
     $env:PYTHONUTF8 = '1'
     $env:PYTHONIOENCODING = 'utf-8'
     $env:NO_PROXY = 'localhost,127.0.0.1,::1'

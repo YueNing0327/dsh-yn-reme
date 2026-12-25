@@ -130,12 +130,19 @@ class LocalEmbeddingStore(BaseEmbeddingStore):
     # -- Public API --
 
     async def get_embeddings(self, input_text: list[str], **kwargs) -> list[np.ndarray | None]:
+        is_query = bool(kwargs.pop("is_query", False))
+        use_query_prefix = is_query and bool(getattr(self.as_embedding, "supports_query_prefix", False))
+        call_kwargs = dict(kwargs)
+        if use_query_prefix:
+            call_kwargs["is_query"] = True
+        cache_prefix = "__query__\x1f" if use_query_prefix else ""
+
         texts = [self._truncate(t) for t in input_text]
         for attempt in range(1, _MAX_VECTOR_SPACE_ATTEMPTS + 1):
             await self._sync_cache_space()
             vector_space_id = self._cache_space
-            results, misses = self._partition_by_cache(texts)
-            stable = not misses or await self._fill_misses(misses, results, vector_space_id, **kwargs)
+            results, misses = self._partition_by_cache(texts, cache_prefix=cache_prefix)
+            stable = not misses or await self._fill_misses(misses, results, vector_space_id, **call_kwargs)
             if stable and vector_space_id == self.vector_space_id == self._cache_space:
                 return results
             if attempt == _MAX_VECTOR_SPACE_ATTEMPTS:
@@ -152,11 +159,16 @@ class LocalEmbeddingStore(BaseEmbeddingStore):
 
     # -- Batching --
 
-    def _partition_by_cache(self, texts: list[str]) -> tuple[list[np.ndarray | None], list[Miss]]:
+    def _partition_by_cache(
+        self,
+        texts: list[str],
+        *,
+        cache_prefix: str = "",
+    ) -> tuple[list[np.ndarray | None], list[Miss]]:
         results: list[np.ndarray | None] = [None] * len(texts)
         misses: list[Miss] = []
         for idx, text in enumerate(texts):
-            key = hash_text(text)
+            key = hash_text(f"{cache_prefix}{text}" if cache_prefix else text)
             hit = self._cache_get(key)
             if hit is not None:
                 results[idx] = hit

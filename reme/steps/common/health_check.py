@@ -55,8 +55,16 @@ def _mb_str(*objs) -> str:
 
 
 def _embedding_status(comp) -> dict:
-    cache = getattr(comp, "_embedding_cache", {}) or {}
+    cache = getattr(comp, "_cache", None)
+    if cache is None:
+        cache = getattr(comp, "_embedding_cache", {}) or {}
     model = getattr(comp, "model", None)
+    as_emb = getattr(comp, "as_embedding", None)
+    model_name = (
+        getattr(model, "model", None)
+        or getattr(as_emb, "model_name", None)
+        or getattr(getattr(as_emb, "model", None), "model", None)
+    )
     try:
         dims = comp.dimensions
     except Exception:
@@ -64,7 +72,7 @@ def _embedding_status(comp) -> dict:
     return {
         "is_started": comp.is_started,
         "is_healthy": getattr(comp, "is_healthy", None),
-        "model_name": getattr(model, "model", None),
+        "model_name": model_name,
         "dimensions": dims,
         "cache_size": len(cache),
         "memory": _mb_str(cache),

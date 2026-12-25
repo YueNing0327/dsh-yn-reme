@@ -1,5 +1,6 @@
 """Parser for YAML config with CLI argument overrides."""
 
+import importlib.util
 import json
 import math
 import os
@@ -304,6 +305,69 @@ def parse_args(*args: str) -> tuple[str, dict]:
     return parse_action(args[0]), parse_kwargs(*args[1:])
 
 
+def _has_local_hf_runtime() -> bool:
+    """Return True iff optional `torch` and `transformers` packages are importable."""
+    return importlib.util.find_spec("torch") is not None and importlib.util.find_spec("transformers") is not None
+
+
+def _apply_local_hf_embedding_fallback(
+    merged: dict[str, Any],
+    *,
+    environment: Mapping[str, str] | None,
+    logger: Any,
+) -> None:
+    """Gracefully degrade `local_hf` embedding to BM25-only when disabled or deps missing."""
+    components = merged.get("components")
+    if not isinstance(components, dict):
+        return
+    as_embeddings = components.get("as_embedding")
+    if not isinstance(as_embeddings, dict) or not as_embeddings:
+        return
+
+    local_hf_names = [
+        name
+        for name, cfg in as_embeddings.items()
+        if isinstance(cfg, Mapping) and str(cfg.get("backend") or "").strip() == "local_hf"
+    ]
+    if not local_hf_names:
+        return
+
+    env = environment if environment is not None else os.environ
+    enabled_raw = str(env.get("STENO_EMBEDDING_ENABLED", "1")).strip().lower()
+    explicitly_disabled = enabled_raw in {"0", "false", "off", "no"}
+    if not explicitly_disabled and _has_local_hf_runtime():
+        return
+
+    if explicitly_disabled:
+        logger.info(
+            "Local HF embedding disabled via STENO_EMBEDDING_ENABLED=%s; running BM25-only search.",
+            enabled_raw,
+        )
+    else:
+        logger.warning(
+            "Local HF embedding backend ('local_hf') is configured, but optional packages "
+            "'torch' and/or 'transformers' are not installed; gracefully falling back to BM25-only search.",
+        )
+
+    removed_as_emb = set(local_hf_names)
+    for name in local_hf_names:
+        as_embeddings.pop(name, None)
+
+    removed_stores: set[str] = set()
+    emb_stores = components.get("embedding_store")
+    if isinstance(emb_stores, dict):
+        for store_name, store_cfg in list(emb_stores.items()):
+            if isinstance(store_cfg, Mapping) and str(store_cfg.get("as_embedding") or "default") in removed_as_emb:
+                emb_stores.pop(store_name, None)
+                removed_stores.add(store_name)
+
+    file_stores = components.get("file_store")
+    if isinstance(file_stores, dict) and removed_stores:
+        for fs_cfg in file_stores.values():
+            if isinstance(fs_cfg, dict) and str(fs_cfg.get("embedding_store") or "") in removed_stores:
+                fs_cfg["embedding_store"] = ""
+
+
 def resolve_app_config(
     *,
     log_config: bool = True,
@@ -349,5 +413,8 @@ def resolve_app_config(
     merged: dict = {}
     for cfg in configs:
         merged = deep_merge_config(merged, cfg)
+
+    if _sections is None or "components" in _sections:
+        _apply_local_hf_embedding_fallback(merged, environment=_environment, logger=logger)
 
     return merged

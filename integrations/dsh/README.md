@@ -118,7 +118,7 @@ Configuration follows a deterministic three-tier precedence (zero hardcoded mach
 
 - **OS**: Windows 10/11 (x64, PowerShell 5.1+), Linux (x64/arm64), or macOS (Apple Silicon / Intel).
 - **Runtime**: Node.js `>= 20.0.0` (tested on Node 22 and 24), Python `>= 3.11` (3.11–3.14).
-- **Local 0.6B v2 Embedding Model**: Default `Qwen/Qwen3-Embedding-0.6B` (~1.2 GB disk).
+- **Local 0.6B v2 Embedding Model**: Default `YueNing0327/steno-qwen3-embedding-0.6b-v2-mrl` (~1.2 GB disk; distilled from `Qwen/Qwen3-Embedding-0.6B`, configurable via `STENO_LOCAL_EMBEDDING_MODEL`; gracefully falls back to BM25-only if `torch`/`transformers` are not installed).
   - **CPU-only**: 4+ CPU cores, >= 4 GB free RAM (8 GB+ system RAM recommended).
   - **GPU (optional)**: >= 2 GB VRAM for accelerated local embedding.
   - **Cache Path**: Defaults to `~/.cache/steno/models` (Windows: `%USERPROFILE%\.cache\steno\models`), configurable via `STENO_MODEL_CACHE_DIR` or `HF_HOME`.

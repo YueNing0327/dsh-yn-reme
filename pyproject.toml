@@ -50,6 +50,11 @@ twinwake = [
     "agentscope[model-ollama]>=2.0.11,<2.1",
     "tiktoken>=0.12,<1",
 ]
+local-embedding = [
+    "torch>=2.2.0",
+    "transformers>=4.45.0",
+    "huggingface_hub>=0.25.0",
+]
 as = [
     "agentscope[model-ollama]==2.0.11",
 ]

@@ -52,7 +52,7 @@
   - `integrations/dsh/package.json` uses broad optional peer ranges (`@deepseek-ai/cordis >=4.0.0 <5.0.0`, `@deepseek-ai/dsh-* >=0.1.7-rc.2 <1.0.0`, `node >=20.0.0`).
   - Zero `F:\` / `C:\Users\1` paths in `integrations/dsh/index.mjs`, `client.js`, `scripts/bootstrap.*`, and `plugins/*/package/`.
 - [x] **Zero-manual-setup bootstrap & bilingual documentation**:
-  - Added `integrations/dsh/scripts/bootstrap.ps1` (Windows) and `bootstrap.sh` (Linux/macOS) handling Python >= 3.11 venv, Steno backend install, 0.6B v2 model cache (`Qwen/Qwen3-Embedding-0.6B`), workspace templates, and backend startup with `REME_STENO_V3=1`.
+  - Added `integrations/dsh/scripts/bootstrap.ps1` (Windows) and `bootstrap.sh` (Linux/macOS) handling Python >= 3.11 venv, Steno backend install, 0.6B v2 distilled model cache (`YueNing0327/steno-qwen3-embedding-0.6b-v2-mrl`), workspace templates, and backend startup with `REME_STENO_V3=1` and `STENO_EMBEDDING_ENABLED=1`.
   - Completed bilingual `integrations/dsh/README.md` (EN) and `integrations/dsh/README_ZH.md` (ZH).
 - [x] **Local Node acceptance & `npm pack` verification**:
   - `dsh-steno-plugin/test/acceptance.mjs`: **12/12 PASS**

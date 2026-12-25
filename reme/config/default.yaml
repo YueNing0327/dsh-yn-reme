@@ -975,21 +975,16 @@ components:
     default:
       backend: regex
 
-#  as_embedding:
-#    default:
-#      backend: ${EMBEDDING_BACKEND:-openai}
-#      model: ${EMBEDDING_MODEL_NAME:-text-embedding-v4}
-#      dimensions: 1024
-#      credential:
-#        api_key: ${EMBEDDING_API_KEY:-}
-#        base_url: ${EMBEDDING_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
-#      parameters: { }
-#
+  as_embedding:
+    default:
+      backend: ${EMBEDDING_BACKEND:-local_hf}
+      model: ${STENO_LOCAL_EMBEDDING_MODEL:-YueNing0327/steno-qwen3-embedding-0.6b-v2-mrl}
+      dimensions: 1024
 
-#  embedding_store:
-#    default:
-#      backend: local
-#      as_embedding: default
+  embedding_store:
+    default:
+      backend: local
+      as_embedding: default
 
 #  as_decision_model:
 #    default:
@@ -1152,8 +1147,7 @@ components:
       backend: local
       # backend: faiss
       store_name: local
-#      embedding_store: default
-      embedding_store: ""
+      embedding_store: default
       keyword_index: default
       file_graph: default
       tag_index: default

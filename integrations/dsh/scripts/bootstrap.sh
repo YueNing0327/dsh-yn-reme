@@ -5,13 +5,14 @@ set -euo pipefail
 
 WORKSPACE_DIR="${STENO_WORKSPACE_DIR:-$HOME/.steno}"
 MODEL_CACHE_DIR="${STENO_MODEL_CACHE_DIR:-$HOME/.cache/steno/models}"
-EMBEDDING_MODEL="${STENO_EMBEDDING_MODEL:-Qwen/Qwen3-Embedding-0.6B}"
+EMBEDDING_MODEL="${STENO_LOCAL_EMBEDDING_MODEL:-${STENO_EMBEDDING_MODEL:-YueNing0327/steno-qwen3-embedding-0.6b-v2-mrl}}"
 REPO_URL="${STENO_REPO_URL:-https://github.com/YueNing0327/dsh-yn-steno.git}"
 BIND_HOST="${STENO_HOST:-127.0.0.1}"
 PORT="${STENO_PORT:-3457}"
 STENO_V3="${REME_STENO_V3:-1}"
 EXTRAS="${STENO_EXTRAS:-twinwake}"
 SKIP_PYTHON_INSTALL=0
+SKIP_LOCAL_EMBEDDING_DEPS=0
 SKIP_MODEL_DOWNLOAD=0
 SKIP_START=0
 DRY_RUN=0
@@ -24,6 +25,7 @@ while [[ $# -gt 0 ]]; do
     --port) PORT="$2"; shift 2 ;;
     --steno-v3) STENO_V3="$2"; shift 2 ;;
     --skip-python-install) SKIP_PYTHON_INSTALL=1; shift ;;
+    --skip-local-embedding-deps) SKIP_LOCAL_EMBEDDING_DEPS=1; shift ;;
     --skip-model-download) SKIP_MODEL_DOWNLOAD=1; shift ;;
     --skip-start) SKIP_START=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -74,6 +76,8 @@ REME_HOST=$BIND_HOST
 REME_PORT=$PORT
 STENO_MODEL_CACHE_DIR=$MODEL_CACHE_DIR
 HF_HOME=$MODEL_CACHE_DIR
+STENO_LOCAL_EMBEDDING_MODEL=$EMBEDDING_MODEL
+STENO_EMBEDDING_ENABLED=1
 EMBEDDING_MODEL_NAME=$EMBEDDING_MODEL
 EMBEDDING_API_KEY=EMPTY
 LLM_API_KEY=
@@ -102,6 +106,15 @@ if [[ "$SKIP_PYTHON_INSTALL" -eq 0 ]]; then
   else
     "$VENV_PYTHON" -m pip install --disable-pip-version-check --no-input "git+${REPO_URL}#egg=reme-ai[${EXTRAS}]"
   fi
+  if [[ "$SKIP_LOCAL_EMBEDDING_DEPS" -eq 0 ]]; then
+    if ! "$VENV_PYTHON" -c "import importlib.util, sys; sys.exit(0 if (importlib.util.find_spec('torch') and importlib.util.find_spec('transformers')) else 1)"; then
+      echo "[steno-bootstrap] Installing lightweight CPU torch + transformers for local 0.6B v2 embeddings..."
+      "$VENV_PYTHON" -m pip install --disable-pip-version-check --no-input --index-url https://download.pytorch.org/whl/cpu torch || \
+        echo "[steno-bootstrap] Warning: CPU torch install failed; Steno will fall back to BM25-only mode." >&2
+      "$VENV_PYTHON" -m pip install --disable-pip-version-check --no-input transformers huggingface_hub || \
+        echo "[steno-bootstrap] Warning: transformers install failed; Steno will fall back to BM25-only mode." >&2
+    fi
+  fi
 fi
 
 if [[ "$SKIP_MODEL_DOWNLOAD" -eq 0 && -x "$VENV_PYTHON" ]]; then
@@ -126,6 +139,8 @@ if [[ "$SKIP_START" -eq 0 ]]; then
     export REME_STENO_V3="$STENO_V3"
     export STENO_MODEL_CACHE_DIR="$MODEL_CACHE_DIR"
     export HF_HOME="$MODEL_CACHE_DIR"
+    export STENO_LOCAL_EMBEDDING_MODEL="$EMBEDDING_MODEL"
+    export STENO_EMBEDDING_ENABLED=1
     export PYTHONUTF8=1
     export PYTHONIOENCODING=utf-8
     export NO_PROXY="localhost,127.0.0.1,::1"
