@@ -6,6 +6,7 @@ from .dashscope_as_embedding import DashScopeAsEmbedding
 from .dashscope_multimodal_as_embedding import DashScopeMultiModalAsEmbedding
 from .gemini_as_embedding import GeminiAsEmbedding
 from .ollama_as_embedding import OllamaAsEmbedding
+from .local_hf_as_embedding import LocalHFAsEmbedding
 
 __all__ = [
     "BaseAsEmbedding",
@@ -14,4 +15,5 @@ __all__ = [
     "DashScopeMultiModalAsEmbedding",
     "GeminiAsEmbedding",
     "OllamaAsEmbedding",
+    "LocalHFAsEmbedding",
 ]

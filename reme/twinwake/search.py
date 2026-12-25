@@ -52,6 +52,7 @@ from ..utils.files.paths import canonical_index_path
 
 _MAX_BASE = 2 * HYBRID_CANDIDATES
 _MAX_SELECTED = 12
+_MAX_SELECTED_STENO_V3 = 18
 _NEIGHBOR_SEEDS = 5
 _MAX_APPEND = 12
 _MODEL_TOKENS = 250
@@ -546,7 +547,7 @@ async def _run_steno_v3_branch(
         primary_top_k_floor=_context_get(step.context, "steno_v3_primary_top_k_floor"),
     )
     fusion_strategy = describe_fusion_strategy(primary_weight, primary_top_k_floor)
-    max_primary = max(1, min(limit, _MAX_SELECTED))
+    max_primary = max(1, min(limit, _MAX_SELECTED_STENO_V3))
     profile = PipelineProfile(
         total_budget=budget_cap,
         max_primary=max_primary,

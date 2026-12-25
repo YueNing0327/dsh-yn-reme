@@ -223,9 +223,18 @@ from reme.twinwake.steno_v3.reme_adapter import evidence_map_to_records  # noqa:
 
 def _make_step(step_cls, workspace: Path, **step_kwargs):
     """Instantiate a FileIO step bound to a temporary workspace without touching global app state."""
-    step = step_cls(app_context=None, workspace_path=workspace, **step_kwargs)
+    fake_app_ctx = SimpleNamespace(
+        app_config=SimpleNamespace(workspace_dir=str(workspace), language="en", jobs={}),
+        metadata={},
+        jobs={},
+        components={},
+    )
+    step = step_cls(app_context=fake_app_ctx, workspace_path=workspace, **step_kwargs)
     if not hasattr(step, "workspace_path") or step.workspace_path != workspace:
-        step.workspace_path = workspace
+        try:
+            step.workspace_path = workspace
+        except AttributeError:
+            pass
     return step
 
 

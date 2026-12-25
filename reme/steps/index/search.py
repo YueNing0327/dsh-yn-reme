@@ -18,12 +18,15 @@ from ...utils.files.paths import canonical_index_path
 
 _DEFAULT_LIMIT_ENV: Final = "REME_SEARCH_LIMIT"
 _DEFAULT_LIMIT: Final = 5
+_DEFAULT_LIMIT_STENO_V3: Final = 18
 
 
 def _default_limit() -> int:
     value = os.getenv(_DEFAULT_LIMIT_ENV)
     if value is None:
-        return _DEFAULT_LIMIT
+        from ...twinwake.steno_v3.reme_adapter import is_steno_v3_enabled
+
+        return _DEFAULT_LIMIT_STENO_V3 if is_steno_v3_enabled() else _DEFAULT_LIMIT
     try:
         return int(value)
     except ValueError:
@@ -278,7 +281,9 @@ class SearchStep(_ToolContextMixin, BaseStep):
 
         scope_prefix = self._apply_runtime_scope(search_filter)
 
-        if os.getenv("REME_TWINWAKE") == "1":
+        from ...twinwake.steno_v3.reme_adapter import is_steno_v3_enabled
+
+        if is_steno_v3_enabled() or os.getenv("REME_TWINWAKE") == "1":
             from ...twinwake.search import run_search
 
             response = await run_search(self, query, search_filter, limit, min_score, tool_context_id)
