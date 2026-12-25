@@ -43,6 +43,13 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $DshPkgDir = Split-Path -Parent $ScriptDir
+$VendorWheelDir = Join-Path $DshPkgDir 'vendor\wheels'
+$BundledWheel = if (Test-Path -LiteralPath $VendorWheelDir) {
+    Get-ChildItem -LiteralPath $VendorWheelDir -Filter 'reme_ai-*.whl' -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
+} else {
+    $null
+}
+$HasBundledWheel = ($null -ne $BundledWheel)
 $CandidateRepoRoot = Split-Path -Parent (Split-Path -Parent $DshPkgDir)
 $HasLocalRepo = (Test-Path -LiteralPath (Join-Path $CandidateRepoRoot 'pyproject.toml')) -and (Test-Path -LiteralPath (Join-Path $CandidateRepoRoot 'reme'))
 
@@ -124,7 +131,7 @@ Write-Host "  ModelCacheDir  : $ModelCacheDir"
 Write-Host "  EmbeddingModel : $EmbeddingModel"
 Write-Host "  Endpoint       : $Endpoint"
 Write-Host "  REME_STENO_V3  : $StenoV3"
-Write-Host "  SourceMode     : $(if ($HasLocalRepo) { "local checkout ($CandidateRepoRoot)" } else { "git ($RepoUrl)" })"
+Write-Host "  SourceMode     : $(if ($HasBundledWheel) { "bundled wheel ($($BundledWheel.Name))" } elseif ($HasLocalRepo) { "local checkout ($CandidateRepoRoot)" } else { "git ($RepoUrl)" })"
 
 if ($DryRun) {
     Write-Host '[DRY-RUN] Step 1: Detect Python >= 3.11 and create venv at' $VenvDir
@@ -189,12 +196,16 @@ if (-not $SkipPythonInstall) {
     }
     $pipArgs = @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input')
     if ($PipIndexUrl) { $pipArgs += @('--index-url', $PipIndexUrl) }
-    $installTarget = if ($HasLocalRepo) {
+    $installTarget = if ($HasBundledWheel) {
+        if ($Extras) { "$($BundledWheel.FullName)[${Extras}]" } else { $BundledWheel.FullName }
+    } elseif ($HasLocalRepo) {
         if ($Extras) { "${CandidateRepoRoot}[${Extras}]" } else { $CandidateRepoRoot }
     } else {
         if ($Extras) { "git+${RepoUrl}#egg=reme-ai[${Extras}]" } else { "git+${RepoUrl}" }
     }
-    if ($HasLocalRepo) {
+    if ($HasBundledWheel) {
+        $pipArgs += @($installTarget)
+    } elseif ($HasLocalRepo) {
         $pipArgs += @('-e', $installTarget)
     } else {
         $pipArgs += @($installTarget)
@@ -297,11 +308,14 @@ if (-not $SkipStart) {
         'jobs.dream_cron.enabled=false'
     )
     Write-Host "[steno-bootstrap] Starting Steno backend at $Endpoint (REME_STENO_V3=$StenoV3) ..."
-    if (Test-Path -LiteralPath $VenvReme) {
-        Start-Process -FilePath $VenvReme -ArgumentList $startArgs -WorkingDirectory $WorkspaceDir -RedirectStandardOutput $LogFile -RedirectStandardError ($LogFile + '.err') -WindowStyle Hidden | Out-Null
+    $proc = if (Test-Path -LiteralPath $VenvReme) {
+        Start-Process -FilePath $VenvReme -ArgumentList $startArgs -WorkingDirectory $WorkspaceDir -RedirectStandardOutput $LogFile -RedirectStandardError ($LogFile + '.err') -WindowStyle Hidden -PassThru
     } else {
         $pyArgs = @('-c', "import sys; sys.argv=['reme'] + sys.argv[1:]; from reme.reme import main; sys.exit(main())") + $startArgs
-        Start-Process -FilePath $VenvPython -ArgumentList $pyArgs -WorkingDirectory $WorkspaceDir -RedirectStandardOutput $LogFile -RedirectStandardError ($LogFile + '.err') -WindowStyle Hidden | Out-Null
+        Start-Process -FilePath $VenvPython -ArgumentList $pyArgs -WorkingDirectory $WorkspaceDir -RedirectStandardOutput $LogFile -RedirectStandardError ($LogFile + '.err') -WindowStyle Hidden -PassThru
+    }
+    if ($proc -and $proc.Id) {
+        Write-Utf8NoBom (Join-Path $WorkspaceDir 'steno-service.pid') "$($proc.Id)`n"
     }
 
     $healthy = $false

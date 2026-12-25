@@ -204,4 +204,69 @@ await runCheck('client.js: registers @yuening0327/dsh-steno-plugin in window.__M
   assert.equal(typeof loaded.factory, 'function');
 });
 
-console.log(`\nSummary: ${passed}/5 passed`);
+await runCheck('lifecycle: autoStartBackend spawns managed backend and clean dispose stops it without touching user data', async () => {
+  const tempHome = mkdtempSync(path.join(tmpdir(), 'steno-suite-lifecycle-'));
+  const fs = await import('node:fs');
+  try {
+    const wsDir = path.join(tempHome, '.steno');
+    const isWin = process.platform === 'win32';
+    const fakeReme = path.join(wsDir, '.venv', isWin ? 'Scripts' : 'bin', isWin ? 'reme.exe' : 'reme');
+    fs.mkdirSync(path.dirname(fakeReme), { recursive: true });
+    fs.writeFileSync(fakeReme, 'stub', 'utf8');
+    const userNote = path.join(wsDir, 'digest', 'keep_me.md');
+    fs.mkdirSync(path.dirname(userNote), { recursive: true });
+    fs.writeFileSync(userNote, 'important user memory', 'utf8');
+
+    let spawned = null;
+    let killed = false;
+    const cleanups = [];
+    const ctx = {
+      baseDir: path.join(tempHome, 'profile'),
+      logger: { info() {}, warn() {}, error() {} },
+      tools: { register: () => () => {}, has: () => false },
+      effect(fn) {
+        const stop = fn();
+        if (typeof stop === 'function') cleanups.push(stop);
+      },
+      provide() {},
+      on() {},
+    };
+
+    await suite.apply(
+      ctx,
+      { endpoint: 'http://127.0.0.1:3457', autoStartBackend: true, workspaceDir: wsDir },
+      {
+        homeDir: tempHome,
+        env: {},
+        defineTool: (d) => d,
+        fetchImpl: async () => {
+          throw new Error('offline');
+        },
+        spawnImpl(exe, args) {
+          spawned = { exe, args };
+          return {
+            pid: 999999,
+            killed: false,
+            kill() {
+              killed = true;
+              this.killed = true;
+            },
+            once() {},
+          };
+        },
+      },
+    );
+
+    assert.ok(spawned, 'expected managed backend to spawn');
+    assert.equal(fs.existsSync(path.join(wsDir, 'steno-managed.pid')), true);
+
+    for (const fn of cleanups) fn();
+    assert.equal(killed, true, 'expected dispose cleanup to stop managed backend');
+    assert.equal(fs.existsSync(path.join(wsDir, 'steno-managed.pid')), false);
+    assert.equal(fs.readFileSync(userNote, 'utf8'), 'important user memory');
+  } finally {
+    rmSync(tempHome, { force: true, recursive: true });
+  }
+});
+
+console.log(`\nSummary: ${passed}/6 passed`);

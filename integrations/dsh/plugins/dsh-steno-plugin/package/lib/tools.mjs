@@ -307,6 +307,7 @@ export function registerStenoTools(ctx, { client, configSource, hotController, d
         },
         metadata: {
           type: 'object',
+          additionalProperties: true,
           description: 'Optional frontmatter metadata fields to link or annotate the summary (e.g. `supersedes_ids`, `five4_op`, `five4_item`, `five4_target`, `event_type`, `date_clue_text`).',
         },
       },

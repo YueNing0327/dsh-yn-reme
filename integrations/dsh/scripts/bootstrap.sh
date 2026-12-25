@@ -33,6 +33,7 @@ done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DSH_PKG_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+BUNDLED_WHEEL="$(find "$DSH_PKG_DIR/vendor/wheels" -maxdepth 1 -name 'reme_ai-*.whl' 2>/dev/null | sort -r | head -n 1 || true)"
 CANDIDATE_REPO_ROOT="$(cd "$DSH_PKG_DIR/../.." && pwd)"
 HAS_LOCAL_REPO=0
 if [[ -f "$CANDIDATE_REPO_ROOT/pyproject.toml" && -d "$CANDIDATE_REPO_ROOT/reme" ]]; then
@@ -90,7 +91,13 @@ if [[ "$SKIP_PYTHON_INSTALL" -eq 0 ]]; then
   if [[ ! -x "$VENV_PYTHON" ]]; then
     "$PY_BIN" -m venv "$VENV_DIR"
   fi
-  if [[ "$HAS_LOCAL_REPO" -eq 1 ]]; then
+  if [[ -n "$BUNDLED_WHEEL" ]]; then
+    if [[ -n "$EXTRAS" ]]; then
+      "$VENV_PYTHON" -m pip install --disable-pip-version-check --no-input "${BUNDLED_WHEEL}[${EXTRAS}]"
+    else
+      "$VENV_PYTHON" -m pip install --disable-pip-version-check --no-input "$BUNDLED_WHEEL"
+    fi
+  elif [[ "$HAS_LOCAL_REPO" -eq 1 ]]; then
     "$VENV_PYTHON" -m pip install --disable-pip-version-check --no-input -e "${CANDIDATE_REPO_ROOT}[${EXTRAS}]"
   else
     "$VENV_PYTHON" -m pip install --disable-pip-version-check --no-input "git+${REPO_URL}#egg=reme-ai[${EXTRAS}]"

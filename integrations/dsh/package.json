@@ -31,6 +31,7 @@
     "scripts/bootstrap.ps1",
     "scripts/bootstrap.sh",
     "scripts/verify-pack.mjs",
+    "vendor/wheels",
     "plugins/dsh-steno-plugin/package",
     "plugins/dsh-memory-panel/package",
     "docs",

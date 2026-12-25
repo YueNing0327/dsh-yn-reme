@@ -33,6 +33,7 @@ dist/
 node_modules/
 *.egg-info/
 integrations/*/reports/
+integrations/dsh/vendor/wheels/
 
 # Logs / temporary files
 *.log

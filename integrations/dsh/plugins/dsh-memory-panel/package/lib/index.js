@@ -131,12 +131,25 @@ function buildConfigSchema() {
 export const Config = buildConfigSchema()
 export const schema = Config
 
+function readCtxBaseDir(ctx) {
+  try {
+    if (typeof ctx?.get === 'function') {
+      const fromGet = ctx.get('baseDir')
+      if (typeof fromGet === 'string' && fromGet.trim()) return fromGet.trim()
+    }
+    if (typeof ctx?.baseDir === 'string' && ctx.baseDir.trim()) return ctx.baseDir.trim()
+  } catch {
+    // Cordis 4.x strict proxy throws on uninjected property access
+  }
+  return ''
+}
+
 export function conventionBaseDirs(ctx, options = {}) {
   const dirs = []
   const pushUnique = (dir) => {
     if (typeof dir === 'string' && dir.trim() && !dirs.includes(dir)) dirs.push(dir)
   }
-  const baseDir = typeof ctx?.baseDir === 'string' ? ctx.baseDir.trim() : ''
+  const baseDir = readCtxBaseDir(ctx)
   if (baseDir) {
     pushUnique(join(baseDir, 'steno'))
     pushUnique(join(baseDir, '.steno'))

@@ -56,6 +56,9 @@ try {
     assert.ok(files.has(rel), `Packed tarball is missing required file: ${rel}`);
   }
 
+  const wheelFiles = [...files].filter((rel) => /^vendor\/wheels\/reme_ai-.*\.whl$/.test(rel));
+  assert.ok(wheelFiles.length >= 1, 'Packed tarball is missing bundled Python wheel under vendor/wheels/reme_ai-*.whl');
+
   const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
   assert.equal(pkg.name, '@yuening0327/dsh-steno-plugin');
   assert.equal(pkg.version, '3.1.0');

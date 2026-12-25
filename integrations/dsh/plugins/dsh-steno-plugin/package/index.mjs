@@ -17,13 +17,29 @@ import { resolveDefineTool } from './lib/host.mjs';
 export const name = 'steno-memory';
 export const PLUGIN_VERSION = '3.1.0';
 export const inject = {
-  required: ['tools'],
-  optional: ['systemPrompt', 'agents', 'sessions', 'agentPresets'],
+  tools: { required: true },
+  systemPrompt: { required: false },
+  agents: { required: false },
+  sessions: { required: false },
+  agentPresets: { required: false },
 };
+
+function readCtxBaseDir(ctx) {
+  try {
+    if (typeof ctx?.get === 'function') {
+      const fromGet = ctx.get('baseDir');
+      if (typeof fromGet === 'string' && fromGet.trim()) return fromGet.trim();
+    }
+    if (typeof ctx?.baseDir === 'string' && ctx.baseDir.trim()) return ctx.baseDir.trim();
+  } catch {
+    // Cordis 4.x strict proxy throws on uninjected property access
+  }
+  return undefined;
+}
 
 export async function apply(ctx, options = {}, deps = {}) {
   const runtime = {
-    baseDir: deps.baseDir ?? ctx?.baseDir,
+    baseDir: deps.baseDir ?? readCtxBaseDir(ctx),
     homeDir: deps.homeDir,
   };
   const env = deps.env ?? process.env;
