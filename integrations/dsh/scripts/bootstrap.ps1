@@ -38,6 +38,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -64,6 +65,33 @@ function Write-Utf8NoBom([string]$Path, [string]$Content) {
 function Find-Python311Plus([string]$Explicit) {
     $candidates = @()
     if ($Explicit) { $candidates += $Explicit }
+    # 1. Prefer DeepSeek Harness bundled Python runtime (reused read-only to create an isolated plugin venv)
+    $dshRoots = @()
+    if ($env:DSH_INSTALL_DIR) { $dshRoots += $env:DSH_INSTALL_DIR }
+    if ($env:LOCALAPPDATA) {
+        $dshRoots += (Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness')
+        $dshRoots += (Join-Path $env:LOCALAPPDATA 'Programs\dsh')
+        $dshRoots += (Join-Path $env:LOCALAPPDATA 'dsh-runtimes\dsh-primary-runtime')
+    }
+    if ($env:ProgramFiles) {
+        $dshRoots += (Join-Path $env:ProgramFiles 'DeepSeek Harness')
+    }
+    if ($env:USERPROFILE) {
+        $dshRoots += (Join-Path $env:USERPROFILE '.dsh\dsh-runtimes\dsh-primary-runtime')
+        $dshRoots += (Join-Path $env:USERPROFILE 'dsh-runtimes\dsh-primary-runtime')
+    }
+    foreach ($root in ($dshRoots | Select-Object -Unique)) {
+        if (-not $root) { continue }
+        foreach ($rel in @(
+            'resources\runtime\primary-runtime\dependencies\python\python.exe',
+            'dependencies\python\python.exe',
+            'python\python.exe'
+        )) {
+            $p = Join-Path $root $rel
+            if (Test-Path -LiteralPath $p) { $candidates += $p }
+        }
+    }
+    # 2. Fallback to system PATH Python
     foreach ($cmd in @('python', 'python3', 'py')) {
         $found = Get-Command $cmd -ErrorAction SilentlyContinue
         if ($found) { $candidates += $found.Source }
@@ -181,21 +209,38 @@ if (-not $SkipModelDownload -and (Test-Path -LiteralPath $VenvPython)) {
     $env:HF_HOME = $ModelCacheDir
     $env:STENO_MODEL_CACHE_DIR = $ModelCacheDir
     if ($HfEndpoint) { $env:HF_ENDPOINT = $HfEndpoint }
+    # Ensure huggingface_hub is available in the isolated plugin venv
+    & $VenvPython -c "import huggingface_hub" 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        $hubArgs = @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', 'huggingface_hub')
+        if ($PipIndexUrl) { $hubArgs += @('--index-url', $PipIndexUrl) }
+        & $VenvPython @hubArgs
+    }
     $dlScript = @'
 import os, sys
 model_id = sys.argv[1]
 cache_dir = sys.argv[2]
 os.makedirs(cache_dir, exist_ok=True)
-try:
-    from huggingface_hub import snapshot_download
-    path = snapshot_download(repo_id=model_id, cache_dir=cache_dir)
-    print(f"[steno-bootstrap] Embedding model cached at: {path}")
-except ImportError:
-    print("[steno-bootstrap] huggingface_hub not installed; skipping automatic download. Install huggingface_hub or configure EMBEDDING_BASE_URL for remote/Ollama embeddings.")
-except Exception as exc:
-    print(f"[steno-bootstrap] Model download skipped ({exc}); you can retry later or set HF_ENDPOINT / EMBEDDING_BASE_URL.")
+from huggingface_hub import snapshot_download
+endpoints = [os.environ.get("HF_ENDPOINT", "").strip()]
+if "https://hf-mirror.com" not in endpoints:
+    endpoints.append("https://hf-mirror.com")
+last_err = None
+for ep in endpoints:
+    try:
+        if ep:
+            os.environ["HF_ENDPOINT"] = ep
+        path = snapshot_download(repo_id=model_id, cache_dir=cache_dir)
+        print(f"[steno-bootstrap] Embedding model cached at: {path} (endpoint={ep or 'default'})")
+        sys.exit(0)
+    except Exception as exc:
+        last_err = exc
+        print(f"[steno-bootstrap] Download attempt failed (endpoint={ep or 'default'}): {exc}")
+print(f"[steno-bootstrap] ERROR: Model download failed after fallback: {last_err}", file=sys.stderr)
+sys.exit(1)
 '@
     & $VenvPython -c $dlScript $EmbeddingModel $ModelCacheDir
+    if ($LASTEXITCODE -ne 0) { throw "Failed to download embedding model $EmbeddingModel." }
 }
 
 # Step 4: Optional DSH plugin registration
