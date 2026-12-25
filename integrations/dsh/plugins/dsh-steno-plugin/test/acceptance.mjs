@@ -13,7 +13,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   apply,
@@ -37,6 +37,85 @@ import {
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = resolve(HERE, '..');
 const PACKAGE_DIR = join(PROJECT_ROOT, 'package');
+
+async function detectDefineToolRuntime() {
+  try {
+    const mod = await import('@deepseek-ai/dsh-tools');
+    if (typeof mod.defineTool === 'function') return { hasRealDefineTool: true, ToolArgsError: mod.ToolArgsError };
+  } catch (error) {
+    if (error?.code === 'ERR_MODULE_NOT_FOUND' && process.resourcesPath) {
+      try {
+        const asarPath = join(process.resourcesPath, 'app.asar/dsh/node_modules/@deepseek-ai/dsh-tools/lib/index.js');
+        const mod = await import(pathToFileURL(asarPath).href);
+        if (typeof mod.defineTool === 'function') return { hasRealDefineTool: true, ToolArgsError: mod.ToolArgsError };
+      } catch {
+        // Fall through to passthrough mode.
+      }
+    }
+  }
+  return { hasRealDefineTool: false, ToolArgsError: null };
+}
+
+const { hasRealDefineTool, ToolArgsError } = await detectDefineToolRuntime();
+
+function assertToolParameters(
+  parameters,
+  { required = [], optional = [], forbidden = [], types = {}, additionalProperties = {} },
+  label,
+) {
+  assert.ok(parameters && typeof parameters === 'object', `${label}: parameters must be an object`);
+  const props = hasRealDefineTool ? parameters.properties : parameters;
+  const requiredList = hasRealDefineTool && Array.isArray(parameters.required) ? parameters.required : [];
+  if (hasRealDefineTool) {
+    assert.equal(parameters.type, 'object', `${label}: real defineTool parameters must be JSON Schema object`);
+    assert.ok(props && typeof props === 'object', `${label}: real defineTool parameters must declare properties`);
+  }
+  const isRequired = field => (hasRealDefineTool ? requiredList.includes(field) : props[field]?.required === true);
+  for (const field of required) {
+    assert.ok(field in props, `${label}: missing parameter "${field}"`);
+    assert.equal(isRequired(field), true, `${label}: "${field}" must be required`);
+  }
+  for (const field of optional) {
+    assert.ok(field in props, `${label}: missing optional parameter "${field}"`);
+    assert.equal(isRequired(field), false, `${label}: optional "${field}" must not be required`);
+  }
+  for (const field of forbidden) {
+    assert.equal(field in props, false, `${label}: forbidden parameter "${field}" must not exist`);
+    assert.equal(requiredList.includes(field), false, `${label}: forbidden "${field}" must not be required`);
+  }
+  for (const [field, expectedType] of Object.entries(types)) {
+    assert.equal(props[field]?.type, expectedType, `${label}: "${field}" type mismatch`);
+  }
+  for (const [field, expectedAddl] of Object.entries(additionalProperties)) {
+    assert.equal(props[field]?.additionalProperties, expectedAddl, `${label}: "${field}" additionalProperties mismatch`);
+  }
+}
+
+async function assertInvalidToolArgs(
+  invoke,
+  { realMessagePattern, realViolations = [], passthroughPattern, label },
+) {
+  if (hasRealDefineTool) {
+    await assert.rejects(
+      async () => invoke(),
+      error => {
+        assert.equal(error?.name, 'ToolArgsError', `${label}: expected ToolArgsError, got ${error?.name}`);
+        if (typeof ToolArgsError === 'function') assert.ok(error instanceof ToolArgsError);
+        assert.equal(error?.code, 'INVALID_ARGS', `${label}: expected INVALID_ARGS`);
+        assert.match(String(error?.message ?? ''), realMessagePattern, `${label}: unexpected message: ${error?.message}`);
+        assert.ok(Array.isArray(error?.violations), `${label}: violations[] required`);
+        for (const v of realViolations) {
+          assert.ok(error.violations.includes(v), `${label}: missing violation ${v}`);
+        }
+        return true;
+      },
+    );
+    return;
+  }
+  const out = await invoke();
+  assert.equal(typeof out, 'string', `${label}: passthrough must return error string`);
+  assert.match(out, passthroughPattern, `${label}: unexpected passthrough error: ${out}`);
+}
 
 function walkFiles(dir, result = []) {
   for (const entry of readdirSync(dir)) {
@@ -276,8 +355,41 @@ await runCase('steno_search: multi-query queries[] deduplicates, preserves q_0, 
   const { payload: degraded } = buildSearchPayload('solo', { queries: ['solo', '  ', ''] });
   assert.equal('queries' in degraded, false);
 
-  const errOut = await tool.execute({ query: 'primary', queries: 'not-an-array' }, {});
-  assert.match(errOut, /Error: queries must be an array/);
+  assertToolParameters(
+    tool.parameters,
+    {
+      required: ['query'],
+      optional: ['queries', 'limit', 'min_score'],
+      types: {
+        query: 'string',
+        queries: 'array',
+        limit: 'integer',
+        min_score: 'number',
+      },
+    },
+    'steno_search',
+  );
+
+  await assertInvalidToolArgs(
+    () => tool.execute({ query: 'primary', queries: 'not-an-array' }, {}),
+    {
+      realMessagePattern: /invalid arguments:.*"queries" must be an array/,
+      realViolations: ['"queries" must be an array'],
+      passthroughPattern: /Error: queries must be an array/,
+      label: 'steno_search non-array queries',
+    },
+  );
+  await assertInvalidToolArgs(
+    () => tool.execute({}, {}),
+    {
+      realMessagePattern: /invalid arguments:.*missing required property "query"/,
+      realViolations: ['missing required property "query"'],
+      passthroughPattern: /Error: query cannot be empty/,
+      label: 'steno_search missing query',
+    },
+  );
+  const blankQueryErr = await tool.execute({ query: '   ' }, {});
+  assert.match(blankQueryErr, /Error: query cannot be empty/);
   assert.equal(calls.length, 1);
 
   const trunc = normalizeQueries('a'.repeat(100), ['b'.repeat(100)], { maxQueryLength: 40 });
@@ -353,6 +465,14 @@ await runCase('file-tools: steno_list, steno_load, steno_write create-only (/wri
 
   // steno_load
   const loadTool = registeredTools.get(TOOL_STENO_LOAD);
+  assertToolParameters(
+    loadTool.parameters,
+    {
+      required: ['path'],
+      types: { path: 'string' },
+    },
+    'steno_load',
+  );
   const loaded = await loadTool.execute({ path: 'digest/preferences.md' }, {});
   assert.ok(loaded.includes('Always keep diffs small.'));
   assert.equal(calls[1].url, 'http://127.0.0.1:3457/load');
@@ -360,9 +480,25 @@ await runCase('file-tools: steno_list, steno_load, steno_write create-only (/wri
 
   // steno_write -> create-only /write_create_only with full metadata passthrough
   const writeTool = registeredTools.get(TOOL_STENO_WRITE);
-  assert.equal(writeTool.parameters.name.required, true);
-  assert.equal(writeTool.parameters.description.required, true);
-  assert.equal('expected_mtime' in writeTool.parameters, false);
+  assertToolParameters(
+    writeTool.parameters,
+    {
+      required: ['path', 'name', 'description', 'content'],
+      optional: ['metadata'],
+      forbidden: ['expected_mtime'],
+      types: {
+        path: 'string',
+        name: 'string',
+        description: 'string',
+        content: 'string',
+        metadata: 'object',
+      },
+      additionalProperties: {
+        metadata: true,
+      },
+    },
+    'steno_write',
+  );
 
   const correctionMeta = {
     supersedes_ids: ['digest/summary-v1.md'],
@@ -392,15 +528,63 @@ await runCase('file-tools: steno_list, steno_load, steno_write create-only (/wri
     metadata: correctionMeta,
   });
 
-  // Missing name/description or non-markdown extension must be rejected locally (must NEVER hit /save or HTTP)
+  // Missing required fields or non-markdown extension must be rejected locally (must NEVER hit /save or HTTP)
   const callsBeforeValidation = calls.length;
-  const missingMetaErr = await writeTool.execute({ path: 'digest/summary.md', content: 'No frontmatter' }, {});
-  assert.match(missingMetaErr, /^Error:/);
+  for (const invalidCase of [
+    {
+      args: { path: 'digest/summary.md', content: 'No frontmatter' },
+      realMessagePattern: /invalid arguments:.*missing required property "name".*missing required property "description"/,
+      realViolations: ['missing required property "name"', 'missing required property "description"'],
+      passthroughPattern: /^Error:.*name and description are required/i,
+      label: 'steno_write missing name and description',
+    },
+    {
+      args: { path: 'digest/summary.md', description: 'Only desc', content: 'x' },
+      realMessagePattern: /invalid arguments:.*missing required property "name"/,
+      realViolations: ['missing required property "name"'],
+      passthroughPattern: /^Error:.*name and description are required/i,
+      label: 'steno_write missing name',
+    },
+    {
+      args: { path: 'digest/summary.md', name: 'Only name', content: 'x' },
+      realMessagePattern: /invalid arguments:.*missing required property "description"/,
+      realViolations: ['missing required property "description"'],
+      passthroughPattern: /^Error:.*name and description are required/i,
+      label: 'steno_write missing description',
+    },
+    {
+      args: { name: 'No path', description: 'Desc', content: 'x' },
+      realMessagePattern: /invalid arguments:.*missing required property "path"/,
+      realViolations: ['missing required property "path"'],
+      passthroughPattern: /^Error:.*path is required/i,
+      label: 'steno_write missing path',
+    },
+    {
+      args: { path: 'digest/summary.md', name: 'No content', description: 'Desc' },
+      realMessagePattern: /invalid arguments:.*missing required property "content"/,
+      realViolations: ['missing required property "content"'],
+      passthroughPattern: /^Error:.*content must be a string/i,
+      label: 'steno_write missing content',
+    },
+  ]) {
+    await assertInvalidToolArgs(() => writeTool.execute(invalidCase.args, {}), invalidCase);
+  }
+  const blankMetaErr = await writeTool.execute(
+    { path: 'digest/summary.md', name: '   ', description: '   ', content: 'x' },
+    {},
+  );
+  assert.match(blankMetaErr, /^Error:.*name and description are required/i);
   const nonMdErr = await writeTool.execute(
     { path: 'digest/plain.txt', name: 'Plain', description: 'Non-md', content: 'x' },
     {},
   );
-  assert.match(nonMdErr, /^Error:/);
+  assert.match(nonMdErr, /^Error:.*unsupported file extension/i);
+  await assertInvalidToolArgs(() => loadTool.execute({}, {}), {
+    realMessagePattern: /invalid arguments:.*missing required property "path"/,
+    realViolations: ['missing required property "path"'],
+    passthroughPattern: /^Error:.*path is required/i,
+    label: 'steno_load missing path',
+  });
 
   // Path traversal & dangerous extension blocking (must NEVER hit fetch)
   for (const badPath of [
@@ -734,6 +918,20 @@ await runCase('steno_find: real local HTTP /list+/load multi-file keyword match,
 
     const findTool = registeredTools.get(TOOL_STENO_FIND);
     assert.ok(findTool, 'steno_find must be registered');
+    assertToolParameters(
+      findTool.parameters,
+      {
+        required: ['keyword'],
+        optional: ['path', 'case_sensitive', 'max_matches'],
+        types: {
+          keyword: 'string',
+          path: 'string',
+          case_sensitive: 'boolean',
+          max_matches: 'integer',
+        },
+      },
+      'steno_find',
+    );
 
     // 11a. Case-insensitive multi-file match returns path + line numbers + context snippets
     const allOut = await findTool.execute({ keyword: 'K-9088' }, {});
@@ -765,7 +963,16 @@ await runCase('steno_find: real local HTTP /list+/load multi-file keyword match,
       assert.match(errOut, /^Error:/, `steno_find must reject unsafe path: ${badPath}`);
     }
     const emptyKwErr = await findTool.execute({ keyword: '   ' }, {});
-    assert.match(emptyKwErr, /^Error:/);
+    assert.match(emptyKwErr, /^Error:.*keyword must be a non-empty string/i);
+    await assertInvalidToolArgs(
+      () => findTool.execute({}, {}),
+      {
+        realMessagePattern: /invalid arguments:.*missing required property "keyword"/,
+        realViolations: ['missing required property "keyword"'],
+        passthroughPattern: /^Error:.*keyword must be a non-empty string/i,
+        label: 'steno_find missing keyword',
+      },
+    );
     assert.equal(httpLog.length, callsBeforeGuard, 'Blocked steno_find paths must never issue HTTP requests');
 
     // 11f. Verify strictly read-only /list + /load traffic and ZERO /search calls

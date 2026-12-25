@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import {
   Config,
@@ -26,6 +26,27 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
 const PKG = join(ROOT, 'package')
 const LIVE = process.argv.includes('--live')
+
+async function detectRealSchemastery() {
+  try {
+    const mod = await import('@deepseek-ai/schemastery')
+    return typeof (mod?.default || mod)?.object === 'function'
+  } catch (error) {
+    if (error?.code !== 'ERR_MODULE_NOT_FOUND' || !process.resourcesPath) return false
+    try {
+      const mod = await import(
+        pathToFileURL(
+          join(process.resourcesPath, 'app.asar/dsh/node_modules/@deepseek-ai/schemastery/lib/index.js')
+        ).href
+      )
+      return typeof (mod?.default || mod)?.object === 'function'
+    } catch {
+      return false
+    }
+  }
+}
+
+const HAS_REAL_SCHEMASTERY = await detectRealSchemastery()
 
 const results = []
 function pass(label, detail = '') {
@@ -81,14 +102,44 @@ function pass(label, detail = '') {
   assert.equal(typeof Config, 'function', 'Config must be callable')
   assert.equal(typeof Config.toJSON, 'function', 'Config.toJSON must be available for DSH settings UI')
   const schemaJson = Config.toJSON()
-  assert.equal(schemaJson.type, 'object')
-  assert.equal(schemaJson.dict?.routerFile?.type, 'string')
-  assert.equal(schemaJson.dict?.hotDir?.type, 'string')
-  assert.deepEqual(Config({}), { routerFile: '', hotDir: '' })
-  assert.deepEqual(Config({ routerFile: '/a/router.cjs', hotDir: '/a/hot' }), {
-    routerFile: '/a/router.cjs',
-    hotDir: '/a/hot',
-  })
+  assert.equal(Config.type, 'object')
+  assert.equal(Config.dict?.routerFile?.type, 'string')
+  assert.equal(Config.dict?.hotDir?.type, 'string')
+  if (HAS_REAL_SCHEMASTERY) {
+    const root = schemaJson.refs?.[schemaJson.uid]
+    const routerNode = schemaJson.refs?.[root?.dict?.routerFile]
+    const hotNode = schemaJson.refs?.[root?.dict?.hotDir]
+    assert.equal(root?.type, 'object')
+    assert.equal(routerNode?.type, 'string')
+    assert.equal(routerNode?.meta?.default, '')
+    assert.equal(routerNode?.meta?.volatile, true)
+    assert.equal(hotNode?.type, 'string')
+    assert.equal(hotNode?.meta?.default, '')
+    assert.equal(hotNode?.meta?.volatile, true)
+
+    const emptyCfg = Config({})
+    assert.deepEqual(Object.keys(emptyCfg).sort(), ['hotDir', 'routerFile'])
+    assert.equal(typeof emptyCfg.routerFile?.get, 'function')
+    assert.equal(typeof emptyCfg.hotDir?.get, 'function')
+    assert.equal(emptyCfg.routerFile.get(), '')
+    assert.equal(emptyCfg.hotDir.get(), '')
+
+    const fullCfg = Config({ routerFile: '/a/router.cjs', hotDir: '/a/hot' })
+    assert.deepEqual(Object.keys(fullCfg).sort(), ['hotDir', 'routerFile'])
+    assert.equal(fullCfg.routerFile.get(), '/a/router.cjs')
+    assert.equal(fullCfg.hotDir.get(), '/a/hot')
+  } else {
+    assert.equal(schemaJson.type, 'object')
+    assert.equal(schemaJson.dict?.routerFile?.type, 'string')
+    assert.equal(schemaJson.dict?.routerFile?.meta?.default, '')
+    assert.equal(schemaJson.dict?.hotDir?.type, 'string')
+    assert.equal(schemaJson.dict?.hotDir?.meta?.default, '')
+    assert.deepEqual(Config({}), { routerFile: '', hotDir: '' })
+    assert.deepEqual(Config({ routerFile: '/a/router.cjs', hotDir: '/a/hot' }), {
+      routerFile: '/a/router.cjs',
+      hotDir: '/a/hot',
+    })
+  }
 
   assert.deepEqual([...READ_JOBS].sort(), ['health_check', 'list', 'load', 'search', 'status'])
   assert.deepEqual([...REMOTE_METHODS], ['spaces', 'list', 'load', 'search', 'diagnostics', 'hot'])
