@@ -200,8 +200,12 @@ if (-not $SkipPythonInstall) {
         $pipArgs += @($installTarget)
     }
     Write-Host "[steno-bootstrap] Installing Steno backend: $installTarget"
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     & $VenvPython @pipArgs
-    if ($LASTEXITCODE -ne 0) { throw "pip install failed for $installTarget" }
+    $pipExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    if ($pipExit -ne 0) { throw "pip install failed for $installTarget" }
 }
 
 # Step 3: 0.6B v2 embedding model download / cache verification
@@ -210,13 +214,21 @@ if (-not $SkipModelDownload -and (Test-Path -LiteralPath $VenvPython)) {
     $env:HF_HOME = $ModelCacheDir
     $env:STENO_MODEL_CACHE_DIR = $ModelCacheDir
     if ($HfEndpoint) { $env:HF_ENDPOINT = $HfEndpoint }
-    # Ensure huggingface_hub is available in the isolated plugin venv
-    & $VenvPython -c "import huggingface_hub" 2>$null
-    if ($LASTEXITCODE -ne 0) {
+    # Ensure huggingface_hub is available in the isolated plugin venv (zero stderr on missing module)
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & $VenvPython -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('huggingface_hub') else 1)"
+    $hasHfHub = ($LASTEXITCODE -eq 0)
+    if (-not $hasHfHub) {
         $hubArgs = @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', 'huggingface_hub')
         if ($PipIndexUrl) { $hubArgs += @('--index-url', $PipIndexUrl) }
         & $VenvPython @hubArgs
+        if ($LASTEXITCODE -ne 0) {
+            $ErrorActionPreference = $prevEap
+            throw 'Failed to install huggingface_hub in isolated venv.'
+        }
     }
+    $ErrorActionPreference = $prevEap
     $dlScript = @'
 import os, sys
 model_id = sys.argv[1]
@@ -243,8 +255,12 @@ sys.exit(1)
     $dlScriptPath = Join-Path $WorkspaceDir '_download_embedding_model.py'
     Write-Utf8NoBom $dlScriptPath $dlScript
     try {
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
         & $VenvPython $dlScriptPath $EmbeddingModel $ModelCacheDir
-        if ($LASTEXITCODE -ne 0) { throw "Failed to download embedding model $EmbeddingModel." }
+        $dlExit = $LASTEXITCODE
+        $ErrorActionPreference = $prevEap
+        if ($dlExit -ne 0) { throw "Failed to download embedding model $EmbeddingModel." }
     } finally {
         Remove-Item -Force -ErrorAction SilentlyContinue $dlScriptPath
     }
