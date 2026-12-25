@@ -302,21 +302,25 @@ def test_seat2_backpack_fix_oversized_block_does_not_drop_small_blocks():
 
 
 def test_75pt_synergy_broad_channel_and_event_channel_mutual_exclusion():
-    """Summary query triggers Ch4 Broad (Early/Mid/Late) and suppresses Ch3 Event (RB-10.1 rule);
+    """Summary query triggers Ch4 SafeBroad-v2.1 (5-bucket cross-period) and suppresses Ch3 Event (RB-10.1 rule);
     specific update query uses Ch3 Event channel."""
     records = [
         {"id": f"t{i}", "path": f"sessions/s{i}.jsonl", "start_line": 1, "turn": i,
-         "timestamp": f"2026-12-{10 + i:02d}T10:00:00+00:00",
-         "user": f"第{i}阶段架构进展：模块M{i}更新为版本v{i}。", "event_type": "milestone"}
-        for i in range(1, 10)
+         "timestamp": f"2026-12-{1 + i:02d}T10:00:00+00:00",
+         "user": f"第{i}阶段架构进展：模块M{i}更新为版本v{i}，并完成了性能压测与稳定性验收。", "event_type": "milestone"}
+        for i in range(1, 21)
     ]
-    # 1. Macro summary query -> Broad active, Event suppressed
-    res_sum = run_steno_v3(query="请帮我总结一下整个架构从早期到近期的整体进展脉络。", raw_records=records, now=NOW)
+    # 1. Macro summary query -> Broad active (5-bucket P1-complementary), Event suppressed
+    res_sum = run_steno_v3(
+        query="请帮我总结一下整个架构从早期到近期的整体进展脉络。",
+        raw_records=records,
+        now=NOW,
+        profile=PipelineProfile(max_primary=6, dynamic_primary_k=False),
+    )
     assert res_sum.commit_ok is True
     assert "【跨时段主题事实脉络" in res_sum.text
-    assert "早期(1/3)" in res_sum.text
-    assert "中期(2/3)" in res_sum.text
-    assert "近期(3/3)" in res_sum.text
+    assert "Early(1/5)" in res_sum.text or "Early-Mid(2/5)" in res_sum.text
+    assert "Late(5/5)" in res_sum.text or "Late-Mid(4/5)" in res_sum.text
     assert "【关键状态与事件演进】" not in res_sum.text
 
     # 2. Specific non-summary query with low session dispersion -> Event channel active
@@ -560,5 +564,34 @@ def test_four_party_audit_regressions():
     pairs = _detect_self_contradictions([it_pos, it_neg], "我有没有去过杭州？")
     assert len(pairs) == 1
     assert pairs[0][0].span.root_id == "c1" and pairs[0][1].span.root_id == "c2"
+
+
+def test_steno_v32_a1_a2_a3_upgrades():
+    """Locks in Sprint-2 A1 (RB-10.2 CJK/OOD), A2 (SafeBroad 5-bucket token cap), and A3 (bilingual temporal)."""
+    from reme.twinwake.rb_v10_distill_bala.features import extract_block_features
+    from reme.twinwake.rb_v10_distill_bala.sentence_split import split_sentences
+    from reme.twinwake.steno_v3.bilingual_temporal import extract_bilingual_date_window
+    from reme.twinwake.steno_v3.l3_arbiter import _load_rb10_pruner
+    from reme.twinwake.steno_v3.l4_renderer import count_tokens
+    from reme.twinwake.steno_v3.temporal_broad import _truncate_to_tokens, is_temporal_order_query
+
+    # A1: CJK feature fixes & OOD pruner loads cleanly
+    spans = split_sentences("项目Alpha的预算为5000元人民币，下周三14:30在3号会议室评审。")
+    feats = extract_block_features("项目Alpha预算多少", spans)
+    assert feats[0][21] == 1.0  # has_number_or_unit
+    assert feats[0][20] == 1.0  # has_time_anchor
+    assert feats[0][22] > 0.0   # proper_noun_density
+    assert _load_rb10_pruner() is not None
+
+    # A2: Strict token truncation for Chinese text (<= 85 tok + ellipsis)
+    long_zh = "这是一段很长的中文跨会话总结记录，包含项目进度、预算调整和关键决定。" * 25
+    trunc = _truncate_to_tokens(long_zh, 85)
+    assert count_tokens(trunc) <= 88
+
+    # A3: Explicit ordering beats Broad summary ("throughout our conversations") + EN date arithmetic
+    assert is_temporal_order_query("In what order did these milestones happen throughout our conversations?") is True
+    win = extract_bilingual_date_window("What did I buy three weeks ago?", NOW)
+    assert win is not None and win.target_date is not None
+
 
 

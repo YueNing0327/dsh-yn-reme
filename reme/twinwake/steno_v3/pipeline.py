@@ -57,7 +57,34 @@ class StenoV3Pipeline:
         supersedes_map, head_map, status_map = build_links_and_status(view.records)
 
         # L1: Four orthogonal channels consuming only L0 AuthorizedView
-        ext_ids = set(external_rank_scores.keys()) if external_rank_scores else None
+        # Track A3: Optional Missing-Only bilingual temporal/sub-event score enhancement
+        date_window_note: str | None = None
+        eff_ext_scores = external_rank_scores
+        if external_rank_scores and view.records:
+            from .bilingual_temporal import enhance_external_scores
+
+            rec_dicts = [
+                {
+                    "id": r.record_id,
+                    "timestamp": r.timestamp,
+                    "session": r.session_id,
+                    "user": r.user_text,
+                    "assistant": r.assistant_text,
+                    "text": r.raw_text,
+                }
+                for r in view.records
+            ]
+            eff_ext_scores, temp_meta = enhance_external_scores(
+                query=view.query,
+                records=rec_dicts,
+                vec_scores=precomputed_vec_scores or {},
+                base_ext_scores=external_rank_scores,
+                now_dt=view.now,
+                top_k=view.profile.max_primary,
+            )
+            date_window_note = temp_meta.get("date_window_note")
+
+        ext_ids = set(eff_ext_scores.keys()) if eff_ext_scores else None
         dialogue_items, neighbor_items, recent_items, top30_entropy = build_dialogue_channel(
             view,
             query_embedding=query_embedding,
@@ -79,6 +106,8 @@ class StenoV3Pipeline:
             bm25_scores=bm25_scores,
             vec_scores=vec_scores,
             status_map=status_map,
+            external_rank_scores=eff_ext_scores,
+            date_window_note=date_window_note,
         )
         broad_trigger = should_trigger_broad_channel(
             view.query,
@@ -112,7 +141,7 @@ class StenoV3Pipeline:
             broad_items=broad_items,
             neighbor_items=neighbor_items,
             recent_items=recent_items,
-            external_rank_scores=external_rank_scores,
+            external_rank_scores=eff_ext_scores,
             head_map=head_map,
         )
 

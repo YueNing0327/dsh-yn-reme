@@ -20,6 +20,7 @@ Core guarantees:
 """
 from __future__ import annotations
 
+from collections import defaultdict
 from functools import lru_cache
 import logging
 from pathlib import Path
@@ -55,15 +56,19 @@ _TEMPORAL_CUE_RE = re.compile(
 
 @lru_cache(maxsize=1)
 def _load_rb10_pruner():
-    """Load audit-clean RB-10.1 38KB Stacked-GBDT sentence pruner if present."""
+    """Load audit-clean zero-100K-leak OOD RB-10.1/10.2 Stacked-GBDT sentence pruner + bala_pack."""
     try:
+        from ..rb_v10_distill_bala.bala_packer import bala_pack
+        from ..rb_v10_distill_bala.features import extract_block_features, has_time_anchor
         from ..rb_v10_distill_bala.json_tree import PureJsonStackedGBDT
-        from ..rb_v10_distill_bala.features import extract_block_features
         from ..rb_v10_distill_bala.sentence_split import split_sentences
 
-        wpath = Path(__file__).resolve().parent.parent / "rb_v10_distill_bala" / "weights" / "student_pruner_stacked_gbdt.json"
+        wdir = Path(__file__).resolve().parent.parent / "rb_v10_distill_bala" / "weights"
+        wpath = wdir / "student_pruner_stacked_gbdt_500k1m_ood.json"
+        if not wpath.is_file():
+            wpath = wdir / "student_pruner_stacked_gbdt.json"
         if wpath.is_file():
-            return PureJsonStackedGBDT.load(wpath), extract_block_features, split_sentences
+            return PureJsonStackedGBDT.load(wpath), extract_block_features, split_sentences, bala_pack, has_time_anchor
         _LOG.warning("RB-10.1 pruner weights not found at %s; falling back to lexical folding.", wpath)
     except Exception as exc:
         _LOG.warning("Failed to load RB-10.1 pruner (%s); falling back to lexical folding.", exc)
@@ -106,24 +111,92 @@ def _compress_long_assistant(
 
     rb10 = _load_rb10_pruner()
     if rb10 is not None:
-        pruner, extract_feats, split_fn = rb10
+        pruner, extract_feats, split_fn, bala_pack_fn, has_time_anchor_fn = rb10
         spans = split_fn(asst_work)
         if len(spans) <= 2:
             if asst_work != item.assistant_text:
                 return f"用户：{item.user_text}\n助手：{asst_work}" if item.user_text else f"助手：{asst_work}"
             return None
-        sents = [sp.text.strip() for sp in spans]
+        feats = extract_feats(query, spans, same_turn_user=item.user_text or "")
         try:
-            feats = extract_feats(query, spans, same_turn_user=item.user_text or "")
             gbdt_scores, _ = pruner.predict_block(feats)
-            model_scores = [float(x) for x in gbdt_scores]
+            base_scores = [float(x) for x in gbdt_scores]
         except Exception:
-            model_scores = None
-    else:
-        sents = [s.strip() for s in _SENTENCE_SPLIT_RE.split(asst_work) if s.strip()]
-        if len(sents) <= 2:
+            base_scores = [0.5] * len(spans)
+
+        target_tok = max(45, int(orig_asst_tok * target_ratio))
+        if max_asst_tokens is not None:
+            eff_max = max(max_asst_tokens, 260) if temporal_q else max_asst_tokens
+            target_tok = min(target_tok, max(40, int(eff_max)))
+
+        # Track A1 universal fact-preservation scoring + Bala submodular packing
+        adj_scores: list[float] = []
+        hard_anchors: list[int] = []
+        time_anchors: list[int] = []
+        q_match_anchors: list[int] = []
+        for i, sp in enumerate(spans):
+            f = feats[i]
+            s = sp.text
+            q_cov, q_num_ov = f[2], f[4]
+            is_turn, is_boiler, is_list = f[16], f[17], f[18]
+            has_time = (f[20] > 0.0) or bool(_TEMPORAL_CUE_RE.search(s)) or has_time_anchor_fn(s)
+            has_num_unit, pn_dens = f[21] > 0.0, f[22]
+            sc = max(0.0, base_scores[i])
+            if has_time:
+                sc += 0.60 if temporal_q else 0.42
+                time_anchors.append(i)
+            if q_num_ov > 0.0:
+                sc += 0.45 * q_num_ov
+                q_match_anchors.append(i)
+            if q_cov > 0.0:
+                sc += 0.30 * q_cov
+                if q_cov >= 0.35:
+                    q_match_anchors.append(i)
+            if has_num_unit:
+                sc += 0.18
+            if pn_dens > 0.0:
+                sc += 0.16 * min(1.0, pn_dens * 4.0)
+            if is_list > 0.0:
+                sc += 0.18
+            if is_turn > 0.0:
+                sc += 0.12
+            if is_boiler > 0.0:
+                sc = max(0.01, sc - 0.35)
+            adj_scores.append(sc)
+
+        q_match_anchors = sorted(set(q_match_anchors), key=lambda idx: (-adj_scores[idx], idx))
+        time_anchors = sorted(set(time_anchors), key=lambda idx: (-adj_scores[idx], idx))
+        if temporal_q:
+            hard_anchors.extend(time_anchors)
+            hard_anchors.extend(q_match_anchors)
+        else:
+            hard_anchors.extend(q_match_anchors[:3])
+            hard_anchors.extend(time_anchors[:6])
+        if feats[0][17] <= 0.0:
+            hard_anchors.append(0)
+
+        pack_res = bala_pack_fn(
+            asst_work,
+            adj_scores,
+            target_tok,
+            spans=spans,
+            hard_anchor_indices=hard_anchors,
+            lock_boundaries=False,
+            lock_time_anchors=False,
+            bridge_single_gaps=True,
+            novelty_weight=0.25,
+            cost_exponent=0.65,
+            token_counter=count_tokens,
+        )
+        folded_asst = pack_res.text
+        if not folded_asst or count_tokens(folded_asst) >= orig_asst_tok - 10:
             return None
-        model_scores = None
+        return f"用户：{item.user_text}\n助手：{folded_asst}" if item.user_text else f"助手：{folded_asst}"
+
+    sents = [s.strip() for s in _SENTENCE_SPLIT_RE.split(asst_work) if s.strip()]
+    if len(sents) <= 2:
+        return None
+    model_scores = None
 
     q_toks = set(bilingual_tokens(query))
     scored: list[tuple[int, float, int, bool, bool]] = []
@@ -316,35 +389,52 @@ def arbitrate_and_pack(view: AuthorizedView, adj: AdjudicationPlan) -> PackingPl
                     continue
                 text_overrides.pop(item.item_id, None)
 
-        # Stage 1B (V11 Cross-Turn Reallocation): tighten verbose assistants across packed primaries
-        # so all Top-K primaries keep 100% verbatim user turns + high-utility assistant sentences.
+        # Stage 1B (Track A1 Two-Pass Tail-First Progressive Reallocation):
+        # Pass 0 compresses lowest-rank primaries first and stops as soon as measure() <= p1_cap;
+        # Pass 1 falls back to tight baseline quotas so no primary is evicted unnecessarily.
         if profile.enable_compression_proposals:
-            any_folded = False
-            for rank_idx, prev in enumerate(p1_primary):
-                if not prev.allow_assistant_compress or prev.item_id in stage1b_compressed:
-                    continue
-                # Rank-aware assistant quota: top-4 get generous quota, rank 5+ tighter quota
-                ratio = 0.35 if rank_idx < 4 else (0.20 if rank_idx < 8 else 0.12)
-                max_asst = 220 if rank_idx < 4 else (110 if rank_idx < 8 else 65)
-                folded_prev = _compress_long_assistant(
-                    prev, view.query, target_ratio=ratio, max_asst_tokens=max_asst, min_asst_trigger=70
-                )
-                stage1b_compressed.add(prev.item_id)
-                if folded_prev is not None:
-                    prev_cur = text_overrides.get(prev.item_id, prev.text)
-                    orig_t = count_tokens(prev_cur)
-                    new_t = count_tokens(folded_prev)
-                    if new_t < orig_t - 8:
-                        text_overrides[prev.item_id] = folded_prev
-                        compressed_items += 1
-                        saved_by_compression += max(0, orig_t - new_t)
-                        any_folded = True
-            if any_folded:
-                actual = measure()
-                est_tokens = actual
-                if actual <= p1_cap:
-                    _register_packed(item, packed_roots, packed_coords, packed_user_texts)
-                    continue
+            fit_after_1b = False
+            for pass_idx in (0, 1):
+                for rank_idx in range(len(p1_primary) - 1, -1, -1):
+                    prev = p1_primary[rank_idx]
+                    tag = f"{prev.item_id}:p{pass_idx}"
+                    if not prev.allow_assistant_compress or tag in stage1b_compressed:
+                        continue
+                    if pass_idx == 0:
+                        if rank_idx >= 8:
+                            ratio, max_asst, min_trig = 0.18, 90, 70
+                        elif rank_idx >= 4:
+                            ratio, max_asst, min_trig = 0.30, 160, 80
+                        elif rank_idx >= 2:
+                            ratio, max_asst, min_trig = 0.45, 260, 100
+                        else:
+                            ratio, max_asst, min_trig = 0.60, 380, 120
+                    else:
+                        ratio = 0.35 if rank_idx < 4 else (0.20 if rank_idx < 8 else 0.12)
+                        max_asst = 220 if rank_idx < 4 else (110 if rank_idx < 8 else 65)
+                        min_trig = 70
+                    folded_prev = _compress_long_assistant(
+                        prev, view.query, target_ratio=ratio, max_asst_tokens=max_asst, min_asst_trigger=min_trig
+                    )
+                    stage1b_compressed.add(tag)
+                    if folded_prev is not None:
+                        prev_cur = text_overrides.get(prev.item_id, prev.text)
+                        orig_t = count_tokens(prev_cur)
+                        new_t = count_tokens(folded_prev)
+                        if new_t < orig_t - 8:
+                            text_overrides[prev.item_id] = folded_prev
+                            compressed_items += 1
+                            saved_by_compression += max(0, orig_t - new_t)
+                            actual = measure()
+                            est_tokens = actual
+                            if actual <= p1_cap:
+                                fit_after_1b = True
+                                break
+                if fit_after_1b:
+                    break
+            if fit_after_1b:
+                _register_packed(item, packed_roots, packed_coords, packed_user_texts)
+                continue
 
         # Still doesn't fit in p1_cap -> skip this oversized item and continue trying smaller primaries
         p1_primary.pop()
@@ -395,11 +485,22 @@ def arbitrate_and_pack(view: AuthorizedView, adj: AdjudicationPlan) -> PackingPl
             p2_events.pop()
             dropped[eit.item_id] = "p2_event_exceeded_budget"
 
+    broad_seg_counts: dict[str, int] = defaultdict(int)
+    broad_packed_roots: set[str] = set()
     for bit in broad_cands:
+        if bit.span.root_id in packed_roots or bit.span.root_id in broad_packed_roots:
+            dedup_skipped += 1
+            dropped[bit.item_id] = "dedup_broad_covered_by_p1"
+            continue
+        seg = str(bit.metadata.get("segment") or "")
+        if seg and broad_seg_counts[seg] >= 3:
+            dropped[bit.item_id] = "p2_broad_bucket_cap"
+            continue
         p2_broad.append(bit)
         if measure() <= total_budget:
-            # Broad summary doesn't suppress primary verbatim; don't add to user_texts dedup set
-            pass
+            if seg:
+                broad_seg_counts[seg] += 1
+            broad_packed_roots.add(bit.span.root_id)
         else:
             p2_broad.pop()
             dropped[bit.item_id] = "p2_broad_exceeded_budget"
@@ -474,11 +575,45 @@ def arbitrate_and_pack(view: AuthorizedView, adj: AdjudicationPlan) -> PackingPl
                     text_overrides.pop(item.item_id, None)
             p1_primary.pop()
 
-    # 3b. Return remaining slack to authorized neighbor -> recent (NEVER reorder P1 primaries)
+    # 3b. Admit up to 2 highest-priority neighbors first (preserves cross-turn recall),
+    # then use remaining slack to un-fold compressed P1 primaries in rank order (Rank 0 -> 1 -> ...),
+    # then admit any remaining neighbors & recents.
     neighbors = [it for it in adj.refill_candidates if it.channel == ChannelKind.NEIGHBOR]
     recents = [it for it in adj.refill_candidates if it.channel == ChannelKind.RECENT]
 
+    admitted_pre_neighbors = 0
+    remaining_neighbors: list[EvidenceItem] = []
     for nit in neighbors:
+        if admitted_pre_neighbors < 2:
+            if _is_duplicate_of_packed(nit, packed_roots, packed_coords, packed_user_texts):
+                dedup_skipped += 1
+                dropped[nit.item_id] = "dedup_covered"
+                continue
+            p3_neighbors.append(nit)
+            if measure() <= total_budget:
+                _register_packed(nit, packed_roots, packed_coords, packed_user_texts)
+                reclaimed_items += 1
+                admitted_pre_neighbors += 1
+                continue
+            p3_neighbors.pop()
+        remaining_neighbors.append(nit)
+
+    if text_overrides:
+        cur_tok = measure()
+        if cur_tok < total_budget - 30:
+            for item in p1_primary:
+                if item.item_id not in text_overrides:
+                    continue
+                saved_override = text_overrides.pop(item.item_id)
+                new_tok = measure()
+                if new_tok <= total_budget:
+                    cur_tok = new_tok
+                    if cur_tok >= total_budget - 30:
+                        break
+                else:
+                    text_overrides[item.item_id] = saved_override
+
+    for nit in remaining_neighbors:
         if _is_duplicate_of_packed(nit, packed_roots, packed_coords, packed_user_texts):
             dedup_skipped += 1
             dropped[nit.item_id] = "dedup_covered"

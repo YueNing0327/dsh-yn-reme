@@ -16,18 +16,32 @@ from typing import Sequence
 from .sentence_split import SentenceSpan
 
 _WORD_RE = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]")
-_NUMBER_RE = re.compile(r"\b\d+(?:[.,:/-]\d+)*\b")
+# Fix Bug 1: Avoid \b around digits because CJK characters are \w in Python 3 regex,
+# which caused numbers adjacent to Chinese chars (e.g. "为5000元", "3号会议室") to get 0 hits.
+_NUMBER_RE = re.compile(r"(?<![0-9A-Za-z])\d+(?:[.,:/-]\d+)*(?![0-9A-Za-z])")
+# Fix Bug 1 & 2: CJK-safe time pattern + Chinese relative weekday/date cues
 _TIME_ANCHOR_RE = re.compile(
-    r"(?:\b\d{4}-\d{1,2}-\d{1,2}\b"
+    r"(?:(?<![0-9])\d{4}-\d{1,2}-\d{1,2}(?![0-9])"
     r"|\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
-    r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}(?:,?\s+\d{4})?\b"
-    r"|\b\d{1,2}:\d{2}(?:\s*(?:am|pm))?\b"
-    r"|\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|yesterday|tomorrow|next week|last week|last month)\b"
-    r"|\d{4}年\d{1,2}月(?:\d{1,2}日)?|\d{1,2}月\d{1,2}日)",
+    r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?\b"
+    r"|(?<![0-9])\d{1,2}:\d{2}(?:\s*(?:am|pm))?(?![0-9A-Za-z])"
+    r"|\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|yesterday|tomorrow|next\s+week|last\s+week|last\s+month|next\s+month)\b"
+    r"|\d{4}年\d{1,2}月(?:\d{1,2}[日号])?|\d{1,2}月\d{1,2}[日号]"
+    r"|(?:周[一二三四五六日天]|星期[一二三四五六日天]|昨天|昨日|昨晚|今天|今日|明天|明日|前天|后天|本周|上周|下周[一二三四五六日天]?|上个月|下个月|月底|月初|上午|下午|晚上|凌晨))",
     re.IGNORECASE,
 )
-_CURRENCY_UNIT_RE = re.compile(r"(?:\$|€|£|¥|%|\b(?:USD|EUR|GBP|RMB|CNY|km|kg|mg|ml|GB|MB|TB|ms|fps|Hz)\b)")
-_PROPER_NOUN_RE = re.compile(r"(?<!^)(?<![.!?]\s)\b[A-Z][a-z]{2,}\b")
+# Fix Bug 2: Add Chinese currency/units/quantifiers
+_CURRENCY_UNIT_RE = re.compile(
+    r"(?:\$|€|£|¥|%|％|"
+    r"(?<![A-Za-z])(?:USD|EUR|GBP|RMB|CNY|HKD|JPY|km|kg|mg|ml|GB|MB|TB|ms|fps|Hz)(?![A-Za-z])|"
+    r"(?:元|块|万元|亿元|万|亿|美元|人民币|港币|日元|欧元|折|倍|小时|分钟|秒|天|周|个月|年|公斤|克|米|公里|平米|平方米|台|套|份|件|次|号))"
+)
+# Fix Bug 3: Allow capitalized Latin proper nouns adjacent to CJK (e.g. "项目Alpha")
+# plus quoted/book-titled proper names in CJK (《...》, 「...」, “...”)
+_PROPER_NOUN_RE = re.compile(
+    r"(?:(?<!^)(?<![.!?。！？]\s)(?<![A-Za-z])[A-Z][a-z]{2,}(?![A-Za-z])|"
+    r"《[^》]{1,24}》|「[^」]{1,20}」|“[^”]{1,20}”)"
+)
 
 # Universal cross-sentence anaphora / continuation markers (domain-agnostic)
 _ANAPHORA_RE = re.compile(
@@ -60,7 +74,10 @@ _BOILERPLATE_RE = re.compile(
     re.IGNORECASE,
 )
 
-_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*•–—]|\d{1,3}[.)]|[A-Za-z][.)]|#{1,4}\s|\*\*[^*]{1,60}\*\*\s*[:：])")
+_LIST_ITEM_RE = re.compile(
+    r"^\s*(?:[-*•–—]|\d{1,3}[.)、．]|[A-Za-z][.)]|#{1,4}\s|"
+    r"[（(]\d{1,3}[）)]|[一二三四五六七八九十]+[、.．]|\*\*[^*]{1,60}\*\*\s*[:：])"
+)
 _CODE_OR_QUOTE_RE = re.compile(r"(?:```|`[^`]{2,}`|^\s*>|\"[^\"]{3,80}\"|「[^」]{2,40}」)")
 
 _EN_STOPWORDS = frozenset(
@@ -75,6 +92,16 @@ _EN_STOPWORDS = frozenset(
         "would", "you", "your",
     }
 )
+# Fix Bug 4: Chinese high-frequency stopwords
+_ZH_STOPWORDS = frozenset(
+    {
+        "的", "了", "是", "在", "我", "你", "他", "她", "它", "们", "有", "和", "也",
+        "就", "都", "而", "及", "与", "着", "或", "这", "那", "之", "不", "很",
+        "把", "被", "让", "给", "到", "从", "为", "以", "对", "于", "吗", "呢",
+        "吧", "啊", "哦", "嗯", "个", "还", "但", "并", "且", "其", "该", "此",
+    }
+)
+_ALL_STOPWORDS = _EN_STOPWORDS | _ZH_STOPWORDS
 
 CPU_FEATURE_NAMES: list[str] = [
     # 0..5: Query lexical & number overlap
@@ -128,7 +155,14 @@ EMBED_FEATURE_NAMES: list[str] = [
 
 def tokenize_content(text: str) -> list[str]:
     toks = _WORD_RE.findall(text.lower())
-    return [t for t in toks if t not in _EN_STOPWORDS and (len(t) > 1 or "\u4e00" <= t <= "\u9fff" or t.isdigit())]
+    return [t for t in toks if t not in _ALL_STOPWORDS and (len(t) > 1 or "\u4e00" <= t <= "\u9fff" or t.isdigit())]
+
+
+def _effective_word_count(doc_toks: Sequence[str]) -> float:
+    """Scale CJK single-char tokens by 0.5 so Chinese log_words matches English word granularity."""
+    cjk = sum(1 for t in doc_toks if len(t) == 1 and "\u4e00" <= t <= "\u9fff")
+    other = len(doc_toks) - cjk
+    return other + 0.5 * cjk
 
 
 def _char_bigrams(text: str) -> set[str]:
@@ -298,7 +332,8 @@ def extract_block_features(
         has_time = 1.0 if _TIME_ANCHOR_RE.search(t) else 0.0
         has_num_unit = 1.0 if (s_nums or _CURRENCY_UNIT_RE.search(t)) else 0.0
 
-        words_cnt = max(1, len(t.split()))
+        eff_words = max(1.0, _effective_word_count(doc_toks[i]))
+        words_cnt = max(1.0, float(len(t.split())), eff_words)
         pn_cnt = len(_PROPER_NOUN_RE.findall(t))
         pn_density = min(1.0, pn_cnt / words_cnt)
 
@@ -306,7 +341,7 @@ def extract_block_features(
         is_first = 1.0 if i == 0 else 0.0
         is_last = 1.0 if i == n - 1 else 0.0
         dist_ends = min(i, n - 1 - i) / max(1, n - 1)
-        log_words = math.log1p(len(doc_toks[i]))
+        log_words = math.log1p(eff_words)
 
         row = [
             q_bm25[i],

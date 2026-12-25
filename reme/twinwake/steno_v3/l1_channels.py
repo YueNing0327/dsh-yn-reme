@@ -561,6 +561,15 @@ def build_event_channel(view: AuthorizedView) -> list[EvidenceItem]:
     return top_events
 
 
+_BROAD_EXTRA_STRICT_RE = re.compile(
+    r"(?:\bacross\s+(?:all|my|our)\b|\bhow\s+many\s+(?:different|unique)\b|"
+    r"\ball\s+(?:my|the)\s+(?:sessions|conversations|plans|projects|events|movies|series)\b|"
+    r"\bbetween\s+[A-Z][a-z]+\s+and\s+(?:early\s+|late\s+)?[A-Z][a-z]+\b|"
+    r"\bfrom\s+[A-Z][a-z]+\s+through\s+[A-Z][a-z]+\b)",
+    re.IGNORECASE,
+)
+
+
 def should_trigger_broad_channel(
     query: str, *, top30_session_entropy: float, num_records: int, num_sessions: int = 0
 ) -> bool:
@@ -570,7 +579,7 @@ def should_trigger_broad_channel(
     q = query or ""
     if _BROAD_NEGATED_RE.search(q):
         return False
-    if _BROAD_SUMMARY_RE.search(q):
+    if _BROAD_SUMMARY_RE.search(q) or _BROAD_EXTRA_STRICT_RE.search(q):
         return True
     # Only trigger via dispersion when hits are very evenly spread across many distinct sessions
     return top30_session_entropy >= 0.95 and num_sessions >= 5 and num_records >= 12
