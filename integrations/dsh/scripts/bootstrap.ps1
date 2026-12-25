@@ -292,7 +292,7 @@ if (-not $SkipStart) {
     for ($i = 0; $i -lt 30; $i++) {
         Start-Sleep -Seconds 1
         try {
-            $resp = Invoke-WebRequest -Uri "$Endpoint/health_check" -UseBasicParsing -TimeoutSec 2
+            $resp = Invoke-WebRequest -Uri "$Endpoint/health_check" -Method Post -ContentType 'application/json' -Body '{}' -UseBasicParsing -TimeoutSec 2
             if ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 300) {
                 $healthy = $true
                 break
