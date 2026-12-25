@@ -452,6 +452,130 @@ class TestSearchPyAdapter(unittest.TestCase):
         self.assertIn("东京节点", resp.answer)
         self.assertIn("120", resp.answer)
 
+    def test_counterexample_subquery_recovers_target_missed_by_q0_in_search_py(self):
+        """Counterexample: q_0 misses E_target completely (pool, lex, vec); q_1 independently recovers E_target."""
+        q0 = "服务器运维巡检报告"
+        q1 = "量子加密芯片型号"
+
+        # 15 distractors matching q_0 with embedding [1.0, 0.0]
+        q0_chunks: list[_FakeChunk] = []
+        q0_evidence: dict[str, Evidence] = {}
+        all_chunks: dict[str, _FakeChunk] = {}
+        for i in range(15):
+            cid = f"dist_{i}"
+            c, e = _make_evidence(
+                cid,
+                f"daily/2026-12-{(i % 15) + 1:02d}/ops_{i}.md",
+                f"服务器运维巡检报告第 {i} 期状态正常。",
+                score=0.95 - i * 0.01,
+                turn=i + 1,
+                ts=datetime(2026, 12, (i % 15) + 1, 10, 0, tzinfo=timezone.utc),
+            )
+            c.embedding = [1.0, 0.0]
+            q0_chunks.append(c)
+            q0_evidence[cid] = e
+            all_chunks[cid] = c
+
+        # Target E_target has ZERO lexical overlap with q0 or q1, embedding [0.0, 1.0],
+        # and is ONLY returned by q1's independent upstream retrieval!
+        c_target, e_target = _make_evidence(
+            "e_target",
+            "daily/2026-12-22/vault.md",
+            "机密代号 XQ-991 位于冷备仓库 B7。",
+            score=0.99,
+            turn=20,
+            ts=datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc),
+        )
+        c_target.embedding = [0.0, 1.0]
+        all_chunks["e_target"] = c_target
+
+        store = _FakeLocalFileStore(all_chunks)
+        encoded_queries: list[str] = []
+
+        async def _per_query_emb(q: str):
+            encoded_queries.append(q)
+            return [0.0, 1.0] if q == q1 else [1.0, 0.0]
+
+        store._get_query_embedding = _per_query_emb  # type: ignore[assignment]
+
+        scoped_calls: list[str] = []
+
+        async def _per_query_scoped(_step, q, _search_filter, _settings, _now):
+            scoped_calls.append(q)
+            if q == q1:
+                ev_map = {"e_target": e_target}
+                ch_list = [c_target]
+            else:
+                ev_map = dict(q0_evidence)
+                ch_list = list(q0_chunks)
+            return (
+                ev_map,
+                ch_list,
+                ch_list,
+                ch_list,
+                {
+                    "store_sig": "sig",
+                    "ordered_sources": [ev.source for ev in ev_map.values()],
+                    "ordered_hashes": [f"h_{k}" for k in ev_map],
+                    "snapshot_cache_hit": False,
+                    "bm25_rebuilt": False,
+                },
+            )
+
+        settings = SimpleNamespace(visibility=None)
+
+        # 1) Baseline: single-query q_0 alone completely misses E_target
+        step_single = _FakeStep(store)
+        with (
+            patch.dict(os.environ, {ENV_STENO_V3: "1"}, clear=False),
+            patch.object(tw_search, "settings_for", return_value=settings),
+            patch.object(tw_search, "_scoped_retrieval", new=_per_query_scoped),
+        ):
+            resp_single = asyncio.run(tw_search.run_search(step_single, q0, {}, 5, 0.0, None))
+        self.assertNotIn("XQ-991", resp_single.answer)
+
+        # 2) Multi-query [q_0, q_1]: independent encoding + independent upstream retrieval recovers E_target!
+        scoped_calls.clear()
+        encoded_queries.clear()
+        captured_kwargs: dict[str, Any] = {}
+        orig_multi = tw_search.run_reme_multi_with_steno_v3
+
+        def _spy_multi(**kw):
+            captured_kwargs.update(kw)
+            return orig_multi(**kw)
+
+        step_multi = _FakeStep(store, context_extra={"queries": [q0, q1]})
+        with (
+            patch.dict(os.environ, {ENV_STENO_V3: "1"}, clear=False),
+            patch.object(tw_search, "settings_for", return_value=settings),
+            patch.object(tw_search, "_scoped_retrieval", new=_per_query_scoped),
+            patch.object(tw_search, "run_reme_multi_with_steno_v3", side_effect=_spy_multi),
+            patch.object(
+                tw_search,
+                "build_selector",
+                side_effect=AssertionError("LLMSelector must NEVER be called"),
+            ),
+        ):
+            resp_multi = asyncio.run(tw_search.run_search(step_multi, q0, {}, 5, 0.0, None))
+
+        # Verify genuine per-query independent retrieval & encoding (never cloned from q0!)
+        self.assertEqual(scoped_calls, [q0, q1])
+        self.assertEqual(encoded_queries, [q0, q1])
+        self.assertEqual(captured_kwargs["query_embeddings"], [[1.0, 0.0], [0.0, 1.0]])
+        vs_list = captured_kwargs["precomputed_vec_scores_list"]
+        es_list = captured_kwargs["external_rank_scores_list"]
+        self.assertNotIn("e_target", vs_list[0] or {})
+        self.assertIn("e_target", vs_list[1] or {})
+        self.assertNotIn("e_target", es_list[0] or {})
+        self.assertIn("e_target", es_list[1] or {})
+        self.assertIn("e_target", captured_kwargs["evidence_map"])
+
+        # Verify E_target is delivered in final packet within 4,500 tok hard cap
+        self.assertIn("XQ-991", resp_multi.answer)
+        self.assertIn("冷备仓库 B7", resp_multi.answer)
+        self.assertLessEqual(count_tokens(resp_multi.answer), TOTAL_BUDGET)
+        self.assertEqual(resp_multi.metadata["twinwake"]["trace"]["steno_v3"]["union_pool_size"], 16)
+
     def test_on_state_hard_4500_budget_cap(self):
         """REME_STENO_V3=1 strictly enforces 4,500-token hard cap on oversized corpus."""
         chunks: list[_FakeChunk] = []
@@ -799,6 +923,131 @@ class TestD12PDesktopServiceAdapter(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "legacy_reached"):
                 reader.enrich(self._make_slot("会议在几楼？"), "native", meta, monotonic() + 5.0)
         reader.close()
+
+    def test_counterexample_d12p_service_e2e_subquery_recovers_target_missed_by_q0(self):
+        """Real E2E install_reader -> run(ctx) -> search.run_search -> DesktopReader.enrich:
+        q_0 misses note2/session two completely; q_1 independently retrieves note2 and delivers Five4 target!"""
+        # Add a second authorized note + dialog linked ONLY to q_1
+        note2 = "daily/2026-01-03/vault_note.md"
+        note2_path = self.root / note2
+        note2_path.parent.mkdir(parents=True, exist_ok=True)
+        note2_path.write_text(
+            "---\nsession_id: two\nsource_conversation: '[[session/dialog/two.jsonl]]'\n---\n"
+            "Vault archive index.\n",
+            encoding="utf8",
+        )
+        dialog2 = self.root / "session/dialog/two.jsonl"
+        dialog2.write_text(
+            json.dumps(
+                {
+                    "role": "user",
+                    "id": "t1",
+                    "created_at": "2026-01-03T04:00:00Z",
+                    "content": [{"type": "text", "text": "冷备密钥代号 K-7742 存放在地下金库 3 号柜。"}],
+                },
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf8",
+        )
+        self.grants["two"] = {"t1"}
+
+        q0 = "1月2日会议纪要"
+        q1 = "冷备密钥金库位置"
+
+        c_note1, e_note1 = _make_evidence(
+            "note_1",
+            self.note,
+            "1月2日会议纪要摘要。",
+            score=0.95,
+            ts=datetime(2026, 1, 2, 4, 0, tzinfo=timezone.utc),
+        )
+        c_note2, e_note2 = _make_evidence(
+            "note_2",
+            note2,
+            "地下金库冷备归档索引。",
+            score=0.98,
+            ts=datetime(2026, 1, 3, 5, 0, tzinfo=timezone.utc),
+        )
+        store = _FakeLocalFileStore({"note_1": c_note1, "note_2": c_note2})
+
+        async def _per_query_scoped(_step, q, _search_filter, _settings, _now):
+            if q == q1:
+                ev_map = {"note_2": e_note2}
+                ch_list = [c_note2]
+            else:
+                ev_map = {"note_1": e_note1}
+                ch_list = [c_note1]
+            return (
+                ev_map,
+                ch_list,
+                ch_list,
+                ch_list,
+                {
+                    "store_sig": "sig_e2e",
+                    "ordered_sources": [ev.source for ev in ev_map.values()],
+                    "ordered_hashes": [f"h_{k}" for k in ev_map],
+                    "snapshot_cache_hit": False,
+                    "bm25_rebuilt": False,
+                },
+            )
+
+        settings = SimpleNamespace(visibility=None)
+        orig_scoped = tw_search._scoped_retrieval
+
+        class _FakeJob:
+            async def _run_steps(self, context):
+                step = _FakeStep(store, workspace_path=str(self.root))
+                step.context = context
+                return await tw_search.run_search(step, context["query"], {}, 5, 0.0, None)
+
+        job = _FakeJob()
+        job.root = self.root  # type: ignore[attr-defined]
+        app = SimpleNamespace(
+            context=SimpleNamespace(
+                app_config=SimpleNamespace(workspace_dir=str(self.root), timezone="UTC"),
+                jobs={"search": job},
+            )
+        )
+
+        # Patch _scoped_retrieval BEFORE install_reader wraps it so _capture_native wraps our per-query mock
+        with (
+            patch.dict(os.environ, {ENV_STENO_V3: "1"}, clear=False),
+            patch.object(tw_search, "settings_for", return_value=settings),
+            patch.object(tw_search, "_scoped_retrieval", new=_per_query_scoped),
+            patch.object(d12p_service, "ZoneInfo", return_value=timezone.utc),
+            patch.object(
+                d12p_service,
+                "open_reader",
+                side_effect=AssertionError("open_reader must NOT be called when REME_STENO_V3=1"),
+            ),
+        ):
+            reader = d12p_service.install_reader(
+                app,
+                domain="mine",
+                memory_root=self.root,
+                authorize=self._authorize,
+                provider=SimpleNamespace(clear=lambda: None, close=lambda: None),
+                timeout=5.0,
+            )
+            try:
+                # 1) Single-query q0 alone misses K-7742 completely
+                ctx_single = _FakeContext(query=q0)
+                resp_single = asyncio.run(job._run_steps(ctx_single))
+                self.assertNotIn("K-7742", resp_single.answer)
+
+                # 2) Multi-query [q0, q1] through real install_reader -> run -> search -> _capture_native -> enrich
+                ctx_multi = _FakeContext(query=q0, queries=[q0, q1])
+                resp_multi = asyncio.run(job._run_steps(ctx_multi))
+                self.assertEqual(resp_multi.metadata["d12p"]["engine"], "steno_v3")
+                self.assertTrue(resp_multi.metadata["d12p"]["commit_ok"])
+                self.assertTrue(resp_multi.metadata["d12p"]["multi_query"])
+                self.assertLessEqual(count_tokens(resp_multi.answer), TOTAL_BUDGET)
+                self.assertIn("K-7742", resp_multi.answer)
+                self.assertIn("3 号柜", resp_multi.answer)
+            finally:
+                reader.close()
+                tw_search._scoped_retrieval = orig_scoped
 
 
 if __name__ == "__main__":

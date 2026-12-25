@@ -528,13 +528,14 @@ async def _run_steno_v3_branch(
     card,
     details,
     hybrid,
+    daily_dir,
+    seen_ids,
     request_id,
     prepare_ms,
     total_start,
     snapshot_meta,
 ):
     """Thin Steno v3.2.1 adapter branch (zero LLMSelector calls, strict <=4,500 tok cap, fail-closed L4 gate)."""
-    steno_evidence = {key: evidence[key] for key in eligible if key in evidence} if min_score > 0 else evidence
     budget_cap = min(BUDGET, TOTAL_BUDGET)
     profile = PipelineProfile(
         total_budget=budget_cap,
@@ -547,17 +548,6 @@ async def _run_steno_v3_branch(
     live_auth_checker = getattr(settings, "live_auth_checker", None) or _context_get(step.context, "live_auth_checker")
     scoped_filter_active = bool(search_filter or min_score > 0 or tool_context_id)
 
-    vec_scores = {c.id: float(c.score) for c in vector if c.id in steno_evidence} or None
-    ext_scores = {c.id: float(c.score) for c in fused if c.id in steno_evidence} or None
-    q_vec = None
-    if steno_evidence:
-        get_q_emb = getattr(step.file_store, "_get_query_embedding", None)
-        if callable(get_q_emb):
-            try:
-                q_vec = await get_q_emb(query)
-            except Exception:
-                q_vec = None
-
     raw_queries = _context_get(step.context, "queries")
     active_queries = (
         [q.strip() for q in raw_queries if isinstance(q, str) and q.strip()]
@@ -565,13 +555,82 @@ async def _run_steno_v3_branch(
         else []
     )
     multi_mode = len(active_queries) >= 2
+    get_q_emb = getattr(step.file_store, "_get_query_embedding", None)
+    supplied_embs = _context_get(step.context, "per_query_embeddings")
+
+    async def _encode_query(q_text: str, idx: int | None = None):
+        if (
+            idx is not None
+            and isinstance(supplied_embs, (list, tuple))
+            and idx < len(supplied_embs)
+            and supplied_embs[idx] is not None
+        ):
+            return supplied_embs[idx]
+        if callable(get_q_emb):
+            try:
+                return await get_q_emb(q_text)
+            except Exception:
+                return None
+        return None
+
+    union_evidence: dict[str, Evidence] = {}
+    union_scored: dict[str, object] = dict(scored)
 
     if multi_mode:
-        n_q = len(active_queries)
+        per_query_raw: list[tuple[list, list]] = []
+        query_embs: list = []
+
+        for idx, q_i in enumerate(active_queries):
+            if q_i == query:
+                ev_i, vec_i, fused_i = evidence, vector, fused
+            else:
+                ev_i, vec_i, _kw_i, fused_i, _meta_i = await _scoped_retrieval(
+                    step, q_i, search_filter, settings, now
+                )
+                fused_i = demote_daily_index_hits(fused_i, daily_dir)
+                if seen_ids:
+                    ev_i = {k: v for k, v in ev_i.items() if k not in seen_ids}
+                    vec_i = [c for c in vec_i if c.id not in seen_ids]
+                    fused_i = [c for c in fused_i if c.id not in seen_ids]
+
+            for c in fused_i:
+                if c.id in ev_i and (min_score <= 0 or c.score >= min_score):
+                    prev = union_scored.get(c.id)
+                    if prev is None or c.score > prev.score:
+                        union_scored[c.id] = c
+
+            if min_score > 0:
+                eligible_i = {c.id for c in fused_i if c.id in ev_i and c.score >= min_score}
+                for cid in eligible_i:
+                    union_evidence.setdefault(cid, ev_i[cid])
+            else:
+                for cid, ev_obj in ev_i.items():
+                    union_evidence.setdefault(cid, ev_obj)
+
+            per_query_raw.append((vec_i, fused_i))
+            query_embs.append(await _encode_query(q_i, idx))
+
+        vec_scores_list = [
+            ({c.id: float(c.score) for c in vec_i if c.id in union_evidence} or None)
+            for vec_i, _ in per_query_raw
+        ]
+        ext_scores_list = [
+            (
+                {
+                    c.id: float(c.score)
+                    for c in fused_i
+                    if c.id in union_evidence and (min_score <= 0 or c.score >= min_score)
+                }
+                or None
+            )
+            for _, fused_i in per_query_raw
+        ]
+        eff_query_embs = query_embs if any(e is not None for e in query_embs) else None
+
         receipt = await asyncio.to_thread(
             run_reme_multi_with_steno_v3,
             queries=active_queries,
-            evidence_map=steno_evidence,
+            evidence_map=union_evidence,
             original_query=query,
             now=now,
             cutoff_turn=cutoff_turn,
@@ -580,16 +639,43 @@ async def _run_steno_v3_branch(
             scoped_filter_active=scoped_filter_active,
             live_auth_checker=live_auth_checker,
             profile=profile,
-            query_embeddings=[q_vec] * n_q if q_vec is not None else None,
-            precomputed_vec_scores_list=[vec_scores] * n_q if vec_scores is not None else None,
-            external_rank_scores_list=[ext_scores] * n_q if ext_scores is not None else None,
+            query_embeddings=eff_query_embs,
+            precomputed_vec_scores_list=vec_scores_list,
+            external_rank_scores_list=ext_scores_list,
             request_id=request_id,
         )
     else:
+        single_q = active_queries[0] if len(active_queries) == 1 else query
+        if single_q != query:
+            ev_s, vec_s, _kw_s, fused_s, _meta_s = await _scoped_retrieval(
+                step, single_q, search_filter, settings, now
+            )
+            fused_s = demote_daily_index_hits(fused_s, daily_dir)
+            if seen_ids:
+                ev_s = {k: v for k, v in ev_s.items() if k not in seen_ids}
+                vec_s = [c for c in vec_s if c.id not in seen_ids]
+                fused_s = [c for c in fused_s if c.id not in seen_ids]
+            scored_s = {c.id: c for c in fused_s if c.id in ev_s and (min_score <= 0 or c.score >= min_score)}
+            union_scored.update(scored_s)
+            union_evidence = {k: ev_s[k] for k in scored_s} if min_score > 0 else dict(ev_s)
+        else:
+            vec_s, fused_s = vector, fused
+            union_evidence = (
+                {key: evidence[key] for key in eligible if key in evidence}
+                if min_score > 0
+                else dict(evidence)
+            )
+        vec_scores = {c.id: float(c.score) for c in vec_s if c.id in union_evidence} or None
+        ext_scores = {
+            c.id: float(c.score)
+            for c in fused_s
+            if c.id in union_evidence and (min_score <= 0 or c.score >= min_score)
+        } or None
+        q_vec = await _encode_query(single_q, 0) if union_evidence else None
         receipt = await asyncio.to_thread(
             run_reme_with_steno_v3,
-            query=active_queries[0] if len(active_queries) == 1 else query,
-            evidence_map=steno_evidence,
+            query=single_q,
+            evidence_map=union_evidence,
             now=now,
             cutoff_turn=cutoff_turn,
             allowed_paths=allowed_paths,
@@ -611,7 +697,7 @@ async def _run_steno_v3_branch(
     if commit_ok:
         primary_ids = list(
             dict.fromkeys(
-                it.span.root_id for it in receipt.plan.p1_primary if it.span.root_id in evidence
+                it.span.root_id for it in receipt.plan.p1_primary if it.span.root_id in union_evidence
             )
         )
         supp_items = (
@@ -626,7 +712,7 @@ async def _run_steno_v3_branch(
             dict.fromkeys(
                 it.span.root_id
                 for it in supp_items
-                if it.span.root_id in evidence and it.span.root_id not in primary_ids
+                if it.span.root_id in union_evidence and it.span.root_id not in primary_ids
             )
         )
         delivered_ids = primary_ids
@@ -642,6 +728,7 @@ async def _run_steno_v3_branch(
         "engine": "steno_v3",
         "multi_query": multi_mode,
         "query_count": len(active_queries) if active_queries else 1,
+        "union_pool_size": len(union_evidence),
         "commit_ok": commit_ok,
         "commit_reject_reason": reject_reason,
         "final_tokens": receipt.final_tokens if commit_ok else 0,
@@ -672,7 +759,7 @@ async def _run_steno_v3_branch(
     response.answer = answer_text
     if details is not None:
         _, committed = step._dedupe_tool_context(  # pylint: disable=protected-access
-            [evidence[key].chunk for key in delivered_ids],
+            [union_evidence[key].chunk for key in delivered_ids],
             tool_context_id,
             len(delivered_ids),
         )
@@ -691,8 +778,8 @@ async def _run_steno_v3_branch(
         }
     elif not delivered_ids and not answer_text.strip():
         response.metadata["empty_result"] = {
-            "reason": "all_returned" if scored else "no_results",
-            "message": ALL_RETURNED_MESSAGE if scored else NO_RESULTS_MESSAGE,
+            "reason": "all_returned" if union_scored else "no_results",
+            "message": ALL_RETURNED_MESSAGE if union_scored else NO_RESULTS_MESSAGE,
         }
 
     assembly = {
@@ -721,13 +808,13 @@ async def _run_steno_v3_branch(
             "hybrid": hybrid,
         },
         results=[
-            scored.get(key, evidence[key].chunk).model_dump(exclude_none=True, exclude={"embedding"})
+            union_scored.get(key, union_evidence[key].chunk).model_dump(exclude_none=True, exclude={"embedding"})
             for key in primary_ids
         ],
         twinwake={
             "request_id": request_id,
-            "candidate_capacity": cap,
-            "candidate_source_ids": candidate_ids,
+            "candidate_capacity": max(cap, len(union_evidence)),
+            "candidate_source_ids": list(dict.fromkeys([*candidate_ids, *primary_ids])),
             "appended_source_ids": [],
             "selected_source_ids": primary_ids,
             "card": card,
@@ -754,10 +841,12 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
     eligible = list(scored)
     ordered_sources = snapshot_meta["ordered_sources"]
     ordered_hashes = snapshot_meta["ordered_hashes"]
+    seen_ids = set()
     if tool_context_id:
         _, details = step._dedupe_tool_context([], tool_context_id, 0)  # pylint: disable=protected-access
         seen = step._tool_context_store(tool_context_id)[step.SEARCH_SEEN_KEY]  # pylint: disable=protected-access
         if seen:
+            seen_ids = set(seen)
             eligible = [key for key in eligible if key not in seen]
             evidence = {key: entry for key, entry in evidence.items() if key not in seen}
             cap = min(cap, len(eligible))
@@ -815,6 +904,8 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
                 card=card,
                 details=details,
                 hybrid=hybrid,
+                daily_dir=daily_dir,
+                seen_ids=seen_ids,
                 request_id=request_id,
                 prepare_ms=prepare_ms,
                 total_start=total_start,

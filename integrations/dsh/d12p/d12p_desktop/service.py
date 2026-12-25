@@ -41,14 +41,42 @@ def _capture_native(search):
         if (slot is not None and slot["context"] is step.context and
                 not search_filter and settings.visibility is None):
             try:
-                evidence,vector,keyword,_,_=result
-                if slot["query"]!=query or Path(step.workspace_path).resolve()!=slot["root"]:
+                evidence,vector,keyword,fused,_=result
+                if Path(step.workspace_path).resolve()!=slot["root"]:
                     return result
-                native_slot = dict(paths={k:row.source["path"] for k,row in evidence.items()},
-                                   vector=[r.id for r in vector],keyword=[r.id for r in keyword])
-                if _steno_v3_enabled():
-                    native_slot["evidence"] = dict(evidence)
-                slot["native"] = native_slot
+                steno_on=_steno_v3_enabled()
+                allowed_queries=set(slot.get("queries") or ()) if steno_on else set()
+                if query!=slot["query"] and query not in allowed_queries:
+                    return result
+                q_paths={k:row.source["path"] for k,row in evidence.items()}
+                q_vec_ids=[r.id for r in vector]
+                q_kw_ids=[r.id for r in keyword]
+                if not steno_on:
+                    slot["native"]=dict(paths=q_paths,vector=q_vec_ids,keyword=q_kw_ids)
+                else:
+                    q_entry=dict(
+                        paths=q_paths,
+                        vector=q_vec_ids,
+                        keyword=q_kw_ids,
+                        vector_scores={r.id:float(getattr(r,"score",0.0)) for r in vector if r.id in evidence},
+                        fused_scores={r.id:float(getattr(r,"score",0.0)) for r in fused if r.id in evidence},
+                        evidence=dict(evidence),
+                    )
+                    slot.setdefault("native_per_query",{})[query]=q_entry
+                    existing=slot.get("native")
+                    if existing is None:
+                        slot["native"]=dict(
+                            paths=dict(q_paths),
+                            vector=list(q_vec_ids),
+                            keyword=list(q_kw_ids),
+                            evidence=dict(evidence),
+                        )
+                    else:
+                        existing["paths"].update(q_paths)
+                        existing.setdefault("evidence",{}).update(evidence)
+                        if query==slot["query"]:
+                            existing["vector"]=list(q_vec_ids)
+                            existing["keyword"]=list(q_kw_ids)
             except (KeyError,TypeError,AttributeError,OSError,ValueError):
                 slot.pop("native",None)
         return result
@@ -160,22 +188,17 @@ class DesktopReader:
         )
 
         before = steno_count_tokens(native)
-        evidence_map = trace.get("evidence") or {}
-        ext_scores: dict[str, float] = {}
-        rank_pool = list(
-            dict.fromkeys(
-                [
-                    *(meta.get("selected_source_ids") or ()),
-                    *(meta.get("candidate_source_ids") or ()),
-                    *(trace.get("vector") or ()),
-                    *(trace.get("keyword") or ()),
-                ]
-            )
-        )
-        n_pool = len(rank_pool)
-        for idx, cid in enumerate(rank_pool):
-            if cid in evidence_map:
-                ext_scores[cid] = float(n_pool - idx)
+        per_query_native = slot.get("native_per_query") or {}
+        evidence_map: dict = dict(trace.get("evidence") or {})
+        for pq in per_query_native.values():
+            pq_ev = pq.get("evidence")
+            if isinstance(pq_ev, dict):
+                evidence_map.update(pq_ev)
+
+        def _rank_scores_for(rank_ids, valid_keys):
+            pool = list(dict.fromkeys(cid for cid in rank_ids if cid in valid_keys))
+            n = len(pool)
+            return {cid: float(n - idx) for idx, cid in enumerate(pool)} if n else None
 
         def _live_auth(_root_id: str, _path: str, _source_version: str) -> bool:
             try:
@@ -193,7 +216,50 @@ class DesktopReader:
         )
         view.check(self.authorize)
         if len(active_queries) >= 2:
-            n_q = len(active_queries)
+            supplied_embs = slot.get("per_query_embeddings")
+            supplied_vs = slot.get("per_query_vec_scores")
+            supplied_es = slot.get("per_query_ext_scores")
+
+            vec_scores_list = []
+            ext_scores_list = []
+            for idx, q_i in enumerate(active_queries):
+                pq = per_query_native.get(q_i) or {}
+                if isinstance(supplied_vs, (list, tuple)) and idx < len(supplied_vs):
+                    vs_i = supplied_vs[idx]
+                elif pq.get("vector_scores"):
+                    vs_i = {k: float(v) for k, v in pq["vector_scores"].items() if k in evidence_map} or None
+                else:
+                    vs_i = None
+
+                if isinstance(supplied_es, (list, tuple)) and idx < len(supplied_es):
+                    es_i = supplied_es[idx]
+                elif pq.get("fused_scores"):
+                    es_i = {k: float(v) for k, v in pq["fused_scores"].items() if k in evidence_map} or None
+                elif pq.get("vector") or pq.get("keyword"):
+                    es_i = _rank_scores_for(
+                        [*(pq.get("vector") or ()), *(pq.get("keyword") or ())],
+                        evidence_map,
+                    )
+                else:
+                    es_i = None
+
+                vec_scores_list.append(vs_i)
+                ext_scores_list.append(es_i)
+
+            query_embs = None
+            if isinstance(supplied_embs, (list, tuple)) and any(e is not None for e in supplied_embs):
+                query_embs = list(supplied_embs)
+            elif callable(self.provider) and any(
+                getattr(getattr(ev, "chunk", None), "embedding", None) is not None
+                for ev in evidence_map.values()
+            ):
+                try:
+                    encoded = self.provider(active_queries)
+                    if encoded is not None and len(encoded) == len(active_queries):
+                        query_embs = list(encoded)
+                except Exception:
+                    query_embs = None
+
             res = run_reme_multi_with_steno_v3(
                 queries=active_queries,
                 evidence_map=evidence_map,
@@ -203,18 +269,41 @@ class DesktopReader:
                 domain=self.domain,
                 live_auth_checker=_live_auth,
                 profile=profile,
-                external_rank_scores_list=[ext_scores] * n_q if ext_scores else None,
+                query_embeddings=query_embs,
+                precomputed_vec_scores_list=vec_scores_list if any(vec_scores_list) else None,
+                external_rank_scores_list=ext_scores_list if any(ext_scores_list) else None,
             )
         else:
+            single_q = active_queries[0] if len(active_queries) == 1 else slot["query"]
+            pq = per_query_native.get(single_q) or {}
+            vec_scores = (
+                {k: float(v) for k, v in pq["vector_scores"].items() if k in evidence_map} or None
+                if pq.get("vector_scores")
+                else None
+            )
+            ext_scores = (
+                {k: float(v) for k, v in pq["fused_scores"].items() if k in evidence_map} or None
+                if pq.get("fused_scores")
+                else _rank_scores_for(
+                    [
+                        *(meta.get("selected_source_ids") or ()),
+                        *(meta.get("candidate_source_ids") or ()),
+                        *(trace.get("vector") or ()),
+                        *(trace.get("keyword") or ()),
+                    ],
+                    evidence_map,
+                )
+            )
             res = run_reme_with_steno_v3(
-                query=active_queries[0] if len(active_queries) == 1 else slot["query"],
+                query=single_q,
                 evidence_map=evidence_map,
                 five4_turns=view.turns,
                 now=slot["now"],
                 domain=self.domain,
                 live_auth_checker=_live_auth,
                 profile=profile,
-                external_rank_scores=ext_scores or None,
+                precomputed_vec_scores=vec_scores,
+                external_rank_scores=ext_scores,
             )
 
         view.check(self.authorize)
