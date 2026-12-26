@@ -4,12 +4,14 @@ Zero monkey-patching, zero `sys.modules` hot-swapping, zero reverse dependency f
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime, time, timezone, tzinfo
 import math
 import os
+import re
 from typing import Any, Iterable, Mapping, Sequence
 
 from .contracts import LiveAuthChecker, PipelineProfile, RenderReceipt
+from .l0_auth import parse_iso_timestamp
 from .pipeline import StenoV3Pipeline
 from .due_runtime import DueRequest
 
@@ -217,12 +219,32 @@ def _first_present(primary: Mapping[str, Any], secondary: Mapping[str, Any], *ke
     return None
 
 
+_PATH_DAY = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
+
+
+def _path_stamp(path: str, zone: tzinfo) -> str | None:
+    """Same calendar pattern as v12; retain future dates so L0 can reject them."""
+    match = _PATH_DAY.search(path)
+    if match:
+        try:
+            return datetime.combine(date.fromisoformat(match[0]), time.min, tzinfo=zone).isoformat()
+        except ValueError:
+            pass
+    return None
+
+
+def _calendar_zone(now: datetime | str | None, request: DueRequest | None) -> tzinfo:
+    clock = request.now if request else parse_iso_timestamp(now)
+    return clock.tzinfo if clock and clock.tzinfo else timezone.utc
+
+
 def evidence_map_to_records(
     evidence_map: Mapping[str, Any],
     *,
     five4_turns: Sequence[Mapping[str, Any]] = (),
     neighbor_ids: Iterable[str] = (),
     recent_ids: Iterable[str] = (),
+    calendar_zone: tzinfo = timezone.utc,
 ) -> list[dict[str, Any]]:
     """Convert ReMe projection `Evidence` objects and optional Five4 turns into L0 raw_records."""
     nbr_set = set(neighbor_ids)
@@ -251,7 +273,23 @@ def evidence_map_to_records(
             ts = first_time.isoformat()
         elif ts is None and isinstance(last_time, datetime):
             ts = last_time.isoformat()
-        known_at = last_time.isoformat() if isinstance(last_time, datetime) else None
+        known_at = _first_present(meta, source, "known_at")
+        if isinstance(known_at, date):
+            known_at = known_at.isoformat()
+        if isinstance(last_time, datetime):
+            # An earlier declaration cannot override a later physical observation.
+            declared = parse_iso_timestamp(known_at)
+            if known_at is None or (declared and declared < parse_iso_timestamp(last_time)):
+                known_at = last_time.isoformat()
+
+        path_date = False
+        if ts is None:
+            ts = _first_present(meta, source, "timestamp", "known_at")
+            if isinstance(ts, date):
+                ts = ts.isoformat()
+            if ts is None and path.lower().endswith(".md"):
+                ts = _path_stamp(path, calendar_zone)
+                path_date = ts is not None
 
         raw_text = "\n".join(p for p in raw_parts if p).strip()
         if not raw_text:
@@ -265,13 +303,17 @@ def evidence_map_to_records(
         )
         entity_keys = _coerce_str_tuple(
             meta.get("entity_keys"),
+            meta.get("entities"),
             source.get("entity_keys"),
+            source.get("entities"),
         )
 
         extra: dict[str, Any] = {
             "is_neighbor": str(eid) in nbr_set,
             "is_recent": str(eid) in rec_set,
         }
+        if path_date:
+            extra["_path_date"] = True
         # Unsigned notes are usable as evidence but are not attributed user quotes.
         if path.lower().endswith(".md") and all(isinstance(u, Mapping) and u.get("speaker") is None for u in utts):
             extra["_note_body"] = True
@@ -315,6 +357,9 @@ def evidence_map_to_records(
             "supersedes_ids": supersedes_ids,
             "extra": extra,
         }
+        for flag in ("revoked", "_REVOKED", "secret", "_SECRET"):
+            if meta.get(flag) is True or source.get(flag) is True:
+                rec[flag] = True
         if five4_op is not None:
             rec["five4_op"] = five4_op
         if five4_item is not None:
@@ -401,6 +446,7 @@ def run_reme_with_steno_v3(
         five4_turns=five4_turns,
         neighbor_ids=neighbor_ids,
         recent_ids=recent_ids,
+        calendar_zone=_calendar_zone(now, due_request),
     )
     return StenoV3Pipeline(profile=profile, due_request=due_request).run(
         query=query,
@@ -449,6 +495,7 @@ def run_reme_multi_with_steno_v3(
         five4_turns=five4_turns,
         neighbor_ids=neighbor_ids,
         recent_ids=recent_ids,
+        calendar_zone=_calendar_zone(now, due_request),
     )
     eff_profile = profile
     if eff_profile is None:

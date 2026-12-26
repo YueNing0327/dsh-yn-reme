@@ -63,15 +63,18 @@ def resolve_reliable_session(record: Mapping[str, Any]) -> str | None:
     return None
 
 
-def parse_iso_timestamp(value: Any) -> datetime | None:
+def parse_iso_timestamp(value: Any, *, strict: bool = False) -> datetime | None:
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, datetime):
         return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
     if isinstance(value, (int, float)):
         # Epoch ms or seconds
-        sec = float(value) / 1000.0 if abs(float(value)) > 1e11 else float(value)
-        return datetime.fromtimestamp(sec, tz=timezone.utc)
+        try:
+            sec = float(value) / 1000.0 if abs(float(value)) > 1e11 else float(value)
+            return datetime.fromtimestamp(sec, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
     if isinstance(value, str):
         s = value.strip()
         if not s:
@@ -82,7 +85,9 @@ def parse_iso_timestamp(value: Any) -> datetime | None:
             dt = datetime.fromisoformat(s)
             return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
         except ValueError:
-            # Date-only YYYY-MM-DD
+            if strict:
+                return None
+            # Legacy timestamps may include a non-ISO suffix after YYYY-MM-DD.
             if len(s) >= 10:
                 try:
                     dt = datetime.fromisoformat(s[:10])
@@ -169,14 +174,21 @@ def build_authorized_view(
             raw_ts_obj = rec.get("time")
         if raw_ts_obj is None:
             raw_ts_obj = rec.get("spoken_at")
-        ts_dt = parse_iso_timestamp(raw_ts_obj)
+        markdown = path.lower().endswith(".md")
+        ts_dt = parse_iso_timestamp(raw_ts_obj, strict=markdown)
+        if markdown and raw_ts_obj is not None and ts_dt is None:
+            rejected[rid] = "invalid_timestamp"
+            continue
         if ts_dt is not None and ts_dt > now_dt:
             rejected[rid] = "future_timestamp"
             continue
         ts_raw = _clean_nonempty_str(raw_ts_obj) or (ts_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if ts_dt is not None else None)
 
         raw_known_obj = rec.get("known_at")
-        known_dt = parse_iso_timestamp(raw_known_obj)
+        known_dt = parse_iso_timestamp(raw_known_obj, strict=markdown)
+        if markdown and raw_known_obj is not None and known_dt is None:
+            rejected[rid] = "invalid_known_at"
+            continue
         if known_dt is not None and known_dt > now_dt:
             rejected[rid] = "future_known_at"
             continue

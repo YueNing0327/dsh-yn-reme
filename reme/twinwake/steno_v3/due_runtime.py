@@ -34,9 +34,10 @@ def daily_date(path: str, daily_dir: str) -> date | None:
 def _row(rec: AuthorizedRecord, now: datetime, daily_dir: str):
     if rec.is_daily_index or rec.extra.get("_uncertain_timestamp"):
         return None
-    if rec.timestamp:
+    path_date = rec.extra.get("_path_date")
+    if rec.timestamp and not path_date:
         # A multi-instant transcript does not prove when an individual utterance occurred.
-        if rec.known_at and rec.known_at != rec.timestamp:
+        if rec.known_at and rec.known_at != rec.timestamp and not rec.extra.get("_note_body"):
             return None
         try:
             stamp = datetime.fromisoformat(rec.timestamp)
@@ -56,7 +57,7 @@ def _row(rec: AuthorizedRecord, now: datetime, daily_dir: str):
         id=rec.record_id,
         timestamp=stamp.isoformat(),
         turn=rec.turn or rec.start_line,
-        date_only=not rec.timestamp,
+        date_only=not rec.timestamp or bool(path_date),
         user=rec.user_text,
         assistant=rec.assistant_text,
         text=rec.raw_text,
@@ -91,6 +92,8 @@ class DueSnapshotCache:
                     r.turn,
                     r.start_line,
                     r.extra.get("_uncertain_timestamp"),
+                    r.extra.get("_path_date"),
+                    r.extra.get("_note_body"),
                     r.supersedes_ids,
                     r.extra.get("five4_target"),
                     r.extra.get("five4_op"),

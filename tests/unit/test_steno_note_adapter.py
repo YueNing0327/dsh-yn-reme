@@ -50,3 +50,52 @@ def test_note_claims_are_not_assistant_claims(role):
     assert ("Potential Self-Contradiction" in receipt.text) is (role is None)
     if role is None:
         assert receipt.text.count(first) == receipt.text.count(second) == 2
+
+def test_note_time_entities_and_session():
+    times = dict(timestamp="2026-04-18T09:00:00Z", known_at="2026-04-19T07:00:00Z")
+    note = _note("daily/2026-04-17/a.md", entities=["A", "B"], entity_keys=["C", "A"], session_id="s1", **times)
+    (record,) = _view(note=note).records
+    assert record.timestamp == times["timestamp"] and record.known_at == times["known_at"]
+    assert record.session_id == "s1" and record.entity_keys == ("C", "A", "B")
+    assert _view(note=_note(known_at=NOW)).records[0].timestamp == NOW.isoformat()
+    assert _view(note=_note("digest/2026-04-17-a.md")).records[0].timestamp == "2026-04-17T00:00:00+00:00"
+    assert _view(note=_note("daily/2026-02-30.md")).records[0].timestamp is None
+
+
+def test_l0_filters_metadata_and_future_path_dates():
+    rejected = _view(
+        a=_note(revoked=True),
+        b=_note(secret=True),
+        c=_note(_REVOKED=True, revoked=False),
+        d=_note(_SECRET=True, secret=False),
+        e=_note(timestamp="2026-04-17", known_at="2026-04-20T14:00:00Z"),
+        f=_note("daily/2026-04-21/note.md"),
+        g=_note(timestamp=NOW, known_at="2026-04-20T14:00:00-bad-offset"),
+        h=_note(timestamp=10**200),
+    )
+    assert not rejected.records
+    assert rejected.rejected_by_l0 == {
+        "a": "revoked",
+        "b": "secret_blocked",
+        "c": "revoked",
+        "d": "secret_blocked",
+        "e": "future_known_at",
+        "f": "future_timestamp",
+        "g": "invalid_known_at",
+        "h": "invalid_timestamp",
+    }
+
+
+def test_path_day_preserves_local_midnight_and_no_synthetic_countdown():
+    from reme.twinwake.steno_v3.due_runtime import DueRequest, DueSnapshotCache
+
+    now = datetime.fromisoformat("2026-04-20T00:30:00+08:00")
+    evidence = {
+        "timer": _note("daily/2026-04-20/t.md", "提醒我30分钟后给花浇水。"),
+        "past": _note("daily/2026-04-19/p.md", "提醒我明天交房租。"),
+        "other": _note("digest/2026-04-19.md", "提醒我明天交电费。"),
+    }
+    req = DueRequest(DueSnapshotCache(), now, "daily")
+    result = run_reme_with_steno_v3(query="hello", evidence_map=evidence, now=now, due_request=req)
+    assert result.trace.l0_admitted == 3
+    assert req.hits == {"past"}
