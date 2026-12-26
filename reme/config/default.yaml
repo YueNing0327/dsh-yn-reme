@@ -525,7 +525,7 @@ jobs:
           type: array
           items:
             type: string
-          description: "Optional supplementary queries for Steno v3; query remains the primary query."
+          description: "For Steno v3 multi-query search, repeat query as the first entry, followed by one or more subqueries."
         limit:
           type: integer
           description: "max results"
