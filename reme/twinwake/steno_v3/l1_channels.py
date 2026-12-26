@@ -10,9 +10,11 @@ All channels consume ONLY L0 `AuthorizedView` (never touch raw disk or bypass au
 """
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
+from hashlib import blake2b
 import math
 import re
+import threading
 from typing import Mapping, Sequence
 
 from .contracts import (
@@ -93,8 +95,99 @@ def cosine_sim(a: Sequence[float] | None, b: Sequence[float] | None) -> float:
     return max(0.0, min(1.0, val))
 
 
+_BM25F_TOKENIZER_CONFIG_ID = "bilingual_v1_u1.85_e0.90_a0.72_acap900"
+_BM25F_DOC_CACHE_MAXSIZE = 32768
+_BM25F_DOC_CACHE_LOCK = threading.Lock()
+# Key: (tokenizer_config_id, record_id, source_version, fields_blake2b)
+# Value: (weighted_tf_map, weighted_len)
+_BM25F_DOC_CACHE: OrderedDict[tuple[str, str, str, str], tuple[dict[str, float], float]] = OrderedDict()
+_BM25F_DOC_CACHE_STATS: dict[str, int] = {"hits": 0, "misses": 0, "evictions": 0}
+
+
+def clear_bm25f_doc_cache() -> None:
+    """Clear the L1 BM25F per-document term-frequency LRU cache."""
+    with _BM25F_DOC_CACHE_LOCK:
+        _BM25F_DOC_CACHE.clear()
+        _BM25F_DOC_CACHE_STATS["hits"] = 0
+        _BM25F_DOC_CACHE_STATS["misses"] = 0
+        _BM25F_DOC_CACHE_STATS["evictions"] = 0
+
+
+def get_bm25f_doc_cache_stats() -> dict[str, int]:
+    """Return L1 BM25F per-document TF LRU cache size, capacity, hit/miss/eviction counters."""
+    with _BM25F_DOC_CACHE_LOCK:
+        return {
+            "size": len(_BM25F_DOC_CACHE),
+            "maxsize": _BM25F_DOC_CACHE_MAXSIZE,
+            "hits": _BM25F_DOC_CACHE_STATS["hits"],
+            "misses": _BM25F_DOC_CACHE_STATS["misses"],
+            "evictions": _BM25F_DOC_CACHE_STATS["evictions"],
+        }
+
+
+def _bm25f_doc_cache_key(rec: AuthorizedRecord, u_text: str, e_text: str, a_text: str) -> tuple[str, str, str, str]:
+    h = blake2b(digest_size=12)
+    h.update(u_text.encode("utf-8", errors="replace"))
+    h.update(b"\x1f")
+    h.update(e_text.encode("utf-8", errors="replace"))
+    h.update(b"\x1f")
+    h.update(a_text.encode("utf-8", errors="replace"))
+    return (_BM25F_TOKENIZER_CONFIG_ID, rec.record_id, rec.source_version, h.hexdigest())
+
+
+def _get_or_build_doc_bm25f_entry(rec: AuthorizedRecord) -> tuple[dict[str, float], float]:
+    u_text = rec.user_text or rec.raw_text
+    e_text = " ".join(rec.entity_keys) if rec.entity_keys else ""
+    a_text = rec.assistant_text[:900] if rec.assistant_text else ""
+    key = _bm25f_doc_cache_key(rec, u_text, e_text, a_text)
+
+    with _BM25F_DOC_CACHE_LOCK:
+        cached = _BM25F_DOC_CACHE.get(key)
+        if cached is not None:
+            _BM25F_DOC_CACHE.move_to_end(key)
+            _BM25F_DOC_CACHE_STATS["hits"] += 1
+            return cached
+
+    u_toks = bilingual_tokens(u_text) if u_text else []
+    e_toks = bilingual_tokens(e_text) if e_text else []
+    a_toks = bilingual_tokens(a_text) if a_text else []
+
+    u_tf: dict[str, int] = defaultdict(int)
+    for t in u_toks:
+        u_tf[t] += 1
+    e_tf: dict[str, int] = defaultdict(int)
+    for t in e_toks:
+        e_tf[t] += 1
+    a_tf: dict[str, int] = defaultdict(int)
+    for t in a_toks:
+        a_tf[t] += 1
+
+    all_terms = set(u_tf) | set(e_tf) | set(a_tf)
+    weighted_tf: dict[str, float] = {
+        t: 1.85 * u_tf.get(t, 0) + 0.90 * e_tf.get(t, 0) + 0.72 * a_tf.get(t, 0)
+        for t in all_terms
+    }
+    w_len = 1.85 * len(u_toks) + 0.90 * len(e_toks) + 0.72 * len(a_toks) + 1.0
+    entry = (weighted_tf, w_len)
+
+    with _BM25F_DOC_CACHE_LOCK:
+        _BM25F_DOC_CACHE_STATS["misses"] += 1
+        _BM25F_DOC_CACHE[key] = entry
+        _BM25F_DOC_CACHE.move_to_end(key)
+        while len(_BM25F_DOC_CACHE) > _BM25F_DOC_CACHE_MAXSIZE:
+            _BM25F_DOC_CACHE.popitem(last=False)
+            _BM25F_DOC_CACHE_STATS["evictions"] += 1
+
+    return entry
+
+
 def _bm25f_scores(query: str, records: Sequence[AuthorizedRecord]) -> list[float]:
-    """Field-weighted BM25F (user=1.85, entity/header=0.90, assistant=0.72), zero position bias."""
+    """Field-weighted BM25F (user=1.85, entity/header=0.90, assistant=0.72), zero position bias.
+
+    Reuses per-document field TFs keyed by `(tokenizer_config, record_id, source_version, content_digest)`
+    while always computing global corpus statistics (`n_docs`, `df`, `avg_len`, `idf`) strictly over
+    the current visible `records`.
+    """
     q_tokens = bilingual_tokens(query)
     if not q_tokens or not records:
         return [0.0] * len(records)
@@ -102,47 +195,31 @@ def _bm25f_scores(query: str, records: Sequence[AuthorizedRecord]) -> list[float
     q_set = set(q_tokens)
     n_docs = len(records)
     df: dict[str, int] = defaultdict(int)
-    doc_fields: list[tuple[dict[str, int], dict[str, int], dict[str, int], float]] = []
+    doc_entries: list[tuple[dict[str, float], float]] = []
 
     total_len = 0.0
     for rec in records:
-        u_toks = bilingual_tokens(rec.user_text or rec.raw_text)
-        e_toks = bilingual_tokens(" ".join(rec.entity_keys))
-        a_toks = bilingual_tokens(rec.assistant_text[:900]) if rec.assistant_text else []
-
-        u_tf: dict[str, int] = defaultdict(int)
-        for t in u_toks:
-            u_tf[t] += 1
-        e_tf: dict[str, int] = defaultdict(int)
-        for t in e_toks:
-            e_tf[t] += 1
-        a_tf: dict[str, int] = defaultdict(int)
-        for t in a_toks:
-            a_tf[t] += 1
-
-        seen = set(u_tf) | set(e_tf) | set(a_tf)
-        for t in seen:
-            if t in q_set:
+        weighted_tf, w_len = _get_or_build_doc_bm25f_entry(rec)
+        for t in q_set:
+            if t in weighted_tf:
                 df[t] += 1
-
-        w_len = 1.85 * len(u_toks) + 0.90 * len(e_toks) + 0.72 * len(a_toks) + 1.0
         total_len += w_len
-        doc_fields.append((u_tf, e_tf, a_tf, w_len))
+        doc_entries.append((weighted_tf, w_len))
 
     avg_len = max(1.0, total_len / n_docs)
     k1 = 1.2
     b = 0.75
     scores: list[float] = []
-    for u_tf, e_tf, a_tf, w_len in doc_fields:
+    for weighted_tf, w_len in doc_entries:
         s = 0.0
         for t in q_tokens:
             f_df = df.get(t, 0)
             if f_df <= 0:
                 continue
-            idf = math.log(1.0 + (n_docs - f_df + 0.5) / (f_df + 0.5))
-            tf = 1.85 * u_tf.get(t, 0) + 0.90 * e_tf.get(t, 0) + 0.72 * a_tf.get(t, 0)
+            tf = weighted_tf.get(t, 0.0)
             if tf <= 0.0:
                 continue
+            idf = math.log(1.0 + (n_docs - f_df + 0.5) / (f_df + 0.5))
             denom = tf + k1 * (1.0 - b + b * (w_len / avg_len))
             s += idf * (tf * (k1 + 1.0)) / denom
         scores.append(s)
@@ -192,8 +269,11 @@ def build_dialogue_channel(
     if precomputed_vec_scores is not None:
         vec = [float(precomputed_vec_scores.get(r.record_id, 0.0)) for r in records]
     else:
+        has_q_emb = query_embedding is not None and len(query_embedding) > 0
         vec = [
-            cosine_sim(query_embedding, r.embedding) if (query_embedding and r.embedding) else 0.0
+            cosine_sim(query_embedding, r.embedding)
+            if (has_q_emb and r.embedding is not None and len(r.embedding) > 0)
+            else 0.0
             for r in records
         ]
 

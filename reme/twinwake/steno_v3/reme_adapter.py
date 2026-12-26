@@ -147,9 +147,25 @@ def score_evidence_with_r4(
     }
 
 
-def _coerce_embedding(raw: Any) -> tuple[float, ...] | None:
+try:
+    import numpy as _np  # type: ignore
+except Exception:  # pragma: no cover
+    _np = None
+
+
+def _coerce_embedding(raw: Any) -> Any:
     if raw is None:
         return None
+    if _np is not None and isinstance(raw, _np.ndarray):
+        if raw.ndim != 1 or raw.shape[0] == 0 or raw.dtype.kind not in ("i", "u", "f"):
+            return None
+        if not bool(_np.all(_np.isfinite(raw))):
+            return None
+        if raw.dtype == _np.float32 and not raw.flags.writeable:
+            return raw
+        arr = _np.array(raw, dtype=_np.float32, copy=True)
+        arr.setflags(write=False)
+        return arr
     tolist = getattr(raw, "tolist", None)
     if callable(tolist):
         raw = tolist()
@@ -213,17 +229,17 @@ def evidence_map_to_records(
     records: list[dict[str, Any]] = []
 
     for eid, ev in evidence_map.items():
-        source = getattr(ev, "source", None) or {}
-        if not isinstance(source, Mapping):
+        source = getattr(ev, "source", None)
+        if not isinstance(source, dict) and not isinstance(source, Mapping):
             source = {}
         chunk = getattr(ev, "chunk", None)
         utts = source.get("utterances") or ()
-        user_parts = [u.get("text", "") for u in utts if isinstance(u, Mapping) and u.get("speaker") == "user"]
-        asst_parts = [u.get("text", "") for u in utts if isinstance(u, Mapping) and u.get("speaker") == "assistant"]
-        raw_parts = [u.get("text", "") for u in utts if isinstance(u, Mapping) and u.get("text")]
+        user_parts = [u.get("text", "") for u in utts if (isinstance(u, dict) or isinstance(u, Mapping)) and u.get("speaker") == "user"]
+        asst_parts = [u.get("text", "") for u in utts if (isinstance(u, dict) or isinstance(u, Mapping)) and u.get("speaker") == "assistant"]
+        raw_parts = [u.get("text", "") for u in utts if (isinstance(u, dict) or isinstance(u, Mapping)) and u.get("text")]
 
         meta = getattr(chunk, "metadata", None) if chunk is not None else {}
-        if not isinstance(meta, Mapping):
+        if not isinstance(meta, dict) and not isinstance(meta, Mapping):
             meta = {}
 
         first_time = getattr(ev, "first_time", None)

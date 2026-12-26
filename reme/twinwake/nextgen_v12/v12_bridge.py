@@ -54,8 +54,23 @@ class _CachedV12Snapshot:
     has_clamped_time: bool
 
 
+@dataclass
+class _InFlightV12Build:
+    event: threading.Event
+    snapshot: _CachedV12Snapshot | None = None
+    error: BaseException | None = None
+
+
 _V12_SNAPSHOT_CACHE: OrderedDict[tuple[Any, ...], _CachedV12Snapshot] = OrderedDict()
-_V12_SNAPSHOT_CACHE_STATS: dict[str, int] = {"hits": 0, "misses": 0, "evictions": 0}
+_V12_SNAPSHOT_INFLIGHT: dict[tuple[Any, ...], _InFlightV12Build] = {}
+_V12_SNAPSHOT_CACHE_EPOCH: int = 0
+_V12_SNAPSHOT_CACHE_STATS: dict[str, int] = {"hits": 0, "misses": 0, "evictions": 0, "coalesced": 0}
+_VEC_DIGEST_CACHE_MAXSIZE = 32768
+_VEC_DIGEST_CACHE_LOCK = threading.Lock()
+# Maps id(readonly_ndarray) -> (ndarray_ref, 16-byte blake2b digest).
+# Holding ndarray_ref inside the bounded LRU guarantees id() cannot be reused while cached,
+# and only writeable==False ndarrays are eligible so in-place mutation is physically impossible.
+_READONLY_VEC_DIGEST_CACHE: OrderedDict[int, tuple[Any, bytes]] = OrderedDict()
 
 
 def get_v12_adapter() -> ReMeTwinWakeV12Adapter:
@@ -69,11 +84,14 @@ def get_v12_adapter() -> ReMeTwinWakeV12Adapter:
 
 def clear_v12_snapshot_cache() -> None:
     """Clear the process-wide V12 index snapshot LRU cache."""
+    global _V12_SNAPSHOT_CACHE_EPOCH
     with _SNAPSHOT_CACHE_LOCK:
+        _V12_SNAPSHOT_CACHE_EPOCH += 1
         _V12_SNAPSHOT_CACHE.clear()
         _V12_SNAPSHOT_CACHE_STATS["hits"] = 0
         _V12_SNAPSHOT_CACHE_STATS["misses"] = 0
         _V12_SNAPSHOT_CACHE_STATS["evictions"] = 0
+        _V12_SNAPSHOT_CACHE_STATS["coalesced"] = 0
 
 
 def get_v12_snapshot_cache_stats() -> dict[str, int]:
@@ -85,6 +103,7 @@ def get_v12_snapshot_cache_stats() -> dict[str, int]:
             "hits": _V12_SNAPSHOT_CACHE_STATS["hits"],
             "misses": _V12_SNAPSHOT_CACHE_STATS["misses"],
             "evictions": _V12_SNAPSHOT_CACHE_STATS["evictions"],
+            "coalesced": _V12_SNAPSHOT_CACHE_STATS["coalesced"],
         }
 
 
@@ -172,6 +191,28 @@ def _hash_embedding(hasher: Any, raw: Any) -> None:
         hasher.update(b"\x00N")
         return
     if _HAS_NUMPY and isinstance(raw, np.ndarray):
+        if not raw.flags.writeable:
+            key = id(raw)
+            with _VEC_DIGEST_CACHE_LOCK:
+                cached = _READONLY_VEC_DIGEST_CACHE.get(key)
+                if cached is not None and cached[0] is raw:
+                    _READONLY_VEC_DIGEST_CACHE.move_to_end(key)
+                    hasher.update(cached[1])
+                    return
+            eh = blake2b(digest_size=16)
+            eh.update(b"\x00A")
+            eh.update(raw.dtype.str.encode("ascii"))
+            eh.update(f":{raw.shape}:".encode("ascii"))
+            arr = raw if raw.flags.c_contiguous else np.ascontiguousarray(raw)
+            eh.update(memoryview(arr))
+            dig = b"\x00H" + eh.digest()
+            with _VEC_DIGEST_CACHE_LOCK:
+                _READONLY_VEC_DIGEST_CACHE[key] = (raw, dig)
+                _READONLY_VEC_DIGEST_CACHE.move_to_end(key)
+                while len(_READONLY_VEC_DIGEST_CACHE) > _VEC_DIGEST_CACHE_MAXSIZE:
+                    _READONLY_VEC_DIGEST_CACHE.popitem(last=False)
+            hasher.update(dig)
+            return
         hasher.update(b"\x00A")
         hasher.update(raw.dtype.str.encode("ascii"))
         hasher.update(f":{raw.shape}:".encode("ascii"))
@@ -425,32 +466,16 @@ def _project_evidence_for_snapshot(
     return turns, turn_vecs, eff_q_vec, tid_to_cid, cid_to_tid, now_str, has_clamped_time
 
 
-def _get_or_build_v12_snapshot(
+def _snapshot_time_ok(cached: _CachedV12Snapshot, now_utc: datetime, now_str: str) -> bool:
+    return now_str == cached.built_now_str if cached.has_clamped_time else now_utc >= cached.built_now_utc
+
+
+def _build_v12_snapshot_uncached(
     evidence: Mapping[str, Any],
     *,
-    now: datetime,
-    q_vec: Any,
-) -> tuple[_CachedV12Snapshot, list[float] | None, str, bool]:
-    now_utc = _to_utc(now)
-    now_str = _format_utc_iso(now_utc)
-    clean_q_vec = _coerce_finite_vec(q_vec)
-    q_dim = len(clean_q_vec) if clean_q_vec is not None else None
-    cache_key = _compute_evidence_snapshot_key(evidence, now_utc=now_utc, q_dim=q_dim)
-
-    with _SNAPSHOT_CACHE_LOCK:
-        cached = _V12_SNAPSHOT_CACHE.get(cache_key)
-        if cached is not None:
-            time_ok = (
-                now_str == cached.built_now_str
-                if cached.has_clamped_time
-                else now_utc >= cached.built_now_utc
-            )
-            if time_ok:
-                _V12_SNAPSHOT_CACHE.move_to_end(cache_key)
-                _V12_SNAPSHOT_CACHE_STATS["hits"] += 1
-                eff_q_vec = clean_q_vec if cached.has_dense_vecs else None
-                return cached, eff_q_vec, now_str, True
-
+    now_utc: datetime,
+    clean_q_vec: list[float] | None,
+) -> tuple[_CachedV12Snapshot, list[float] | None]:
     turns, turn_vecs, eff_q_vec, tid_to_cid, cid_to_tid, built_now_str, has_clamped_time = (
         _project_evidence_for_snapshot(
             evidence,
@@ -473,16 +498,91 @@ def _get_or_build_v12_snapshot(
         built_now_str=built_now_str,
         has_clamped_time=has_clamped_time,
     )
+    return snapshot, eff_q_vec
 
-    with _SNAPSHOT_CACHE_LOCK:
-        _V12_SNAPSHOT_CACHE_STATS["misses"] += 1
-        _V12_SNAPSHOT_CACHE[cache_key] = snapshot
-        _V12_SNAPSHOT_CACHE.move_to_end(cache_key)
-        while len(_V12_SNAPSHOT_CACHE) > _SNAPSHOT_CACHE_MAXSIZE:
-            _V12_SNAPSHOT_CACHE.popitem(last=False)
-            _V12_SNAPSHOT_CACHE_STATS["evictions"] += 1
 
-    return snapshot, eff_q_vec, now_str, False
+def _get_or_build_v12_snapshot(
+    evidence: Mapping[str, Any],
+    *,
+    now: datetime,
+    q_vec: Any,
+) -> tuple[_CachedV12Snapshot, list[float] | None, str, bool]:
+    now_utc = _to_utc(now)
+    now_str = _format_utc_iso(now_utc)
+    clean_q_vec = _coerce_finite_vec(q_vec)
+    q_dim = len(clean_q_vec) if clean_q_vec is not None else None
+    cache_key = _compute_evidence_snapshot_key(evidence, now_utc=now_utc, q_dim=q_dim)
+
+    # Singleflight per cache_key: different snapshots never block each other,
+    # concurrent identical-snapshot misses share one build, and failures/cancellations
+    # always clean up and wake waiters so callers can safely retry without deadlocks.
+    waited_once = False
+    while True:
+        inflight: _InFlightV12Build | None = None
+        is_builder = False
+        build_epoch = 0
+        with _SNAPSHOT_CACHE_LOCK:
+            cached = _V12_SNAPSHOT_CACHE.get(cache_key)
+            if cached is not None and _snapshot_time_ok(cached, now_utc, now_str):
+                _V12_SNAPSHOT_CACHE.move_to_end(cache_key)
+                _V12_SNAPSHOT_CACHE_STATS["hits"] += 1
+                eff_q_vec = clean_q_vec if cached.has_dense_vecs else None
+                return cached, eff_q_vec, now_str, True
+
+            existing_inflight = _V12_SNAPSHOT_INFLIGHT.get(cache_key)
+            if existing_inflight is not None and not waited_once:
+                inflight = existing_inflight
+            else:
+                build_epoch = _V12_SNAPSHOT_CACHE_EPOCH
+                if existing_inflight is None:
+                    inflight = _InFlightV12Build(event=threading.Event())
+                    _V12_SNAPSHOT_INFLIGHT[cache_key] = inflight
+                is_builder = True
+
+        if not is_builder and inflight is not None:
+            waited_once = True
+            inflight.event.wait()
+            snap = inflight.snapshot
+            if snap is not None and _snapshot_time_ok(snap, now_utc, now_str):
+                with _SNAPSHOT_CACHE_LOCK:
+                    if _V12_SNAPSHOT_CACHE.get(cache_key) is snap:
+                        _V12_SNAPSHOT_CACHE.move_to_end(cache_key)
+                    _V12_SNAPSHOT_CACHE_STATS["hits"] += 1
+                    _V12_SNAPSHOT_CACHE_STATS["coalesced"] += 1
+                eff_q_vec = clean_q_vec if snap.has_dense_vecs else None
+                return snap, eff_q_vec, now_str, True
+            # Builder failed, was cancelled, or produced a timestamp-incompatible snapshot:
+            # fall through and attempt a clean build on the next iteration.
+            continue
+
+        try:
+            snapshot, eff_q_vec = _build_v12_snapshot_uncached(
+                evidence,
+                now_utc=now_utc,
+                clean_q_vec=clean_q_vec,
+            )
+        except BaseException as exc:
+            if inflight is not None:
+                inflight.error = exc
+            raise
+        else:
+            with _SNAPSHOT_CACHE_LOCK:
+                _V12_SNAPSHOT_CACHE_STATS["misses"] += 1
+                if _V12_SNAPSHOT_CACHE_EPOCH == build_epoch:
+                    _V12_SNAPSHOT_CACHE[cache_key] = snapshot
+                    _V12_SNAPSHOT_CACHE.move_to_end(cache_key)
+                    while len(_V12_SNAPSHOT_CACHE) > _SNAPSHOT_CACHE_MAXSIZE:
+                        _V12_SNAPSHOT_CACHE.popitem(last=False)
+                        _V12_SNAPSHOT_CACHE_STATS["evictions"] += 1
+            if inflight is not None:
+                inflight.snapshot = snapshot
+            return snapshot, eff_q_vec, now_str, False
+        finally:
+            if inflight is not None:
+                with _SNAPSHOT_CACHE_LOCK:
+                    if _V12_SNAPSHOT_INFLIGHT.get(cache_key) is inflight:
+                        _V12_SNAPSHOT_INFLIGHT.pop(cache_key, None)
+                inflight.event.set()
 
 
 def _make_trace(

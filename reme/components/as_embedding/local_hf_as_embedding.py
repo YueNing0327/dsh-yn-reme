@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import os
 from pathlib import Path
+import threading
 from typing import Any
 
 from .base_as_embedding import BaseAsEmbedding
@@ -47,6 +48,8 @@ class LocalHFAsEmbedding(BaseAsEmbedding):
         self._tokenizer: Any = None
         self._hf_model: Any = None
         self._device: str = "cpu"
+        self._model_lock = threading.Lock()
+        self._encode_lock = threading.Lock()
 
     @property
     def model_name(self) -> str:
@@ -172,46 +175,51 @@ class LocalHFAsEmbedding(BaseAsEmbedding):
     def _ensure_model(self) -> None:
         if self._hf_model is not None and self._tokenizer is not None:
             return
-        try:
-            import torch
-            from transformers import AutoModel, AutoTokenizer
-        except ImportError as exc:
-            raise ImportError(
-                "LocalHFAsEmbedding requires optional packages `torch` and `transformers`. "
-                "Install them in the Steno virtualenv or configure an OpenAI/Ollama embedding endpoint."
-            ) from exc
+        with self._model_lock:
+            if self._hf_model is not None and self._tokenizer is not None:
+                return
+            try:
+                import torch
+                from transformers import AutoModel, AutoTokenizer
+            except ImportError as exc:
+                raise ImportError(
+                    "LocalHFAsEmbedding requires optional packages `torch` and `transformers`. "
+                    "Install them in the Steno virtualenv or configure an OpenAI/Ollama embedding endpoint."
+                ) from exc
 
-        local_only = bool(self.kwargs.get("local_files_only", False))
-        model_id, cache_dir = self._resolve_model_source(local_only=local_only)
-        device = str(self.kwargs.get("device") or ("cuda" if torch.cuda.is_available() else "cpu"))
-        dtype = torch.bfloat16 if (device.startswith("cuda") and torch.cuda.is_bf16_supported()) else torch.float32
+            local_only = bool(self.kwargs.get("local_files_only", False))
+            model_id, cache_dir = self._resolve_model_source(local_only=local_only)
+            device = str(self.kwargs.get("device") or ("cuda" if torch.cuda.is_available() else "cpu"))
+            dtype = torch.bfloat16 if (device.startswith("cuda") and torch.cuda.is_bf16_supported()) else torch.float32
 
-        self._tokenizer = AutoTokenizer.from_pretrained(
-            model_id,
-            cache_dir=cache_dir,
-            local_files_only=local_only,
-            padding_side="left",
-        )
-        self._tokenizer.padding_side = "left"
-        if self._tokenizer.pad_token is None:
-            self._tokenizer.pad_token = self._tokenizer.eos_token
-
-        try:
-            self._hf_model = AutoModel.from_pretrained(
+            tokenizer = AutoTokenizer.from_pretrained(
                 model_id,
                 cache_dir=cache_dir,
                 local_files_only=local_only,
-                dtype=dtype,
-            ).to(device)
-        except TypeError:
-            self._hf_model = AutoModel.from_pretrained(
-                model_id,
-                cache_dir=cache_dir,
-                local_files_only=local_only,
-                torch_dtype=dtype,
-            ).to(device)
-        self._hf_model.eval()
-        self._device = device
+                padding_side="left",
+            )
+            tokenizer.padding_side = "left"
+            if tokenizer.pad_token is None:
+                tokenizer.pad_token = tokenizer.eos_token
+
+            try:
+                hf_model = AutoModel.from_pretrained(
+                    model_id,
+                    cache_dir=cache_dir,
+                    local_files_only=local_only,
+                    dtype=dtype,
+                ).to(device)
+            except TypeError:
+                hf_model = AutoModel.from_pretrained(
+                    model_id,
+                    cache_dir=cache_dir,
+                    local_files_only=local_only,
+                    torch_dtype=dtype,
+                ).to(device)
+            hf_model.eval()
+            self._tokenizer = tokenizer
+            self._hf_model = hf_model
+            self._device = device
 
     def _encode_sync(self, inputs: list[str], *, is_query: bool = False) -> list[list[float]]:
         self._ensure_model()
@@ -220,29 +228,30 @@ class LocalHFAsEmbedding(BaseAsEmbedding):
 
         max_length = int(self.kwargs.get("max_length", 1024))
         texts = [self.format_input(t, is_query=is_query) for t in inputs]
-        batch = self._tokenizer(
-            texts,
-            padding=True,
-            truncation=True,
-            max_length=max_length,
-            return_tensors="pt",
-        )
-        batch = {k: v.to(self._device) for k, v in batch.items()}
-        with torch.inference_mode():
-            outputs = self._hf_model(**batch)
-            hidden = outputs.last_hidden_state
-            # Last-token pooling (Qwen3-Embedding standard; works with left padding)
-            left_padding = bool(batch["attention_mask"][:, -1].sum() == batch["attention_mask"].shape[0])
-            if left_padding:
-                pooled = hidden[:, -1]
-            else:
-                seq_lens = batch["attention_mask"].sum(dim=1) - 1
-                pooled = hidden[torch.arange(hidden.shape[0], device=hidden.device), seq_lens]
-            dim = self.dimensions
-            if pooled.shape[-1] > dim:
-                pooled = pooled[:, :dim]
-            pooled = F.normalize(pooled.float(), p=2, dim=-1)
-        return pooled.cpu().tolist()
+        with self._encode_lock:
+            batch = self._tokenizer(
+                texts,
+                padding=True,
+                truncation=True,
+                max_length=max_length,
+                return_tensors="pt",
+            )
+            batch = {k: v.to(self._device) for k, v in batch.items()}
+            with torch.inference_mode():
+                outputs = self._hf_model(**batch)
+                hidden = outputs.last_hidden_state
+                # Last-token pooling (Qwen3-Embedding standard; works with left padding)
+                left_padding = bool(batch["attention_mask"][:, -1].sum() == batch["attention_mask"].shape[0])
+                if left_padding:
+                    pooled = hidden[:, -1]
+                else:
+                    seq_lens = batch["attention_mask"].sum(dim=1) - 1
+                    pooled = hidden[torch.arange(hidden.shape[0], device=hidden.device), seq_lens]
+                dim = self.dimensions
+                if pooled.shape[-1] > dim:
+                    pooled = pooled[:, :dim]
+                pooled = F.normalize(pooled.float(), p=2, dim=-1)
+            return pooled.cpu().tolist()
 
     async def __call__(
         self,

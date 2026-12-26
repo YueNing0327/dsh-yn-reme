@@ -265,8 +265,11 @@ class StenoV3Pipeline:
         if precomputed_vec_scores is not None:
             vec_scores = [float(precomputed_vec_scores.get(r.record_id, 0.0)) for r in view.records]
         else:
+            has_q_emb = query_embedding is not None and len(query_embedding) > 0
             vec_scores = [
-                cosine_sim(query_embedding, r.embedding) if (query_embedding and r.embedding) else 0.0
+                cosine_sim(query_embedding, r.embedding)
+                if (has_q_emb and r.embedding is not None and len(r.embedding) > 0)
+                else 0.0
                 for r in view.records
             ]
         supersedes_map, head_map, status_map = build_links_and_status(view.records)
@@ -492,8 +495,11 @@ class StenoV3Pipeline:
             if vec_map_i is not None:
                 vec_i = [float(vec_map_i.get(r.record_id, 0.0)) for r in view.records]
             else:
+                has_emb_i = emb_i is not None and len(emb_i) > 0
                 vec_i = [
-                    cosine_sim(emb_i, r.embedding) if (emb_i and r.embedding) else 0.0
+                    cosine_sim(emb_i, r.embedding)
+                    if (has_emb_i and r.embedding is not None and len(r.embedding) > 0)
+                    else 0.0
                     for r in view.records
                 ]
 

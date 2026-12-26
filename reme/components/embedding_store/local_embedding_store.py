@@ -63,6 +63,7 @@ class LocalEmbeddingStore(BaseEmbeddingStore):
         self._cache: OrderedDict[str, np.ndarray] = OrderedDict()
         self._cache_space: str = ""
         self._cache_space_lock = asyncio.Lock()
+        self._inflight: dict[tuple[str, str], asyncio.Future[np.ndarray | None]] = {}
 
     @property
     def dimensions(self) -> int:
@@ -176,14 +177,14 @@ class LocalEmbeddingStore(BaseEmbeddingStore):
                 misses.append((idx, text, key))
         return results, misses
 
-    async def _fill_misses(
+    async def _fill_misses_direct(
         self,
         misses: list[Miss],
         results: list[np.ndarray | None],
         vector_space_id: str,
         **kwargs,
     ) -> bool:
-        """Fill every miss only while the request remains in one vector space."""
+        """Compute misses directly in serial batches without registering inflight entries."""
         size = self.max_batch_size
         for start in range(0, len(misses), size):
             if vector_space_id != self.vector_space_id or vector_space_id != self._cache_space:
@@ -195,6 +196,101 @@ class LocalEmbeddingStore(BaseEmbeddingStore):
             for idx, key, emb in computed:
                 results[idx] = emb
                 self._cache_put(key, emb)
+        return True
+
+    async def _fill_misses(
+        self,
+        misses: list[Miss],
+        results: list[np.ndarray | None],
+        vector_space_id: str,
+        **kwargs,
+    ) -> bool:
+        """Fill every miss only while the request remains in one vector space.
+
+        Coalesces duplicate texts within the same batch and across concurrent
+        coroutines sharing `(vector_space_id, cache_key)`, while preserving strict
+        query/document cache-key separation (`cache_prefix`).
+        """
+        if not self.enable_cache:
+            return await self._fill_misses_direct(misses, results, vector_space_id, **kwargs)
+
+        loop = asyncio.get_running_loop()
+        owned_misses: list[Miss] = []
+        owned_indices: dict[str, list[int]] = {}
+        owned_futs: dict[str, asyncio.Future[np.ndarray | None]] = {}
+        waited: list[tuple[int, str, str, asyncio.Future[np.ndarray | None]]] = []
+
+        for idx, text, key in misses:
+            # Re-check cache in case a sibling populated it since partition
+            hit = self._cache_get(key)
+            if hit is not None:
+                results[idx] = hit
+                continue
+            if key in owned_indices:
+                owned_indices[key].append(idx)
+                continue
+            inflight_key = (vector_space_id, key)
+            existing_fut = self._inflight.get(inflight_key)
+            if existing_fut is not None and not existing_fut.done():
+                waited.append((idx, text, key, existing_fut))
+                continue
+            fut: asyncio.Future[np.ndarray | None] = loop.create_future()
+            self._inflight[inflight_key] = fut
+            owned_futs[key] = fut
+            owned_indices[key] = [idx]
+            owned_misses.append((idx, text, key))
+
+        stable = True
+        try:
+            size = self.max_batch_size
+            for start in range(0, len(owned_misses), size):
+                if vector_space_id != self.vector_space_id or vector_space_id != self._cache_space:
+                    stable = False
+                    break
+                batch = owned_misses[start : start + size]
+                computed = await self._compute_batch(batch, **kwargs)
+                if vector_space_id != self.vector_space_id or vector_space_id != self._cache_space:
+                    stable = False
+                    break
+                computed_map: dict[str, np.ndarray] = {}
+                for _idx, key, emb in computed:
+                    computed_map[key] = emb
+                    self._cache_put(key, emb)
+                    for r_idx in owned_indices[key]:
+                        results[r_idx] = emb
+                for _idx, _text, key in batch:
+                    fut = owned_futs.pop(key, None)
+                    self._inflight.pop((vector_space_id, key), None)
+                    if fut is not None and not fut.done():
+                        fut.set_result(computed_map.get(key))
+        finally:
+            for key, fut in list(owned_futs.items()):
+                if self._inflight.get((vector_space_id, key)) is fut:
+                    self._inflight.pop((vector_space_id, key), None)
+                if not fut.done():
+                    fut.set_result(None)
+            owned_futs.clear()
+
+        if not stable:
+            return False
+
+        if waited:
+            fallback_misses: list[Miss] = []
+            for idx, text, key, fut in waited:
+                emb = await asyncio.shield(fut)
+                if vector_space_id != self.vector_space_id or vector_space_id != self._cache_space:
+                    return False
+                if emb is not None:
+                    results[idx] = emb
+                else:
+                    hit = self._cache_get(key)
+                    if hit is not None:
+                        results[idx] = hit
+                    else:
+                        fallback_misses.append((idx, text, key))
+            if fallback_misses:
+                return await self._fill_misses_direct(fallback_misses, results, vector_space_id, **kwargs)
+
         return True
 
     async def _compute_batch(self, batch: list[Miss], **kwargs) -> list[tuple[int, str, np.ndarray]]:
@@ -212,6 +308,7 @@ class LocalEmbeddingStore(BaseEmbeddingStore):
             if not self._validate_dim(emb):
                 bad_dims[len(emb)] = bad_dims.get(len(emb), 0) + 1
                 continue
+            emb.setflags(write=False)
             out.append((idx, key, emb))
         if bad_dims:
             details = ", ".join(f"{count} with dim {dim}" for dim, count in sorted(bad_dims.items()))
@@ -443,7 +540,9 @@ class LocalEmbeddingStore(BaseEmbeddingStore):
                         continue
                     if len(cache) >= self.max_cache_size:
                         break
-                    cache[str(key)] = emb.astype(np.float16)
+                    arr = emb.astype(np.float16)
+                    arr.setflags(write=False)
+                    cache[str(key)] = arr
         except Exception:
             self.logger.exception("Failed to load embedding cache, removing")
             path.unlink(missing_ok=True)

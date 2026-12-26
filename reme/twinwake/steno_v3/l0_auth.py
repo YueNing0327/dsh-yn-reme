@@ -14,6 +14,11 @@ from hashlib import blake2b
 from typing import Any, Iterable, Mapping, Sequence
 from uuid import uuid4
 
+try:
+    import numpy as _np  # type: ignore
+except Exception:  # pragma: no cover
+    _np = None
+
 from .contracts import (
     AuthorizedRecord,
     AuthorizedView,
@@ -207,7 +212,20 @@ def build_authorized_view(
             str(s).strip() for s in (rec.get("supersedes_ids") or rec.get("supersedes") or ()) if str(s).strip()
         )
         emb_raw = rec.get("embedding")
-        emb = tuple(float(x) for x in emb_raw) if isinstance(emb_raw, (list, tuple)) and emb_raw else None
+        if _np is not None and isinstance(emb_raw, _np.ndarray):
+            if emb_raw.ndim == 1 and emb_raw.shape[0] > 0 and emb_raw.dtype.kind in ("i", "u", "f"):
+                if emb_raw.dtype == _np.float32 and not emb_raw.flags.writeable:
+                    emb = emb_raw
+                else:
+                    arr = _np.array(emb_raw, dtype=_np.float32, copy=True)
+                    arr.setflags(write=False)
+                    emb = arr
+            else:
+                emb = None
+        elif isinstance(emb_raw, (list, tuple)) and emb_raw:
+            emb = tuple(float(x) for x in emb_raw)
+        else:
+            emb = None
 
         extra = dict(rec.get("extra") or {})
         for k in ("five4_op", "five4_item", "five4_target", "date_clue_text", "event_type", "channel_hint", "is_recent", "is_neighbor"):

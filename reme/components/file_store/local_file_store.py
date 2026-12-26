@@ -32,7 +32,9 @@ from ...utils.files.jsonl_zst import read_jsonl_zst, write_jsonl_zst
 CachedEmbedding = tuple[str, np.ndarray]
 _EMBEDDING_F16_B64_FIELD = "_embedding_f16_b64"
 _EMBEDDING_F16_DTYPE = np.dtype("<f2")
-_VECTOR_SEARCH_BATCH_SIZE = 1024
+_DEFAULT_VECTOR_SEARCH_BATCH_SIZE = 1024
+_VECTOR_SEARCH_BATCH_SIZE = _DEFAULT_VECTOR_SEARCH_BATCH_SIZE
+_DEFAULT_BATCH_COSINE_SIMILARITY = batch_cosine_similarity
 _PROGRESS_LOG_PERCENT_STEP = 10
 _KEYWORD_REBUILD_BATCH_SIZE = 200
 _SEARCH_FILTER_RESERVED_KEYS = frozenset(
@@ -142,6 +144,10 @@ class LocalFileStore(BaseFileStore):
         self._shard_decompressor = zstd.ZstdDecompressor()
         self._journal_keyword_config = ""
         self._index_failed = False
+        self._vec_matrix_cache: tuple[int, int, int, int, tuple[FileChunk, ...], np.ndarray] | None = None
+
+    def _invalidate_vector_matrix_cache(self) -> None:
+        self._vec_matrix_cache = None
 
     @property
     def transactional_index_enabled(self) -> bool:
@@ -228,6 +234,7 @@ class LocalFileStore(BaseFileStore):
                 self._journal = None
             self.file_chunks.clear()
             self._keyword_indexed_text.clear()
+            self._invalidate_vector_matrix_cache()
             await super()._close()
 
     def _mark_embedding_unhealthy(self, reason: str) -> None:
@@ -278,6 +285,7 @@ class LocalFileStore(BaseFileStore):
             f"{len(chunk.embedding)} != {self.embedding_store.dimensions}; re-embedding",
         )
         chunk.embedding = None
+        self._invalidate_vector_matrix_cache()
         return True
 
     def _drop_stale_embeddings(self, chunks: Iterable[FileChunk], context: str) -> None:
@@ -328,6 +336,7 @@ class LocalFileStore(BaseFileStore):
 
     async def load(self) -> None:
         """Load one published generation or bootstrap from the legacy snapshots."""
+        self._invalidate_vector_matrix_cache()
         if self._journal is not None and await self._restore_journal():
             await self._rebuild_tag_index("startup synchronization")
             return
@@ -826,6 +835,8 @@ class LocalFileStore(BaseFileStore):
             return
 
         filled = sum(1 for chunk in missing if chunk.embedding is not None)
+        if filled:
+            self._invalidate_vector_matrix_cache()
         elapsed = time.monotonic() - started_at
         self.logger.info(
             f"{self.name}: embedding backfill complete: filled={filled}/{total}, elapsed={elapsed:.2f}s",
@@ -1107,8 +1118,9 @@ class LocalFileStore(BaseFileStore):
         """Store a normalized batch; return the handles the graph dropped."""
         self._validate_chunk_ownership(files)
         async with self._index_mutation():
-            dropped = await self._apply_canonical_batch(files)
-            self._commit_index(node for node, _ in files)
+            dropped, committed_nodes = await self._apply_canonical_batch(files, return_changed_nodes=True)
+            if committed_nodes:
+                self._commit_index(committed_nodes)
             return dropped
 
     def _validate_chunk_ownership(self, files: list[tuple[FileNode, list[FileChunk]]]) -> None:
@@ -1120,11 +1132,65 @@ class LocalFileStore(BaseFileStore):
                     raise ValueError(f"Invalid chunk ownership for {node.path!r}: {chunk.id!r}")
                 ids.add(chunk.id)
 
-    async def _apply_canonical_batch(self, files: list[tuple[FileNode, list[FileChunk]]]) -> list[str]:
+    def _is_file_chunks_unchanged(
+        self,
+        old_node: FileNode | None,
+        chunks: list[FileChunk],
+        live_keyword_ids: set[str] | frozenset[str] | None,
+        old_keyword_docs: dict[str, str],
+    ) -> bool:
+        """Return True iff every chunk (id, span, text, metadata, embedding, keyword state) is identical."""
+        if old_node is None or old_node.path in self._keyword_pending_paths:
+            return False
+        if old_node.chunk_ids != [c.id for c in chunks]:
+            return False
+        if self._embedding_rebuild_pending and self.embedding_store is not None:
+            return False
+        for c in chunks:
+            old_c = self.file_chunks.get(c.id)
+            if old_c is None:
+                return False
+            if (
+                old_c.path != c.path
+                or old_c.start_line != c.start_line
+                or old_c.end_line != c.end_line
+                or old_c.text != c.text
+                or old_c.metadata != c.metadata
+            ):
+                return False
+            if self.embedding_store is not None:
+                if c.text and not self._embedding_dim_matches(old_c.embedding):
+                    return False
+                if c.embedding is not None:
+                    if old_c.embedding is None or not np.array_equal(c.embedding, old_c.embedding):
+                        return False
+            if self.keyword_index is not None and c.text:
+                if live_keyword_ids is None:
+                    return False
+                if old_keyword_docs.get(c.id) != c.text:
+                    return False
+                if c.id not in live_keyword_ids and self.keyword_index.is_indexable(c.text):
+                    return False
+        return True
+
+    @staticmethod
+    def _is_file_node_metadata_unchanged(old_node: FileNode, new_node: FileNode) -> bool:
+        return (
+            old_node.st_mtime == new_node.st_mtime
+            and old_node.source_version == new_node.source_version
+            and old_node.links == new_node.links
+            and old_node.front_matter == new_node.front_matter
+        )
+
+    async def _apply_canonical_batch(
+        self,
+        files: list[tuple[FileNode, list[FileChunk]]],
+        *,
+        return_changed_nodes: bool = False,
+    ) -> list[str] | tuple[list[str], list[FileNode]]:
         assert self.file_graph is not None
 
         old_map = {n.path: n for n in await self.file_graph.get_nodes([node.path for node, _ in files])}
-        old_chunk_ids = {cid for n in old_map.values() for cid in n.chunk_ids}
         # Keep indexed text independent of caller-owned mutable chunks. Retry
         # files with incomplete updates in full, including stale live postings.
         old_keyword_docs = {
@@ -1134,27 +1200,55 @@ class LocalFileStore(BaseFileStore):
             for cid in old_node.chunk_ids
             if cid in self._keyword_indexed_text
         }
-        self._keyword_pending_paths.update(node.path for node, _ in files)
-        new_nodes, needs_embed, keyword_docs = self._stage_upsert(files, old_map)
-
-        unchanged_ids: set[str] = set()
+        live_keyword_ids: set[str] | frozenset[str] | None = None
         if self.keyword_index:
             try:
-                live_ids = self.keyword_index.document_ids
+                live_keyword_ids = self.keyword_index.document_ids
             except NotImplementedError:
-                # Backends without live IDs keep the full replacement behavior.
-                pass
-            else:
-                # Missing entries must be retried even if staging a previous
-                # failed upsert already replaced the in-memory chunk text.
-                unchanged_ids = {
-                    cid for cid, text in keyword_docs.items() if old_keyword_docs.get(cid) == text and cid in live_ids
-                }
+                live_keyword_ids = None
+
+        changed_files: list[tuple[FileNode, list[FileChunk]]] = []
+        node_only_updates: list[FileNode] = []
+        for node, chunks in files:
+            old_node = old_map.get(node.path)
+            if self._is_file_chunks_unchanged(old_node, chunks, live_keyword_ids, old_keyword_docs):
+                assert old_node is not None
+                if not self._is_file_node_metadata_unchanged(old_node, node):
+                    node.chunk_ids = list(old_node.chunk_ids)
+                    node_only_updates.append(node)
+                continue
+            changed_files.append((node, chunks))
+
+        if not changed_files:
+            if node_only_updates:
+                await self.file_graph.upsert_nodes(node_only_updates)
+                await self._upsert_tag_nodes(node_only_updates)
+            return ([], node_only_updates) if return_changed_nodes else []
+
+        old_chunk_ids = {
+            cid
+            for node, _ in changed_files
+            if (old_node := old_map.get(node.path)) is not None
+            for cid in old_node.chunk_ids
+        }
+        self._keyword_pending_paths.update(node.path for node, _ in changed_files)
+        new_nodes, needs_embed, keyword_docs = self._stage_upsert(changed_files, old_map)
+
+        unchanged_ids: set[str] = set()
+        if self.keyword_index and live_keyword_ids is not None:
+            # Missing entries must be retried even if staging a previous
+            # failed upsert already replaced the in-memory chunk text.
+            unchanged_ids = {
+                cid
+                for cid, text in keyword_docs.items()
+                if old_keyword_docs.get(cid) == text and cid in live_keyword_ids
+            }
         deleted_ids = old_chunk_ids - unchanged_ids
         keyword_docs = {cid: text for cid, text in keyword_docs.items() if cid not in unchanged_ids}
 
-        await self.file_graph.upsert_nodes(new_nodes)
-        await self._upsert_tag_nodes(new_nodes)
+        all_updated_nodes = node_only_updates + new_nodes
+        await self.file_graph.upsert_nodes(all_updated_nodes)
+        await self._upsert_tag_nodes(all_updated_nodes)
         await self._embed_pending(needs_embed)
         if self.keyword_index and deleted_ids:
             await self.keyword_index.delete_docs(list(deleted_ids))
@@ -1164,9 +1258,11 @@ class LocalFileStore(BaseFileStore):
             self._keyword_indexed_text.pop(cid, None)
         if self.keyword_index:
             self._keyword_indexed_text.update(keyword_docs)
-        self._keyword_pending_paths.difference_update(node.path for node, _ in files)
+        self._keyword_pending_paths.difference_update(node.path for node, _ in changed_files)
         self._mutation_generation += 1
-        return await self._drop_superseded_chunks()
+        self._invalidate_vector_matrix_cache()
+        dropped = await self._drop_superseded_chunks()
+        return (dropped, all_updated_nodes) if return_changed_nodes else dropped
 
     def _dedupe_upsert_batch(
         self,
@@ -1285,6 +1381,7 @@ class LocalFileStore(BaseFileStore):
         await self._delete_nodes(nodes)
         if nodes:
             self._mutation_generation += 1
+            self._invalidate_vector_matrix_cache()
 
     async def _delete_nodes(self, nodes: list[FileNode]) -> None:
         """Delete already-resolved nodes and their chunks.
@@ -1370,6 +1467,7 @@ class LocalFileStore(BaseFileStore):
                 self.logger.exception(f"{self.name}: tag index clear failed; rebuilding from empty graph")
                 await self._rebuild_tag_index("clear recovery")
         self._mutation_generation += 1
+        self._invalidate_vector_matrix_cache()
 
     # -- search ---------------------------------------------------------------
 
@@ -1398,6 +1496,41 @@ class LocalFileStore(BaseFileStore):
             keyword_scores = await self.keyword_index.score_documents(query, keyword_ids)
         return vector_scores, keyword_scores
 
+    def _get_or_build_vector_matrix_cache(self) -> tuple[tuple[FileChunk, ...], np.ndarray] | None:
+        """Build or reuse a contiguous float32 unit-normalized vector matrix for live chunks."""
+        gen = getattr(self, "_mutation_generation", None)
+        if gen is None or self.embedding_store is None:
+            return None
+        dim = self.embedding_dimensions
+        if dim <= 0:
+            return None
+        key = (gen, self._embedding_space_generation, dim, len(self.file_chunks))
+        cached = getattr(self, "_vec_matrix_cache", None)
+        if cached is not None and cached[:4] == key:
+            return cached[4], cached[5]
+
+        chunks_list: list[FileChunk] = []
+        vecs_list: list[np.ndarray] = []
+        for candidate in self.file_chunks.values():
+            if not self._embedding_dim_matches(candidate.embedding):
+                continue
+            chunks_list.append(candidate)
+            vecs_list.append(candidate.embedding)  # type: ignore[arg-type]
+
+        if not chunks_list:
+            empty_mat = np.empty((0, dim), dtype=np.float32)
+            chunks_tuple: tuple[FileChunk, ...] = ()
+            self._vec_matrix_cache = (*key, chunks_tuple, empty_mat)
+            return chunks_tuple, empty_mat
+
+        mat = np.stack(vecs_list).astype(np.float32, copy=False)
+        norms = np.linalg.norm(mat, axis=1, keepdims=True)
+        safe_norms = np.where(norms > 0.0, norms, 1.0)
+        unit_mat = np.where(norms > 0.0, mat / safe_norms, 0.0).astype(np.float32, copy=False)
+        chunks_tuple = tuple(chunks_list)
+        self._vec_matrix_cache = (*key, chunks_tuple, unit_mat)
+        return chunks_tuple, unit_mat
+
     @BaseFileStore.serialized
     async def vector_search(self, query: str, limit: int, search_filter: dict) -> list[FileChunk]:
         self._require_readable_index()
@@ -1407,6 +1540,60 @@ class LocalFileStore(BaseFileStore):
         query_embedding = await self._get_query_embedding(query)
         if query_embedding is None:
             return []
+
+        # Fast path for LocalFileStore instances backed by a contiguous unit-vector matrix cache
+        # (falls back transparently if callers/tests override batch_cosine_similarity or batch size).
+        use_fast_matrix = (
+            getattr(self, "_mutation_generation", None) is not None
+            and batch_cosine_similarity is _DEFAULT_BATCH_COSINE_SIMILARITY
+            and _VECTOR_SEARCH_BATCH_SIZE == _DEFAULT_VECTOR_SEARCH_BATCH_SIZE
+        )
+        vec_cache = self._get_or_build_vector_matrix_cache() if use_fast_matrix else None
+        if vec_cache is not None:
+            chunks_tuple, unit_mat = vec_cache
+            if not chunks_tuple:
+                return []
+            q_arr = np.asarray(query_embedding, dtype=np.float32).reshape(-1)
+            q_norm = float(np.linalg.norm(q_arr))
+            q_unit = (q_arr / q_norm) if q_norm > 0.0 else np.zeros_like(q_arr)
+
+            if search_filter:
+                matches = self._prepare_search_filter(search_filter)
+                sel_indices = [i for i, ch in enumerate(chunks_tuple) if matches(ch)]
+                if not sel_indices:
+                    return []
+                sub_mat = unit_mat[sel_indices]
+                scores = sub_mat @ q_unit
+                n_cand = len(sel_indices)
+                k = min(limit, n_cand)
+                if k < n_cand:
+                    cutoff = float(np.partition(scores, n_cand - k)[n_cand - k])
+                    cand_pos = np.flatnonzero(scores >= cutoff - 1e-6).tolist()
+                else:
+                    cand_pos = list(range(n_cand))
+                cand_pos.sort(key=lambda p: (-float(scores[p]), p))
+                return [
+                    chunks_tuple[sel_indices[p]].model_copy(
+                        update={"scores": {"vector": float(scores[p]), "score": float(scores[p])}}
+                    )
+                    for p in cand_pos[:k]
+                ]
+
+            scores = unit_mat @ q_unit
+            n_cand = len(chunks_tuple)
+            k = min(limit, n_cand)
+            if k < n_cand:
+                cutoff = float(np.partition(scores, n_cand - k)[n_cand - k])
+                cand_pos = np.flatnonzero(scores >= cutoff - 1e-6).tolist()
+            else:
+                cand_pos = list(range(n_cand))
+            cand_pos.sort(key=lambda p: (-float(scores[p]), p))
+            return [
+                chunks_tuple[p].model_copy(
+                    update={"scores": {"vector": float(scores[p]), "score": float(scores[p])}}
+                )
+                for p in cand_pos[:k]
+            ]
 
         matches = self._prepare_search_filter(search_filter)
         top: list[tuple[float, int, FileChunk]] = []

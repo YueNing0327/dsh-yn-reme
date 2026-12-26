@@ -139,11 +139,10 @@ def build_enhanced_event_channel(
 
         st = status_map.get(rec.record_id)
         explicit_event = bool(rec.extra.get("event_type") or rec.supersedes_ids or rec.extra.get("five4_op") or st)
-        lexical_event = bool(_EVENT_UPDATE_RE.search(body))
         if explicit_event:
             ev_label = st or str(rec.extra.get("event_type") or rec.extra.get("five4_op") or "状态演进")
             scored.append((rel + 0.25, idx, ev_label))
-        elif lexical_event and rel >= 0.48:
+        elif rel >= 0.48 and _EVENT_UPDATE_RE.search(body):
             scored.append((rel, idx, "偏好/指令演进"))
 
     scored.sort(key=lambda x: (-x[0], x[1]))

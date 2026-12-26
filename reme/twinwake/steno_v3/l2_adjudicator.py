@@ -14,6 +14,11 @@ from __future__ import annotations
 import math
 from typing import Mapping, Sequence
 
+try:
+    import numpy as _np  # type: ignore
+except Exception:  # pragma: no cover
+    _np = None
+
 from .contracts import (
     AdjudicationPlan,
     AuthorizedView,
@@ -21,6 +26,10 @@ from .contracts import (
     EvidenceItem,
 )
 from .l1_channels import bilingual_tokens, cosine_sim
+
+
+def _has_embedding(emb: object) -> bool:
+    return emb is not None and len(emb) > 0  # type: ignore[arg-type]
 
 
 def _lexical_jaccard(a: str, b: str) -> float:
@@ -34,7 +43,7 @@ def _lexical_jaccard(a: str, b: str) -> float:
 
 
 def _item_similarity(a: EvidenceItem, b: EvidenceItem) -> float:
-    if a.embedding and b.embedding:
+    if _has_embedding(a.embedding) and _has_embedding(b.embedding):
         return cosine_sim(a.embedding, b.embedding)
     return _lexical_jaccard(a.user_text or a.text, b.user_text or b.text)
 
@@ -103,28 +112,98 @@ def _adagres_select(
     std_n = math.sqrt(sum((x - mean_n) ** 2 for x in top_norms) / len(top_norms))
     beta = min(alpha, max(0.0, alpha * (0.5 + std_n)))
 
-    selected: list[EvidenceItem] = [ordered[0]]
-    remaining = list(ordered[1:])
-    limit = min(top_k, len(ordered))
+    # Precompute unit-normalized float32 embeddings (if uniform dimension) and cached token sets
+    # so incremental max_sim updates run in O(K*N) vectorized BLAS instead of O(K^2*N) per-pair numpy conversion.
+    n_cand = len(ordered)
+    base_scores = [norm[it.item_id] + 1e-4 * scores[it.item_id] for it in ordered]
+    has_emb = [_has_embedding(it.embedding) for it in ordered]
 
-    while len(selected) < limit and remaining:
-        best_idx = 0
-        best_val = -1e18
-        for idx, cand in enumerate(remaining):
-            max_sim = 0.0
-            for prev in selected:
-                if correction_exempt and _is_correction_pair(cand, prev):
+    unit_vecs = None
+    vec_dim = 0
+    if _np is not None:
+        dims = {len(it.embedding) for it, ok in zip(ordered, has_emb) if ok and it.embedding is not None}
+        if len(dims) == 1:
+            vec_dim = next(iter(dims))
+            mat = _np.zeros((n_cand, vec_dim), dtype=_np.float32)
+            valid_vec = [False] * n_cand
+            for i, it in enumerate(ordered):
+                if has_emb[i] and it.embedding is not None:
+                    arr = _np.asarray(it.embedding, dtype=_np.float32)
+                    nrm = float(_np.linalg.norm(arr))
+                    if nrm > 0.0:
+                        mat[i] = arr / nrm
+                        valid_vec[i] = True
+            unit_vecs = (mat, valid_vec)
+
+    tok_sets: list[set[str] | None] = [None] * n_cand
+
+    def _get_tok_set(idx: int) -> set[str]:
+        ts = tok_sets[idx]
+        if ts is None:
+            it = ordered[idx]
+            ts = set(bilingual_tokens(it.user_text or it.text))
+            tok_sets[idx] = ts
+        return ts
+
+    def _pair_sim(i: int, j: int) -> float:
+        if has_emb[i] and has_emb[j]:
+            return cosine_sim(ordered[i].embedding, ordered[j].embedding)
+        ta = _get_tok_set(i)
+        tb = _get_tok_set(j)
+        if not ta or not tb:
+            return 0.0
+        inter = len(ta & tb)
+        union = len(ta | tb)
+        return inter / union if union > 0 else 0.0
+
+    selected_idxs: list[int] = [0]
+    active_idxs: list[int] = list(range(1, n_cand))
+    running_max_sim: list[float] = [0.0] * n_cand
+    limit = min(top_k, n_cand)
+
+    def _update_max_sim(last_idx: int) -> None:
+        last_item = ordered[last_idx]
+        if unit_vecs is not None and unit_vecs[1][last_idx]:
+            mat, valid_vec = unit_vecs
+            # One BLAS matrix-vector dot product for all candidates
+            dots = mat @ mat[last_idx]
+            for ci in active_idxs:
+                if correction_exempt and _is_correction_pair(ordered[ci], last_item):
                     continue
-                sim = _item_similarity(cand, prev)
-                if sim > max_sim:
-                    max_sim = sim
-            val = norm[cand.item_id] + 1e-4 * scores[cand.item_id] - beta * max_sim
+                if has_emb[ci]:
+                    if valid_vec[ci]:
+                        sim = float(dots[ci])
+                        if sim < 0.0:
+                            sim = 0.0
+                        elif sim > 1.0:
+                            sim = 1.0
+                    else:
+                        sim = 0.0
+                else:
+                    sim = _pair_sim(ci, last_idx)
+                if sim > running_max_sim[ci]:
+                    running_max_sim[ci] = sim
+        else:
+            for ci in active_idxs:
+                if correction_exempt and _is_correction_pair(ordered[ci], last_item):
+                    continue
+                sim = _pair_sim(ci, last_idx)
+                if sim > running_max_sim[ci]:
+                    running_max_sim[ci] = sim
+
+    while len(selected_idxs) < limit and active_idxs:
+        _update_max_sim(selected_idxs[-1])
+        best_pos = 0
+        best_val = -1e18
+        for pos, ci in enumerate(active_idxs):
+            val = base_scores[ci] - beta * running_max_sim[ci]
             if val > best_val:
                 best_val = val
-                best_idx = idx
-        selected.append(remaining.pop(best_idx))
+                best_pos = pos
+        selected_idxs.append(active_idxs.pop(best_pos))
 
-    dropped = {it.item_id: "below_primary_top_k" for it in remaining}
+    selected = [ordered[i] for i in selected_idxs]
+    dropped = {ordered[i].item_id: "below_primary_top_k" for i in active_idxs}
     return selected, dropped
 
 

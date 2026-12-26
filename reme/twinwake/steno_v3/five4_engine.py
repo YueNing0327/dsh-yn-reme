@@ -9,9 +9,10 @@ Hard invariants:
 """
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from datetime import date, datetime, timedelta
 import re
+import threading
 from typing import Any, Mapping, Sequence
 
 from .contracts import (
@@ -231,6 +232,31 @@ def _item_topic_key(rec: AuthorizedRecord) -> str | None:
     return None
 
 
+_CANCEL_FLAG_CACHE_MAXSIZE = 32768
+_CANCEL_FLAG_CACHE_LOCK = threading.Lock()
+_CANCEL_FLAG_CACHE: OrderedDict[tuple[str, int], bool] = OrderedDict()
+
+
+def _text_has_cancel_cue(source_version: str, txt: str) -> bool:
+    if not txt:
+        return False
+    if source_version:
+        key = (source_version, len(txt))
+        with _CANCEL_FLAG_CACHE_LOCK:
+            cached = _CANCEL_FLAG_CACHE.get(key)
+            if cached is not None:
+                _CANCEL_FLAG_CACHE.move_to_end(key)
+                return cached
+        val = bool(_CANCEL_RE.search(txt))
+        with _CANCEL_FLAG_CACHE_LOCK:
+            _CANCEL_FLAG_CACHE[key] = val
+            _CANCEL_FLAG_CACHE.move_to_end(key)
+            while len(_CANCEL_FLAG_CACHE) > _CANCEL_FLAG_CACHE_MAXSIZE:
+                _CANCEL_FLAG_CACHE.popitem(last=False)
+        return val
+    return bool(_CANCEL_RE.search(txt))
+
+
 def build_links_and_status(
     records: Sequence[AuthorizedRecord],
 ) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]], dict[str, str]]:
@@ -281,15 +307,20 @@ def build_links_and_status(
         topic = _item_topic_key(rec)
         txt = rec.user_text or rec.raw_text
         op = str(rec.extra.get("five4_op") or "").strip().lower()
-        is_cancel = op in ("cancel", "delete", "retract", "done", "complete") or bool(_CANCEL_RE.search(txt))
-        is_update = op in ("update", "replace", "reschedule", "correct", "correction") or bool(_RESCHEDULE_RE.search(txt))
-        if topic and topic in last_by_topic and (is_update or is_cancel):
-            prev_id = last_by_topic[topic]
-            if prev_id != rec.record_id:
-                if prev_id not in supersedes_map[rec.record_id]:
-                    supersedes_map[rec.record_id].append(prev_id)
-                if rec.record_id not in superseded_by[prev_id]:
-                    superseded_by[prev_id].append(rec.record_id)
+        is_cancel = op in ("cancel", "delete", "retract", "done", "complete") or _text_has_cancel_cue(
+            rec.source_version, txt
+        )
+        if topic and topic in last_by_topic:
+            is_update = op in ("update", "replace", "reschedule", "correct", "correction") or bool(
+                _RESCHEDULE_RE.search(txt)
+            )
+            if is_update or is_cancel:
+                prev_id = last_by_topic[topic]
+                if prev_id != rec.record_id:
+                    if prev_id not in supersedes_map[rec.record_id]:
+                        supersedes_map[rec.record_id].append(prev_id)
+                    if rec.record_id not in superseded_by[prev_id]:
+                        superseded_by[prev_id].append(rec.record_id)
         if is_cancel:
             status_map[rec.record_id] = "cancelled"
         if topic:
