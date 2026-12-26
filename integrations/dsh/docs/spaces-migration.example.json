@@ -1,0 +1,89 @@
+{
+  "spaces": [
+    {
+      "id": "dragon",
+      "name": "肥龙专用",
+      "workspaceDirs": [
+        "${WORKSPACE_ROOT}/肥龙专用"
+      ],
+      "dataDir": "${DATA_ROOT}/dragon",
+      "managed": false,
+      "endpoint": "http://127.0.0.1:3461",
+      "tokenFile": "${DATA_ROOT}/dragon/control/instance-token",
+      "hotDir": "${DATA_ROOT}/dragon/hot",
+      "autoMemoryEnabled": false,
+      "autoMemoryInterval": 1,
+      "autoDreamEnabled": false,
+      "dreamCron": "0 23 * * *",
+      "sharedReadSpaces": []
+    },
+    {
+      "id": "fish",
+      "name": "肥鱼专用",
+      "workspaceDirs": [
+        "${WORKSPACE_ROOT}/肥鱼专用"
+      ],
+      "dataDir": "${DATA_ROOT}/fish",
+      "managed": false,
+      "endpoint": "http://127.0.0.1:3462",
+      "tokenFile": "${DATA_ROOT}/fish/control/instance-token",
+      "hotDir": "${DATA_ROOT}/fish/hot",
+      "autoMemoryEnabled": false,
+      "autoMemoryInterval": 1,
+      "autoDreamEnabled": false,
+      "dreamCron": "0 23 * * *",
+      "sharedReadSpaces": []
+    },
+    {
+      "id": "claude",
+      "name": "克劳德专用",
+      "workspaceDirs": [
+        "${WORKSPACE_ROOT}/克劳德专用"
+      ],
+      "dataDir": "${DATA_ROOT}/claude",
+      "managed": false,
+      "endpoint": "http://127.0.0.1:3463",
+      "tokenFile": "${DATA_ROOT}/claude/control/instance-token",
+      "hotDir": "${DATA_ROOT}/claude/hot",
+      "autoMemoryEnabled": false,
+      "autoMemoryInterval": 1,
+      "autoDreamEnabled": false,
+      "dreamCron": "0 23 * * *",
+      "sharedReadSpaces": []
+    },
+    {
+      "id": "gemini",
+      "name": "哈吉米专用",
+      "workspaceDirs": [
+        "${WORKSPACE_ROOT}/哈吉米专用"
+      ],
+      "dataDir": "${DATA_ROOT}/gemini",
+      "managed": false,
+      "endpoint": "http://127.0.0.1:3464",
+      "tokenFile": "${DATA_ROOT}/gemini/control/instance-token",
+      "hotDir": "${DATA_ROOT}/gemini/hot",
+      "autoMemoryEnabled": false,
+      "autoMemoryInterval": 1,
+      "autoDreamEnabled": false,
+      "dreamCron": "0 23 * * *",
+      "sharedReadSpaces": []
+    },
+    {
+      "id": "interlink",
+      "name": "互联",
+      "workspaceDirs": [
+        "${WORKSPACE_ROOT}/互联"
+      ],
+      "dataDir": "${DATA_ROOT}/interlink",
+      "managed": false,
+      "endpoint": "http://127.0.0.1:3465",
+      "tokenFile": "${DATA_ROOT}/interlink/control/instance-token",
+      "hotDir": "${DATA_ROOT}/interlink/hot",
+      "autoMemoryEnabled": false,
+      "autoMemoryInterval": 1,
+      "autoDreamEnabled": false,
+      "dreamCron": "0 23 * * *",
+      "sharedReadSpaces": []
+    }
+  ]
+}

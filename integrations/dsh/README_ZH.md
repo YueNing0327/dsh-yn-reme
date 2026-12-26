@@ -2,19 +2,19 @@
 
 [English Guide](./README.md)
 
-**Steno v3**（`@yuening0327/dsh-steno-plugin` v3.1.1）是面向 **DeepSeek Harness（DSH）** 的独立、本地优先长期记忆套件，托管于 [YueNing0327/dsh-yn-steno](https://github.com/YueNing0327/dsh-yn-steno)，基于上游 [AgentScope ReMe](https://github.com/agentscope-ai/ReMe) 深度扩展。
+**Steno v3**（`@yuening0327/dsh-steno-plugin` ，基于 v3.1.1）是面向 **DeepSeek Harness（DSH）** 的独立、本地优先长期记忆套件，托管于 [YueNing0327/dsh-yn-steno](https://github.com/YueNing0327/dsh-yn-steno)，基于上游 [AgentScope ReMe](https://github.com/agentscope-ai/ReMe) 深度扩展。
 
 从 `integrations/dsh`（源码目录或预构建 `.tgz` 发布包）一次安装，即可获得完整的 Steno v3 套件：
 - **6 个统一 `steno_*` 工具**：`steno_search`、`steno_find`、`steno_list`、`steno_load`、`steno_write`（原子只新建）、`steno_hot`。
-- **热层系统提示注入**（`order: 10300`、`interpolate: false`、`WeakMap` 会话快照、`lastGood` 降级兜底）。
-- **合并版只读五专区记忆侧栏**（`remePanel/*` 只读 RPC 网关，严格白名单隔离，零写入、零自动记忆/梦境触发）。
+- **热层系统提示注入**（`order: 10300`、`interpolate: false`、`WeakMap` 会话快照、鉴权失败不注入）。
+- **合并版只读多空间记忆侧栏**（`remePanel/*` 只读 RPC 网关，严格白名单隔离，零写入、零自动记忆/梦境触发）。
 - **零环境变量自动发现**与确定性首次引导脚本（`scripts/bootstrap.ps1` / `scripts/bootstrap.sh`），适配干净的 Windows Sandbox 环境。
 
 ### 3.1.1 源码变更
 
 - `steno_search` 首查时，默认从当前可见且有可靠日期的记忆里找最多三条到期或与问题中的日期冲突的记录，提升排名并带上时间线索。它不是后台闹钟，不主动发通知，也不保证每条候选都能进入最终回答。要恢复原检索行为，在后端进程中设置 `STENO_DUE_INDEX_ENABLED=0` 并重启。 带日期的日记（如 `daily/YYYY-MM-DD.md`）按本地日历处理，未来日期的日记不参与当下检索。无日期笔记仍可普通检索，不推定到期日。
 - 缓存热查所需的索引和分词结果，合并重复计算；装箱按实际渲染长度核算，保留 4,500 token 硬上限和撤回检查。
-- 从旧包升级时，请先停止对应工作区的后端，再运行新包的引导脚本。即使内置 Python 包的版本号未变，脚本也会刷新该包；只替换前端不会更新运行中的后端。下方 3.1.0 下载示例指向旧版。
+
 
 ---
 
@@ -30,84 +30,41 @@
 | --- | --- | --- |
 | **包名与仓库** | `@agentscope-ai/reme-dsh-plugin`（`agentscope-ai/ReMe`） | `@yuening0327/dsh-steno-plugin`（`YueNing0327/dsh-yn-steno`） |
 | **Agent 工具** | 仅 1 个 `reme_search` | 6 个职责分离的 `steno_*` 工具（记忆召回、原文关键词定位、列举、读取、原子新建、热层查看）+ 可选旧 `reme_search` 兼容别名 |
-| **检索与预算** | 单路基础搜索 | Steno v3.2.1 四刀架构、真 `asyncio.gather` 多路并发（`query` + `queries[]`）、来源去重、严格 **4,500 Token** 原文装箱上限 |
+| **检索与预算** | 单路基础搜索 | Steno v3 四刀架构、真 `asyncio.gather` 多路并发（`query` + `queries[]`）、来源去重、严格 **4,500 Token** 原文装箱上限 |
 | **写入安全** | 后端 `/save` / `/write` | 模型侧 `steno_write` 严格 OS 原子只新建（`O_CREAT\|O_EXCL` 经 `/write_create_only`，模型插件零 `/save` 调用），支持修正链元数据（`supersedes_ids`、`event_type`、`date_clue_text`） |
 | **热层能力** | 无（仅会话使用指引） | 内置热层注入器（`rules.json`、`persona.json`、`public.json`）与 `steno_hot` 只读查看工具 |
-| **桌面侧栏** | 状态与设置页 | 合并版只读五专区记忆浏览器（笔记、双链关系图、热层、服务诊断），严格 `READ_JOBS` 只读白名单 |
+| **桌面侧栏** | 状态与设置页 | 合并版只读多空间记忆浏览器（笔记、双链关系图、热层、服务诊断），严格 `READ_JOBS` 只读白名单 |
 | **构建与安装** | 需要 TypeScript + esbuild 构建 | 纯 ESM 宿主入口（`index.mjs`）+ 免打包浏览器模块（`client.js`），源码或 `.tgz` 开箱即用 |
 | **一键回滚** | 无 | 后端 `REME_STENO_V3=0` 一键切回旧检索路径，零数据迁移 |
 
 ---
 
-## 2. 安装指南
+## 2. 安装与空间设置
 
-### 方式一：零手动配置引导脚本（推荐，适配干净 Windows / Linux / macOS）
+在 DSH 安装包含 Python wheel 的多空间候选包。默认创建独立的 `default` 空间，不必手动引导、选端口或写 `router.cjs`。先前发布的单库包不含本功能。
 
-引导脚本会自动检测 Python >= 3.11、创建独立 `.venv`、安装 Steno 后端、准备 0.6B v2 向量模型缓存目录、初始化工作区模板（`daily/`、`digest/`、`hot/rules.json`、`hot/persona.json`、`.env`），并以 `REME_STENO_V3=1` 启动本地后端：
-
-**Windows（PowerShell 5.1+）：**
-```powershell
-# 先预览（不落盘修改）
-powershell -NoProfile -ExecutionPolicy Bypass -File integrations/dsh/scripts/bootstrap.ps1 -DryRun
-
-# 完整初始化并注册插件到默认 DSH 桌面 profile
-powershell -NoProfile -ExecutionPolicy Bypass -File integrations/dsh/scripts/bootstrap.ps1 -InstallPlugin
-```
-
-**Linux / macOS：**
-```bash
-bash integrations/dsh/scripts/bootstrap.sh --dry-run
-bash integrations/dsh/scripts/bootstrap.sh
-```
-
-### 方式二：从源码目录安装到 DSH
-
-```bash
-dsh plugin --profile desktop add /path/to/dsh-yn-steno/integrations/dsh
-```
-
-### 方式三：从 GitHub Release 预构建 `.tgz` 安装
-
-从 [GitHub Releases](https://github.com/YueNing0327/dsh-yn-steno/releases) 下载 `yuening0327-dsh-steno-plugin-3.1.0.tgz` 后安装：
-
-```bash
-dsh plugin --profile desktop add ./yuening0327-dsh-steno-plugin-3.1.0.tgz
-```
-
-如果从当前源码在本地构建了安装包，请在产物目录执行：
-
-```sh
-dsh plugin --profile desktop add ./yuening0327-dsh-steno-plugin-3.1.1.tgz
-```
-
-插件包通过 `package.json#dsh.bundle.patch` 声明 `cordis.patch.yml`（在独立 `stenoMemory` 作用域内挂载 `@yuening0327/dsh-steno-plugin`），并通过 `package.json#dsh.client`（`./client.js`）自动注册只读记忆侧栏。
-
----
+在插件行打开「Steno 记忆空间」改名、增加空间、绑定已有工作目录，按空间开关自动记忆与梦境。未配置对话模型时，手动记忆正常，自动记忆保留在本地待发队列、梦境暂停。模型与队列的隐私边界请见[空间配置与数据布局](docs/spaces.md)。
 
 ## 3. 配置说明
 
-插件配置按三层优先级解析（零本机硬编码路径）：
-1. **显式插件配置**（DSH 插件设置界面或 profile 的 `cordis.patch.yml`）
-2. **环境变量**（`STENO_*`）
-3. **约定目录自动发现**（`<ctx.baseDir>/steno/hot`、`<ctx.baseDir>/steno/router.cjs`、`~/.dsh/profiles/desktop/steno/...`）
+默认配置是 `{}`。详见[双空间 JSON 与字段表](docs/spaces.md)、[五区外接示例](docs/spaces-migration.example.json)及[迁移和回滚工具](docs/spaces-migration.md)。旧单库连接项仅映射到默认空间。
 
 | 配置键 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `endpoint` | `STENO_ENDPOINT` | `http://127.0.0.1:3457` | Steno 本地 HTTP 服务地址（不允许内嵌凭据、查询参数或片段）。 |
-| `authToken` | `STENO_API_TOKEN` | `""` | 可选实例认证令牌，通过 `tokenHeader` 发送。 |
+| `endpoint` | `STENO_ENDPOINT` | `自动分配` | Steno 本地 HTTP 服务地址（不允许内嵌凭据、查询参数或片段）。 |
+| `authToken` | `STENO_API_TOKEN` | `""` | 旧网关的可选 Bearer 令牌。 |
 | `tokenFile` | `STENO_TOKEN_FILE` | `""` | 可选令牌文件绝对路径。 |
 | `tokenHeader` | `STENO_TOKEN_HEADER` | `X-ReMe-API-Token` | 携带实例令牌的 HTTP 请求头名称。 |
 | `language` | `STENO_LANGUAGE` | `zh` | 工具描述与查询指引语言（`zh` 或 `en`）。 |
-| `searchLimit` | `STENO_SEARCH_LIMIT` | `5` | `steno_search` 默认返回条数（1–50）。 |
+| `searchLimit` | `STENO_SEARCH_LIMIT` | `18` | `steno_search` 默认返回条数（1–50）。 |
 | `maxQueries` | `STENO_MAX_QUERIES` | `8` | 单次 `steno_search` 允许的最大子查询数（1–16）。 |
 | `hotEnabled` | `STENO_HOT_ENABLED` | `true` | 是否启用热层系统提示注入（`order: 10300`）。 |
 | `hotDir` | `STENO_HOT_DIR` | 自动发现 | 存放 `rules.json`、`persona.json`、`public.json` 的目录。 |
 | `enableWriteTools` | `STENO_ENABLE_WRITE_TOOLS` | `true` | 是否注册 `steno_write`（严格原子只新建）。 |
 | `enableHotTool` | `STENO_ENABLE_HOT_TOOL` | `true` | 是否注册 `steno_hot`。 |
-| `enableMemoryPanel` | `STENO_ENABLE_MEMORY_PANEL` | `true` | 是否同时挂载合并版只读五专区侧栏网关（`remePanel/*`）。 |
-| `routerFile` | `STENO_ROUTER_FILE` | 自动发现 | 可选五专区路由脚本（`router.cjs`），用于侧栏多专区切换。 |
+| `enableMemoryPanel` | `STENO_ENABLE_MEMORY_PANEL` | `true` | 是否同时挂载合并版只读多空间侧栏网关（`remePanel/*`）。 |
 | `enableLegacyRemeAlias` | `STENO_ENABLE_LEGACY_REME_ALIAS` | `false` | 可选旧 `reme_search` 兼容别名（默认关闭；若宿主或上游已注册则自动跳过，不重复展示/执行）。 |
-| `rootAgentsOnly` | `STENO_ROOT_AGENTS_ONLY` | `false` | 设为 `true` 时禁止子 Agent 调用记忆工具。 |
+| `rootAgentsOnly` | `STENO_ROOT_AGENTS_ONLY` | `true` | 设为 `true` 时禁止子 Agent 调用记忆工具。 |
 
 ---
 
@@ -138,46 +95,10 @@ dsh plugin --profile desktop add ./yuening0327-dsh-steno-plugin-3.1.1.tgz
 
 ---
 
-## 6. 权限、隐私与外发 API 边界
+## 6. 权限、隐私与数据目录
 
-- **本地优先存储**：所有日记（`daily/`）、知识库（`digest/`）、热层 JSON（`hot/`）及本地向量/关键词索引全部保存在用户本地磁盘。
-- **侧栏严格只读**：合并版记忆侧栏（`remePanel/*`）执行 `READ_JOBS` 白名单（仅允许 `list`、`load`、`search`、`health_check`、`status`），绝不写文件、不触发 `auto_memory` / `auto_dream`、不注册任何 Agent 工具。
-- **外发网络边界**：
-  - DSH 插件本体**仅**访问配置的本地 `endpoint`（默认 `http://127.0.0.1:3457`）。
-  - Python 后端仅在调用用户在 `<workspace>/.env` 中主动配置的 `LLM_BASE_URL` / `EMBEDDING_BASE_URL` 时发出网络请求，或在首次引导（未传 `-SkipModelDownload`）时从 HuggingFace / `HF_ENDPOINT` 拉取模型权重。
-  - Steno 不包含任何遥测、埋点或隐藏云端上传。
+各空间独立使用记忆、索引、热层、令牌、自动记忆队列和任务状态。首次准备环境可能下载运行依赖和模型；配置远端向量或对话模型会把相应文本交给该提供者。面板只读，设置页通过宿主保存配置。详见[执行与数据边界](docs/spaces.md#执行与数据边界)。
 
----
+## 7. 升级与回退
 
-## 7. 数据目录结构
-
-| 默认路径 | 用途 | 创建时机 |
-| --- | --- | --- |
-| `~/.steno/` | Steno 后端默认工作区（`daily/`、`digest/`、`.env`、`.venv/`、`steno-service.log`） | `bootstrap.ps1` / `bootstrap.sh` |
-| `~/.steno/hot/` 或 `<profile>/steno/hot/` | 热层 JSON（`rules.json`、`persona.json`、可选 `public.json`） | 首次启动自动初始化 |
-| `~/.cache/steno/models/` | 0.6B v2 向量模型本地缓存（`STENO_MODEL_CACHE_DIR` / `HF_HOME`） | `bootstrap.ps1` / `bootstrap.sh` |
-| `<profile>/backups/` | 插件安装前自动备份的 `cordis.patch.yml` | 安装脚本 |
-
----
-
-## 8. 升级、卸载、一键回滚与用户数据去留
-
-- **后端一键回滚（零数据损失）**：
-  在 `<workspace>/.env` 或启动环境中设置 `REME_STENO_V3=0` 并重启后端，即可立即切回旧版检索路径，无需迁移任何数据。
-- **升级**：
-  直接重新安装新版 `.tgz` 或源码目录（`dsh plugin add ...`）。已有的 `.env`、`daily/`、`digest/`、`hot/*.json` 均保持原样，不会被覆盖。
-- **卸载**：
-  执行 `dsh plugin remove @yuening0327/dsh-steno-plugin`（若通过脚本安装可执行 `plugins/dsh-steno-plugin/scripts/rollback.ps1`）。
-  **用户数据保留承诺**：卸载插件或回滚 `cordis.patch.yml` **绝不会删除** `~/.steno/`、用户的 Markdown 记忆文件或 `~/.cache/steno/models/`；如需彻底清除，请手动删除对应目录。
-
----
-
-## 9. 故障排查
-
-| 现象 | 原因 | 解决方法 |
-| --- | --- | --- |
-| 侧栏提示 `503` 未配置路由或热层目录 | 未配置五专区 `router.cjs` 或 `hotDir` | 在 DSH 插件设置中填写 `routerFile` / `hotDir`，或设置 `STENO_ROUTER_FILE` / `STENO_HOT_DIR`，或放于 `<profile>/steno/`。单工作区下 6 个 `steno_*` 工具仍可正常使用。 |
-| `steno_write` 返回 `409` / `already_exists` | 目标 Markdown 文件已存在 | 属预期保护行为（`steno_write` 为原子只新建，防止静默覆盖）。请使用新文件名，并在 metadata 中填写 `supersedes_ids` 记录修正链。 |
-| 启动时报 `3457` 端口冲突 | 已有其他进程占用 `127.0.0.1:3457` | 向 `bootstrap.ps1` 传入 `-Port 3458`，并在插件配置中将 `endpoint` 改为 `http://127.0.0.1:3458`。 |
-| 模型下载超时或处于离线环境 | 网络受限或无外网 | 设置 `$env:HF_ENDPOINT = 'https://hf-mirror.com'` 后重试，或使用 `bootstrap.ps1 -SkipModelDownload` 并在 `.env` 中配置本地向量服务。 |
-| PowerShell 提示禁止运行脚本 | Windows 默认 `Restricted` 执行策略 | 使用 `powershell -NoProfile -ExecutionPolicy Bypass -File integrations/dsh/scripts/bootstrap.ps1` 运行。 |
+先保留旧配置、启动器和离线数据副本，停用旧采集并核实原队列。不要让两套后端共写同一目录。卸载只停止托管进程，不删除笔记或模型。回退前核对新增数据，按[迁移说明](docs/spaces-migration.md)恢复原配置。
