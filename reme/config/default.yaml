@@ -521,6 +521,11 @@ jobs:
         query:
           type: string
           description: "search query"
+        queries:
+          type: array
+          items:
+            type: string
+          description: "Optional supplementary queries for Steno v3; query remains the primary query."
         limit:
           type: integer
           description: "max results"
@@ -871,7 +876,9 @@ jobs:
       properties:
         path:
           type: string
-          description: "workspace-relative path; markdown only"
+          description: >-
+            Workspace-relative .md path (.md added if no suffix);
+            only daily/ and digest/ are indexed by default.
         name:
           type: string
           description: "frontmatter name"
@@ -1118,8 +1125,30 @@ components:
       supported_extensions: [ "md" ]
       embed_toc: true
       max_ast_sections: 100
-      include_frontmatter_in_metadata: false
-      include_frontmatter_keys_in_metadata: []  # empty = all non-empty frontmatter keys
+      include_frontmatter_in_metadata: true
+      # Only project retrieval fields. User metadata must not supply section_path or other source coordinates.
+      include_frontmatter_keys_in_metadata:
+        - supersedes_ids
+        - supersedes
+        - five4_op
+        - five4_item
+        - five4_target
+        - op
+        - item
+        - target
+        - event_type
+        - date_clue_text
+        - status
+        - known_at
+        - timestamp
+        - entities
+        - entity_keys
+        - revoked
+        - _REVOKED
+        - secret
+        - _SECRET
+        - session_id
+        - session
     json:
       backend: json
       supported_extensions: [ "json" ]

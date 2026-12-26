@@ -1,12 +1,15 @@
 """One-shot change producer: diff watched files against file_store/file_catalog."""
 
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 from ._change_batch import coalesce_changes
 from ._watch_rules import build_context_watch_rules, managed_index_job
 from ..base_step import BaseStep
+from ...components.file_chunker import MarkdownFileChunker
+from ...components.file_store import LocalFileStore
 from ...core.registry import R
+from ...enumeration import ComponentEnum
 from ...schema import FileNode
 from ...utils.files.file_version import stat_version
 from ...utils.files.file_watch import WatchRule, collect_existing, diff_files
@@ -47,6 +50,32 @@ class InitChangesStep(BaseStep):
             return await self.file_catalog.get_nodes()
         raise ValueError("init_changes_step.monitor_type must be 'file_store' or 'file_catalog'")
 
+    def _markdown_recovery_check(self) -> Callable[[FileNode], bool] | None:
+        """Older stores kept frontmatter on nodes only, even when file stats are still current."""
+        if not self.require_success or self.monitor_type != "file_store" or self.app_context is None:
+            return None
+        if not isinstance(self.file_store, LocalFileStore):
+            return None
+        chunkers = self.app_context.components.get(ComponentEnum.FILE_CHUNKER, {})
+        # Match the first registered handler for .md, just as UpdateIndexStep does.
+        chunker = next(
+            (c for c in chunkers.values() if any(ext.lower().lstrip(".") == "md" for ext in c.supported_extensions)),
+            None,
+        )
+        if not isinstance(chunker, MarkdownFileChunker) or not chunker.include_frontmatter_in_metadata:
+            return None
+        chunks = self.file_store.file_chunks
+
+        def missing_metadata(node: FileNode) -> bool:
+            if not node.chunk_ids or not node.path.lower().endswith(".md"):
+                return False
+            expected = chunker.frontmatter_metadata(node.front_matter)
+            return bool(expected) and any(
+                cid not in chunks or expected.keys() - chunks[cid].metadata.keys() for cid in node.chunk_ids
+            )
+
+        return missing_metadata
+
     @staticmethod
     def diff(
         existing: dict[str, float],
@@ -54,6 +83,7 @@ class InitChangesStep(BaseStep):
         workspace_path: Path,
         *,
         refresh_legacy_versions: bool = False,
+        needs_rechunk: Callable[[FileNode], bool] | None = None,
     ) -> tuple[list[dict], dict[str, int]]:
         """Compute added/modified/deleted vs ``nodes`` and return (changes, counts)."""
         indexed = {
@@ -73,7 +103,7 @@ class InitChangesStep(BaseStep):
             except FileNotFoundError:
                 disk_mtimes.pop(path)
             else:
-                if stat_version(current) != node.source_version:
+                if stat_version(current) != node.source_version or (needs_rechunk and needs_rechunk(node)):
                     disk_mtimes[path] = float("inf")
         return diff_files(disk_mtimes, {path: node.st_mtime for path, node in indexed.items()})
 
@@ -83,7 +113,11 @@ class InitChangesStep(BaseStep):
         existing = collect_existing(rules, recursive=self.recursive)
         nodes = await self._load_indexed_nodes()
         changes, counts = self.diff(
-            existing, nodes, self.workspace_path, refresh_legacy_versions=self.require_success,
+            existing,
+            nodes,
+            self.workspace_path,
+            refresh_legacy_versions=self.require_success,
+            needs_rechunk=self._markdown_recovery_check(),
         )
         changes = coalesce_changes(changes)
         self.context["changes"] = changes
@@ -108,6 +142,7 @@ class InitChangesStep(BaseStep):
             self.logger.info(f"[{self.name}] {self.monitor_type}:{self.monitor_name} is up to date")
         self.context.response.metadata["counts"] = counts
         return self.context.response
+
 
 async def recover_watched_index(app_context):
     """Finish recovery of the managed Markdown index before jobs can serve."""

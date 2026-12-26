@@ -76,11 +76,7 @@ class MarkdownFileChunker(DefaultFileChunker):
 
                 with MARKDOWN_PARSE_LOCK, MarkdownRenderer() as renderer:
                     chunks = self._chunk_sections(content, Document(content), renderer, rel_path, line_offset)
-            if self.include_frontmatter_in_metadata:
-                chunk_metadata = self._chunk_metadata(
-                    front_matter,
-                    allow_keys=self.include_frontmatter_keys_in_metadata or None,
-                )
+            if chunk_metadata := self.frontmatter_metadata(front_matter):
                 for chunk in chunks:
                     chunk.metadata = {**chunk_metadata, **chunk.metadata}
 
@@ -183,19 +179,13 @@ class MarkdownFileChunker(DefaultFileChunker):
 
         return front_matter, "\n".join(lines[close_idx + 1 :]), close_idx + 1
 
-    @staticmethod
-    def _chunk_metadata(
-        front_matter: FileFrontMatter,
-        allow_keys: list[str] | None = None,
-    ) -> dict:
-        """Expose frontmatter fields on chunks so search filters can match them.
-
-        ``allow_keys`` (when non-empty) restricts the output to that subset of
-        field names; absent or empty means "all fields with non-empty values".
-        """
-        dumped = front_matter.model_dump(mode="json")
-        filtered = dumped if not allow_keys else {k: dumped.get(k) for k in allow_keys if k in dumped}
-        return {key: value for key, value in filtered.items() if value not in (None, "")}
+    def frontmatter_metadata(self, front_matter: FileFrontMatter) -> dict:
+        """Project non-empty fields consistently for new chunks and startup recovery."""
+        if not self.include_frontmatter_in_metadata:
+            return {}
+        allow_keys = set(self.include_frontmatter_keys_in_metadata) or None
+        dumped = front_matter.model_dump(mode="json", include=allow_keys)
+        return {key: value for key, value in dumped.items() if value not in (None, "")}
 
     @staticmethod
     def _sections(document, renderer) -> list[Section]:
