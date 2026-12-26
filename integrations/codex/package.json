@@ -1,7 +1,7 @@
 {
   "name": "@steno/codex",
   "private": true,
-  "version": "3.2.1",
+  "version": "3.3.0",
   "engines": { "node": ">=22.17" },
   "scripts": { "test": "node --test", "build": "node build.mjs" }
 }

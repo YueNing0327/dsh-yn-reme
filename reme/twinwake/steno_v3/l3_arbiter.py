@@ -21,14 +21,13 @@ Core guarantees:
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import lru_cache
 import logging
+from math import isfinite
 from pathlib import Path
 import re
-from typing import Sequence
-
-_LOG = logging.getLogger(__name__)
+from typing import TYPE_CHECKING, Callable, Protocol, Sequence
 
 from .contracts import (
     MAX_SUPPLEMENT_FLOOR,
@@ -41,6 +40,11 @@ from .contracts import (
 )
 from .l1_channels import bilingual_tokens
 from .l4_renderer import ANTI_FABRICATION_CONTRACT, _format_item_block, count_tokens, dry_run_tokens, strip_inline_dates
+
+if TYPE_CHECKING:
+    from ..rb_v10_distill_bala.sentence_split import SentenceSpan
+
+_LOG = logging.getLogger(__name__)
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？.!?\n])\s*")
 _CODE_BLOCK_RE = re.compile(r"```[\s\S]*?```")
@@ -183,6 +187,57 @@ def _load_rb10_pruner():
     return None
 
 
+class Pruner(Protocol):
+    """Score each source sentence once; L3 still controls the adjustments and Bala quota."""
+
+    def __call__(
+        self, query: str, spans: tuple[SentenceSpan, ...], *, same_turn_user: str
+    ) -> Sequence[float]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class CompressionObservation:
+    """Coordinates and adjusted scores from the *accepted* original-text Bala proposal."""
+
+    spans: tuple[SentenceSpan, ...]
+    scores: tuple[float, ...]
+    kept_indices: tuple[int, ...]
+    anchor_indices: tuple[int, ...]
+
+
+CompressionObserver = Callable[[EvidenceItem, CompressionObservation], None]
+
+
+@dataclass(slots=True)
+class _Prediction:
+    spans: tuple[SentenceSpan, ...]
+    features: list[list[float]]
+    scores: list[float]
+    reliable: bool
+
+
+class _CompressionRequest:
+    """Quota retries share prediction, never a previous quota's compressed text."""
+
+    def __init__(self, pruner: Pruner | None, observer: CompressionObserver | None) -> None:
+        self.pruner = pruner
+        self.observer = observer
+        self.predictions: dict[tuple[str, str], _Prediction] = {}
+        self.proposals: dict[str, list[tuple[str, CompressionObservation]]] = defaultdict(list)
+
+    def publish(self, primary: Sequence[EvidenceItem], overrides: dict[str, str]) -> None:
+        if self.observer is None:
+            return
+        for item in primary:
+            actual = overrides.get(item.item_id)
+            for proposed, observation in self.proposals.get(item.item_id, ()):
+                # Equal text at two quotas need not identify the same source indices.
+                # Keep proposal objects alive until all evictions and unfolds have settled.
+                if proposed is actual:
+                    self.observer(item, observation)
+                    break
+
+
 def _compress_long_assistant(
     item: EvidenceItem,
     query: str,
@@ -190,6 +245,7 @@ def _compress_long_assistant(
     *,
     max_asst_tokens: int | None = None,
     min_asst_trigger: int = 120,
+    request: _CompressionRequest | None = None,
 ) -> str | None:
     """Fold ONLY long assistant replies using RB-10.1 38KB Stacked-GBDT (with clean lexical fallback).
 
@@ -217,20 +273,42 @@ def _compress_long_assistant(
         if folded_tok <= target_chk and folded_tok < orig_asst_tok - 10:
             return f"用户：{item.user_text}\n助手：{asst_work}" if item.user_text else f"助手：{asst_work}"
 
-    rb10 = _load_rb10_pruner()
+    custom = request.pruner if request is not None else None
+    if custom is None:
+        rb10 = _load_rb10_pruner()
+    else:
+        from ..rb_v10_distill_bala import bala_pack, extract_block_features, has_time_anchor, split_sentences
+
+        rb10 = (None, extract_block_features, split_sentences, bala_pack, has_time_anchor)
     if rb10 is not None:
         pruner, extract_feats, split_fn, bala_pack_fn, has_time_anchor_fn = rb10
-        spans = split_fn(asst_work)
+        previous = request.predictions.get((item.item_id, asst_work)) if request is not None else None
+        spans = previous.spans if previous else split_fn(asst_work)
         if len(spans) <= 2:
             if asst_work != item.assistant_text:
                 return f"用户：{item.user_text}\n助手：{asst_work}" if item.user_text else f"助手：{asst_work}"
             return None
-        feats = extract_feats(query, spans, same_turn_user=item.user_text or "")
-        try:
-            gbdt_scores, _ = pruner.predict_block(feats)
-            base_scores = [float(x) for x in gbdt_scores]
-        except Exception:
-            base_scores = [0.5] * len(spans)
+        if previous:
+            feats, base_scores, reliable = previous.features, previous.scores, previous.reliable
+        else:
+            if request is not None:
+                spans = tuple(spans)
+            feats = extract_feats(query, spans, same_turn_user=item.user_text or "")
+            reliable = True
+            try:
+                if custom is None:
+                    raw_scores, _ = pruner.predict_block(feats)
+                else:
+                    raw_scores = custom(query, spans, same_turn_user=item.user_text or "")
+                base_scores = [float(x) for x in raw_scores]
+                if request is not None and (len(base_scores) != len(spans) or not all(map(isfinite, base_scores))):
+                    raise ValueError("Expected one finite score per sentence")
+            except Exception:
+                # Preserve native folding on model failure, but never offer fallback scores for refill.
+                reliable = False
+                base_scores = [0.5] * len(spans)
+            if request is not None:
+                request.predictions[item.item_id, asst_work] = _Prediction(spans, feats, base_scores, reliable)
 
         target_tok = max(45, int(orig_asst_tok * target_ratio))
         if max_asst_tokens is not None:
@@ -299,7 +377,23 @@ def _compress_long_assistant(
         folded_asst = pack_res.text
         if not folded_asst or count_tokens(folded_asst) >= orig_asst_tok - 10:
             return None
-        return f"用户：{item.user_text}\n助手：{folded_asst}" if item.user_text else f"助手：{folded_asst}"
+        folded = f"用户：{item.user_text}\n助手：{folded_asst}" if item.user_text else f"助手：{folded_asst}"
+        if (
+            request is not None
+            and request.observer is not None
+            and reliable
+            and asst_work == item.assistant_text
+            and "```" not in asst_work
+            and "[...]" not in asst_work
+            and pack_res.fidelity_ok
+            and pack_res.new_tokens <= target_tok
+            and set(pack_res.anchor_indices) <= set(pack_res.kept_indices)
+        ):
+            observation = CompressionObservation(
+                spans, tuple(adj_scores), pack_res.kept_indices, pack_res.anchor_indices
+            )
+            request.proposals[item.item_id].append((folded, observation))
+        return folded
 
     sents = [s.strip() for s in _SENTENCE_SPLIT_RE.split(asst_work) if s.strip()]
     if len(sents) <= 2:
@@ -416,8 +510,15 @@ def _register_packed(
             packed_user_texts.add(u_clean)
 
 
-def arbitrate_and_pack(view: AuthorizedView, adj: AdjudicationPlan) -> PackingPlan:
-    """Single 4,500-token budget arbiter with 4-tier elastic borrow/return."""
+def arbitrate_and_pack(
+    view: AuthorizedView,
+    adj: AdjudicationPlan,
+    *,
+    pruner: Pruner | None = None,
+    observer: CompressionObserver | None = None,
+) -> PackingPlan:
+    """Pack once. An optional observer sees only final, source-reversible P1 folds."""
+    request = _CompressionRequest(pruner, observer) if pruner is not None or observer is not None else None
     profile = view.profile
     total_budget = int(profile.total_budget)
     include_contract = bool(profile.include_contract)
@@ -524,7 +625,7 @@ def arbitrate_and_pack(view: AuthorizedView, adj: AdjudicationPlan) -> PackingPl
 
         # Stage 1A: Single-item 62% long-assistant folding (keeps 100% verbatim user text)
         if profile.enable_compression_proposals and item.allow_assistant_compress:
-            folded = _compress_long_assistant(item, view.query, target_ratio=0.62)
+            folded = _compress_long_assistant(item, view.query, target_ratio=0.62, request=request)
             if folded is not None:
                 orig_t = count_tokens(item.text)
                 new_t = count_tokens(folded)
@@ -561,7 +662,12 @@ def arbitrate_and_pack(view: AuthorizedView, adj: AdjudicationPlan) -> PackingPl
                         max_asst = 220 if rank_idx < 4 else (110 if rank_idx < 8 else 65)
                         min_trig = 70
                     folded_prev = _compress_long_assistant(
-                        prev, view.query, target_ratio=ratio, max_asst_tokens=max_asst, min_asst_trigger=min_trig
+                        prev,
+                        view.query,
+                        target_ratio=ratio,
+                        max_asst_tokens=max_asst,
+                        min_asst_trigger=min_trig,
+                        request=request,
                     )
                     stage1b_compressed.add(tag)
                     if folded_prev is not None:
@@ -620,7 +726,7 @@ def arbitrate_and_pack(view: AuthorizedView, adj: AdjudicationPlan) -> PackingPl
                     dropped.pop(item.item_id, None)
                     continue
                 if profile.enable_compression_proposals and item.allow_assistant_compress:
-                    folded = _compress_long_assistant(item, view.query, target_ratio=0.62)
+                    folded = _compress_long_assistant(item, view.query, target_ratio=0.62, request=request)
                     if folded is not None:
                         orig_t = count_tokens(item.text)
                         new_t = count_tokens(folded)
@@ -654,7 +760,12 @@ def arbitrate_and_pack(view: AuthorizedView, adj: AdjudicationPlan) -> PackingPl
                                 max_asst = 220 if rank_idx < 4 else (110 if rank_idx < 8 else 65)
                                 min_trig = 70
                             folded_prev = _compress_long_assistant(
-                                prev, view.query, target_ratio=ratio, max_asst_tokens=max_asst, min_asst_trigger=min_trig
+                                prev,
+                                view.query,
+                                target_ratio=ratio,
+                                max_asst_tokens=max_asst,
+                                min_asst_trigger=min_trig,
+                                request=request,
                             )
                             stage1b_compressed.add(tag)
                             if folded_prev is not None:
@@ -812,7 +923,7 @@ def arbitrate_and_pack(view: AuthorizedView, adj: AdjudicationPlan) -> PackingPl
                 continue
             if profile.enable_compression_proposals and item.allow_assistant_compress:
                 folded = _compress_long_assistant(
-                    item, view.query, target_ratio=0.25, max_asst_tokens=100, min_asst_trigger=60
+                    item, view.query, target_ratio=0.25, max_asst_tokens=100, min_asst_trigger=60, request=request
                 )
                 if folded is not None:
                     orig_t = count_tokens(item.text)
@@ -924,6 +1035,8 @@ def arbitrate_and_pack(view: AuthorizedView, adj: AdjudicationPlan) -> PackingPl
         dedup_skipped=dedup_skipped,
     )
 
+    if request is not None:
+        request.publish(p1_primary, text_overrides)
     return PackingPlan(
         p1_primary=tuple(p1_primary),
         p1_anchored=tuple(p1_anchored),

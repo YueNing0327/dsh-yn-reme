@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime
 import math
+import os
 from time import perf_counter
 from typing import Any, Iterable, Mapping, Sequence
 from uuid import uuid4
@@ -32,7 +33,7 @@ from .l1_channels import (
     should_trigger_broad_channel,
 )
 from .l2_adjudicator import adjudicate
-from .l3_arbiter import arbitrate_and_pack
+from .l3_arbiter import CompressionObservation, Pruner, arbitrate_and_pack
 from .l4_renderer import commit_and_render
 from .temporal_broad import build_enhanced_broad_channel, build_enhanced_event_channel
 
@@ -246,11 +247,117 @@ def _empty_render_receipt(
 
 
 class StenoV3Pipeline:
-    """Stateless, thread-safe Steno v3 memory read pipeline."""
+    """Steno v3 memory reader with request-local post-commit refill.
 
-    def __init__(self, profile: PipelineProfile | None = None, *, due_request: DueRequest | None = None) -> None:
+    STENO_BALANCED_REFILL defaults to 1. Set it to 0 to bypass the injected
+    pruner, observations, side vectors and refill on the next read.
+    External scores are assumed to come from R4 unless the caller supplies
+    r4_ids (pass an empty iterable for non-R4 fallback). Optional refill_vectors
+    are keyed by record ID and used only for graph edges, never native L2.
+    """
+
+    def __init__(
+        self,
+        profile: PipelineProfile | None = None,
+        *,
+        due_request: DueRequest | None = None,
+        pruner: Pruner | None = None,
+    ) -> None:
+        self.pruner = pruner
         self.due_request = due_request
         self.profile = profile or PipelineProfile()
+
+    def _finish(
+        self,
+        view: AuthorizedView,
+        t0: float,
+        *,
+        dialogue_items: Sequence[EvidenceItem],
+        verbatim_items: Sequence[EvidenceItem],
+        event_items: Sequence[EvidenceItem],
+        broad_items: Sequence[EvidenceItem],
+        neighbor_items: Sequence[EvidenceItem],
+        recent_items: Sequence[EvidenceItem],
+        external_rank_scores: Mapping[str, float] | None,
+        head_map: Mapping[str, tuple[str, ...]],
+        r4_ids: Iterable[str],
+        refill_vectors: Mapping[str, Sequence[float]] | None,
+    ) -> RenderReceipt:
+        """Share one native arbitration and commit for both single and fused queries."""
+        enabled = os.getenv("STENO_BALANCED_REFILL", "1").strip().lower() not in {"0", "off", "false", "no"}
+        eligible = frozenset(r4_ids).intersection(external_rank_scores or ()) if enabled else frozenset()
+        candidates: Sequence[EvidenceItem] = ()
+        scores: Mapping[str, float] = {}
+        observations: dict[str, CompressionObservation] = {}
+
+        def observe_scores(items: Sequence[EvidenceItem], values: Mapping[str, float]) -> None:
+            nonlocal candidates, scores
+            candidates, scores = items, values
+
+        def observe_compression(item: EvidenceItem, observation: CompressionObservation) -> None:
+            observations[item.item_id] = observation
+
+        l1_counts = {
+            "dialogue": len(dialogue_items),
+            "verbatim": len(verbatim_items),
+            "event": len(event_items),
+            "broad": len(broad_items),
+            "neighbor": len(neighbor_items),
+            "recent": len(recent_items),
+        }
+
+        # L2: Single deterministic 0-LLM adjudicator (with Head Resolution)
+        adj = adjudicate(
+            view,
+            dialogue_items=dialogue_items,
+            verbatim_items=verbatim_items,
+            event_items=event_items,
+            broad_items=broad_items,
+            neighbor_items=neighbor_items,
+            recent_items=recent_items,
+            external_rank_scores=external_rank_scores,
+            on_scored=observe_scores if eligible else None,
+            head_map=head_map,
+        )
+
+        # L3: Single 4,500-token Budget Arbiter & Packer
+        plan = arbitrate_and_pack(
+            view,
+            adj,
+            pruner=self.pruner if enabled else None,
+            observer=observe_compression if enabled else None,
+        )
+
+        # L4: Single-pass Renderer + Pre-Commit Live Revocation Gate
+        elapsed_ms = (perf_counter() - t0) * 1000.0
+        base = commit_and_render(
+            view,
+            plan,
+            l1_counts=l1_counts,
+            l2_primary_ids=tuple(it.item_id for it in adj.primary_items),
+            l2_dropped=adj.dropped_reasons,
+            elapsed_ms=elapsed_ms,
+        )
+        if not enabled or not base.commit_ok or base.commit_reject_reason or not base.text:
+            return base
+        if not observations and not (eligible and adj.primary_items):
+            return base
+
+        from .balanced_refill import refill
+        from .refill_rank import rank_candidates
+
+        ranked = rank_candidates(
+            candidates,
+            scores,
+            adj.primary_items,
+            alpha=view.profile.dedup_alpha,
+            correction_exempt=view.profile.enable_correction_exempt_dedup,
+            query=view.query,
+            eligible=eligible,
+            vectors=refill_vectors,
+            head=view.profile.max_primary,
+        )
+        return refill(view, base, ranked=ranked, eligible=eligible, observations=observations)
 
     def run_view(
         self,
@@ -259,6 +366,8 @@ class StenoV3Pipeline:
         query_embedding: Sequence[float] | None = None,
         precomputed_vec_scores: Mapping[str, float] | None = None,
         external_rank_scores: Mapping[str, float] | None = None,
+        r4_ids: Iterable[str] | None = None,
+        refill_vectors: Mapping[str, Sequence[float]] | None = None,
     ) -> RenderReceipt:
         t0 = perf_counter()
 
@@ -276,6 +385,10 @@ class StenoV3Pipeline:
             ]
         supersedes_map, head_map, status_map = build_links_and_status(view.records)
 
+        # Bind provenance before Due/A1 can promote additional records. An
+        # explicit empty iterable denotes native (non-R4) fallback scores.
+        if r4_ids is None:
+            r4_ids = external_rank_scores or ()
         if self.due_request is not None:
             view, external_rank_scores = self.due_request.apply(view, view.query, external_rank_scores, status_map)
 
@@ -347,18 +460,9 @@ class StenoV3Pipeline:
             should_trigger=broad_trigger,
         )
 
-        l1_counts = {
-            "dialogue": len(dialogue_items),
-            "verbatim": len(verbatim_items),
-            "event": len(event_items),
-            "broad": len(broad_items),
-            "neighbor": len(neighbor_items),
-            "recent": len(recent_items),
-        }
-
-        # L2: Single deterministic 0-LLM adjudicator (with Head Resolution)
-        adj = adjudicate(
+        return self._finish(
             view,
+            t0,
             dialogue_items=dialogue_items,
             verbatim_items=verbatim_items,
             event_items=event_items,
@@ -367,20 +471,8 @@ class StenoV3Pipeline:
             recent_items=recent_items,
             external_rank_scores=eff_ext_scores,
             head_map=head_map,
-        )
-
-        # L3: Single 4,500-token Budget Arbiter & Packer
-        plan = arbitrate_and_pack(view, adj)
-
-        # L4: Single-pass Renderer + Pre-Commit Live Revocation Gate
-        elapsed_ms = (perf_counter() - t0) * 1000.0
-        return commit_and_render(
-            view,
-            plan,
-            l1_counts=l1_counts,
-            l2_primary_ids=tuple(it.item_id for it in adj.primary_items),
-            l2_dropped=adj.dropped_reasons,
-            elapsed_ms=elapsed_ms,
+            r4_ids=r4_ids,
+            refill_vectors=refill_vectors,
         )
 
     def run(
@@ -399,6 +491,8 @@ class StenoV3Pipeline:
         query_embedding: Sequence[float] | None = None,
         precomputed_vec_scores: Mapping[str, float] | None = None,
         external_rank_scores: Mapping[str, float] | None = None,
+        r4_ids: Iterable[str] | None = None,
+        refill_vectors: Mapping[str, Sequence[float]] | None = None,
         request_id: str | None = None,
     ) -> RenderReceipt:
         view = build_authorized_view(
@@ -420,6 +514,8 @@ class StenoV3Pipeline:
             query_embedding=query_embedding,
             precomputed_vec_scores=precomputed_vec_scores,
             external_rank_scores=external_rank_scores,
+            r4_ids=r4_ids,
+            refill_vectors=refill_vectors,
         )
 
     def run_multi_query_view(
@@ -431,6 +527,8 @@ class StenoV3Pipeline:
         query_embeddings: Sequence[Sequence[float] | None] | None = None,
         precomputed_vec_scores_list: Sequence[Mapping[str, float] | None] | None = None,
         external_rank_scores_list: Sequence[Mapping[str, float] | None] | None = None,
+        r4_ids: Iterable[str] | None = None,
+        refill_vectors: Mapping[str, Sequence[float]] | None = None,
     ) -> RenderReceipt:
         t0 = perf_counter()
         active_indices = [i for i, q in enumerate(queries) if isinstance(q, str) and q.strip()]
@@ -466,6 +564,8 @@ class StenoV3Pipeline:
                 query_embedding=emb0,
                 precomputed_vec_scores=vec0,
                 external_rank_scores=ext0,
+                r4_ids=r4_ids,
+                refill_vectors=refill_vectors,
             )
 
         # >= 2 queries -> share L0 AuthorizedView + Five4 links/status once, run L1 per query, merge before L2
@@ -606,18 +706,12 @@ class StenoV3Pipeline:
         )
         merged_view = view if view.query == merged_query else replace(view, query=merged_query)
 
-        l1_counts = {
-            "dialogue": len(dialogue_items),
-            "verbatim": len(verbatim_items),
-            "event": len(event_items),
-            "broad": len(broad_items),
-            "neighbor": len(neighbor_items),
-            "recent": len(recent_items),
-        }
-
-        # L2 -> L3 -> L4 on unified merged candidate pool (single <= 4,500 tok packet)
-        adj = adjudicate(
+        if r4_ids is None:
+            raw_scores = external_rank_scores_list or ()
+            r4_ids = (key for i in active_indices if i < len(raw_scores) for key in (raw_scores[i] or ()))
+        return self._finish(
             merged_view,
+            t0,
             dialogue_items=dialogue_items,
             verbatim_items=verbatim_items,
             event_items=event_items,
@@ -626,16 +720,8 @@ class StenoV3Pipeline:
             recent_items=recent_items,
             external_rank_scores=merged_ext_scores,
             head_map=head_map,
-        )
-        plan = arbitrate_and_pack(merged_view, adj)
-        elapsed_ms = (perf_counter() - t0) * 1000.0
-        return commit_and_render(
-            merged_view,
-            plan,
-            l1_counts=l1_counts,
-            l2_primary_ids=tuple(it.item_id for it in adj.primary_items),
-            l2_dropped=adj.dropped_reasons,
-            elapsed_ms=elapsed_ms,
+            r4_ids=r4_ids,
+            refill_vectors=refill_vectors,
         )
 
     def run_multi_query(
@@ -655,6 +741,8 @@ class StenoV3Pipeline:
         query_embeddings: Sequence[Sequence[float] | None] | None = None,
         precomputed_vec_scores_list: Sequence[Mapping[str, float] | None] | None = None,
         external_rank_scores_list: Sequence[Mapping[str, float] | None] | None = None,
+        r4_ids: Iterable[str] | None = None,
+        refill_vectors: Mapping[str, Sequence[float]] | None = None,
         request_id: str | None = None,
     ) -> RenderReceipt:
         t0 = perf_counter()
@@ -699,6 +787,8 @@ class StenoV3Pipeline:
                 query_embedding=emb0,
                 precomputed_vec_scores=vec0,
                 external_rank_scores=ext0,
+                r4_ids=r4_ids,
+                refill_vectors=refill_vectors,
             )
 
         active_queries = [queries[i] for i in active_indices]
@@ -728,6 +818,8 @@ class StenoV3Pipeline:
             query_embeddings=query_embeddings,
             precomputed_vec_scores_list=precomputed_vec_scores_list,
             external_rank_scores_list=external_rank_scores_list,
+            r4_ids=r4_ids,
+            refill_vectors=refill_vectors,
         )
 
 

@@ -862,6 +862,8 @@ async def _run_steno_v3_branch(
             query_embeddings=eff_query_embs,
             precomputed_vec_scores_list=vec_scores_list,
             external_rank_scores_list=ext_scores_list,
+            # Fused fallback scores are valid native input, not R4 provenance.
+            r4_ids=(key for _, _, r4 in per_query_raw for key in r4),
             request_id=request_id,
         )
     else:
@@ -922,6 +924,7 @@ async def _run_steno_v3_branch(
             query_embedding=q_vec,
             precomputed_vec_scores=vec_scores,
             external_rank_scores=ext_scores,
+            r4_ids=filtered_r4_s.keys(),
             request_id=request_id,
         )
 

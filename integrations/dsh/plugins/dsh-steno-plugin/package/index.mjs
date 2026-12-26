@@ -19,7 +19,7 @@ import { SpaceRegistry } from './lib/space-registry.mjs';
 import { mountWorkspaceGateway } from './lib/workspace-gateway.mjs';
 
 export const name = 'steno-memory';
-export const PLUGIN_VERSION = '3.2.1';
+export const PLUGIN_VERSION = '3.3.0';
 export const inject = ['tools', 'sessions'];
 
 function readCtxBaseDir(ctx) {

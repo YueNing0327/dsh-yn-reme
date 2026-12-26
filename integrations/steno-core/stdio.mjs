@@ -47,7 +47,7 @@ export function serveRegistry(options) {
 /** Newline-delimited JSON-RPC 2.0. Call returns the same {text,isError} the host plugin sees. */
 export async function serveStdio({
   tools, call, input = process.stdin, output = process.stdout,
-  serverInfo = { name: 'Steno', version: '3.2.1' },
+  serverInfo = { name: 'Steno', version: '3.3.0' },
 }) {
   const names = new Set(tools.map(tool => tool.name));
   if (names.size !== tools.length) throw new Error('Duplicate MCP tool name');

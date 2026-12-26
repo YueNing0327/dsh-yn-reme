@@ -14,7 +14,7 @@ import { setTimeout } from 'node:timers/promises';
 import { DEFAULT_HOT_MAX_TOKENS, DEFAULT_HOT_ORDER } from './config.mjs';
 
 export const HOT_SECTION_NAME = 'steno-hot-layer';
-export const HOT_LAYER_VERSION = '3.2.1';
+export const HOT_LAYER_VERSION = '3.3.0';
 
 let tokenizerName = 'builtin-heuristic-v1';
 let tokenizerFn = heuristicCountTokens;

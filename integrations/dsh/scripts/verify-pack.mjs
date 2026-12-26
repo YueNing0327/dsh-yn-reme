@@ -49,7 +49,7 @@ try {
   assert.equal([...files].filter(f => f.startsWith(bundle)).length, runtime.length);
   await execFileAsync(process.execPath, ['--input-type=module', '-e', [
     "import {PLUGIN_VERSION} from './index.mjs';",
-    "if (PLUGIN_VERSION !== '3.2.1') process.exit(1);",
+    "if (PLUGIN_VERSION !== '3.3.0') process.exit(1);",
   ].join(' ')], { cwd: unpacked, windowsHide: true });
   console.log('[PASS] offline import + byte-identical bundled client core: ' + runtime.length + ' files');
 
@@ -101,7 +101,7 @@ with zipfile.ZipFile(sys.argv[1]) as wheel:
 
   const pkg = JSON.parse(await readFile(path.join(unpacked, 'package.json'), 'utf8'));
   assert.equal(pkg.name, '@yuening0327/dsh-steno-plugin');
-  assert.equal(pkg.version, '3.2.1');
+  assert.equal(pkg.version, '3.3.0');
   assert.equal(pkg.repository.url, 'git+https://github.com/YueNing0327/dsh-yn-steno.git');
   for (const file of files) {
     assert.doesNotMatch(file, /(?:^|\/)(?:instance-token|\.env|\.venv|__pycache__|node_modules)(?:$|\/)/);

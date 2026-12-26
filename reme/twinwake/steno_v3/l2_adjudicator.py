@@ -12,7 +12,7 @@ Design invariants:
 from __future__ import annotations
 
 import math
-from typing import Mapping, Sequence
+from typing import Callable, Mapping, Sequence
 
 try:
     import numpy as _np  # type: ignore
@@ -218,6 +218,7 @@ def adjudicate(
     recent_items: Sequence[EvidenceItem],
     external_rank_scores: Mapping[str, float] | None = None,
     head_map: Mapping[str, tuple[str, ...]] | None = None,
+    on_scored: Callable[[Sequence[EvidenceItem], Mapping[str, float]], None] | None = None,
 ) -> AdjudicationPlan:
     """Single deterministic L2 adjudicator producing primary set, anchored deps, and supplements."""
     profile = view.profile
@@ -264,6 +265,9 @@ def adjudicate(
         correction_exempt=profile.enable_correction_exempt_dedup,
     )
     dropped.update(prim_dropped)
+    if on_scored is not None:
+        # Expose exactly the second AdaGReS inputs without rerunning selection.
+        on_scored(tuple(base_scored), dict(adj_scores))
 
     primary_roots = {it.span.root_id for it in primary_list}
     primary_ids = {it.item_id for it in primary_list}

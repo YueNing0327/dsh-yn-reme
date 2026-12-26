@@ -68,6 +68,18 @@ _STATUS_LABELS = {
 }
 
 
+class DisplayOverrides(dict[str, str]):
+    """Keep the existing folded-text mapping separate from the compact header mask.
+
+    Only IDs present at the native commit may be marked. A later insertion
+    always gets a full header, even if it precedes every original turn.
+    """
+
+    def __init__(self, folded: Mapping[str, str], compact_ids: frozenset[str] = frozenset()) -> None:
+        super().__init__(folded)
+        self.compact_ids = compact_ids
+
+
 def _format_item_block(item: EvidenceItem, text_overrides: Mapping[str, str]) -> str:
     st_tag = item.metadata.get("status_tag") if isinstance(item.metadata, Mapping) else None
     st_suffix = f" | {_STATUS_LABELS[st_tag]}" if st_tag in _STATUS_LABELS else ""
@@ -84,7 +96,12 @@ def _format_item_block(item: EvidenceItem, text_overrides: Mapping[str, str]) ->
             tag = f"[user @ {ts}{st_suffix}]" if ts else f"[user{st_suffix}]"
             parts.append(f"{tag} {item.user_text}")
         if item.assistant_text:
-            tag = f"[assistant @ {ts}]" if ts else "[assistant]"
+            compact = (
+                item.user_text
+                and isinstance(text_overrides, DisplayOverrides)
+                and item.item_id in text_overrides.compact_ids
+            )
+            tag = f"[assistant @ {ts}]" if ts and not compact else "[assistant]"
             parts.append(f"{tag} {item.assistant_text}")
         if parts:
             return "\n".join(parts)

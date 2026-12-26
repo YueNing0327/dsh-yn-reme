@@ -1,6 +1,6 @@
 # Steno v3 架构手册：一条记忆怎样走到回答里
 
-适用范围：DSH 桌面插件 **3.1.0**、检索核心 **v3.2.1**。本文按 [c99d84bc](https://github.com/YueNing0327/dsh-yn-steno/commit/c99d84bc885971a3508e01b5b30b16ed86e99b74) 核对默认实现。插件、Python 包和检索算法各有版本号；排障时还要核实运行中的服务加载了哪一份代码。
+适用范围：[Steno v3.3.0](https://github.com/YueNing0327/dsh-yn-steno/tree/v3.3.0) 的 DSH 桌面插件和检索核心。上游 Python 包仍为 `reme-ai 0.4.3`，请按发行附件的 SHA-256 区分构建，并核实运行中服务实际加载的代码。
 
 [安装与配置](../../integrations/dsh/README_ZH.md) · [设计取舍与评测方法](methodology.md) · [追踪一条证据](#trace) · [故障排查](#debug)
 
@@ -34,7 +34,7 @@ DSH Desktop
  │                           L1 逐查询提名，合并排名
  │                           L2 主选、去重和依赖归类
  │                           L3 共用预算，取舍内容
- │                           L4 复核、渲染、提交 → 答题模型
+ │                           L4 复核、渲染、提交 → 可逆回填与复核 → 答题模型
  └─ 侧栏 → 只读网关 → 按专区路由查看状态、笔记和热层
 ```
 
@@ -283,6 +283,14 @@ R4 给适配层的是排序信号，头部条目会按名次重新编码，所�
 提供 `live_auth_checker` 时，提交前按证据再查一次。若授权发生变化，剔除失去资格的条目以及缺失所需引用的日期线索，重新渲染、重算。此时可能同时看到 `commit_ok=true` 和以 `revoked_stripped:` 开头的原因，表示**清理后的包**通过，不代表所有原始候选都通过。
 
 正常提交时，如果额外的冲突对照提示导致超限，渲染器会尝试去掉该提示再计数。最终仍超限则拒交。计数优先用 `cl100k_base`，不可用时按字符估算。预算约束针对本地计数器，不能承诺任一下游模型计费正好相同。适配层遇到提交拒绝返回空正文；执行过程中出现未处理异常而走备用检索，是另一类结果。
+
+### 3.3.0 如何复用剩余预算
+
+[读取流水线](../../reme/twinwake/steno_v3/pipeline.py)先拿到原生 L4 的交付结果 `BaseDelivered`。例如同一轮的用户和助手标题都有相同时间，回填可以省掉助手标题的重复时间，但不会改写原话。[回填器](../../reme/twinwake/steno_v3/balanced_refill.py)先尝试补回被折叠的原句，再试装其他合格证据。两步共用同一份预算，每笔都按整包重算，并[逆向核对](../../reme/twinwake/steno_v3/refill_checks.py)原块、来源、偏移和正文。没有增量就不缩短标题。撤权始终优先于保留旧块。
+
+开发者可向 [L3](../../reme/twinwake/steno_v3/l3_arbiter.py) 的 `arbitrate_and_pack` 传入 `pruner(query, spans, *, same_turn_user)` 返回逐句分数，以及 `observer(item, observation)` 观察最终采纳且可逆的 P1 折叠。额度与锚点仍由 L3 管理。流水线构造器接受 `pruner`，由流水线内部收集观察结果。
+
+`STENO_BALANCED_REFILL` 默认为 `1`。设为 `0` 后，读取进程在下一次结算时跳过注入的剪枝器、观察和回填；不需要改索引。启动后另开终端设置环境变量不会改变运行中的进程。
 
 <a id="trace"></a>
 

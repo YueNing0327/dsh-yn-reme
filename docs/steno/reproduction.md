@@ -2,7 +2,7 @@
 
 **第一次复现，先别跑整张卷子。** 给同一套检索代码五条虚构记录，问两次同一个问题，只把时间往后拨一天。周二应看不到周三的暂停通知；周三应能看到它；两次都不能读到已撤回的记录。如果这一步就不对，先查输入和准入，不必花钱请模型答题。
 
-本文配套 DSH 插件 **3.1.0**、ReMe Python 包 **0.4.3**、Steno 检索核心 **v3.2.1**。源码参照 [0d3a1a28](https://github.com/YueNing0327/dsh-yn-steno/tree/0d3a1a28222fd8e06dead5585702e7c177488a1d)。三个版本号分别描述不同部件，不能相互代替。
+本文配套 [Steno v3.3.0](https://github.com/YueNing0327/dsh-yn-steno/tree/v3.3.0) 插件和检索核心。ReMe Python 包版本仍为 **0.4.3**，请使用发布页的 SHA-256 区分构建。文末历史实验的环境和成绩不代表本版重测。
 
 [查实现：架构手册](architecture.md) · [查取舍：读取方法论](methodology.md) · [查实验解释：评价与复盘](evaluation.md) · [安装插件](../../integrations/dsh/README_ZH.md)
 
@@ -29,7 +29,7 @@
 ~~~powershell
 git clone https://github.com/YueNing0327/dsh-yn-steno.git steno-repro
 Set-Location steno-repro
-git switch --detach 0d3a1a28222fd8e06dead5585702e7c177488a1d
+git switch --detach v3.3.0
 git rev-parse HEAD
 $env:PYTHONUTF8 = "1"
 python --version
@@ -134,10 +134,12 @@ for day, expected in [(22, {"A", "B"}), (23, {"A", "B", "C"})]:
 
 ~~~powershell
 & $py -m pytest -q -rs --tb=short tests/unit/test_exam_product_parity.py tests/unit/test_steno_v3_architecture.py tests/unit/test_steno_write_create_only.py tests/unit/test_steno_v3_main_adapter.py tests/unit/test_local_hf_embedding_parity.py
+& $py -m pytest -q -rs --tb=short tests/test_steno_balanced_refill.py tests/test_steno_refill_compression.py tests/test_steno_refill_rank.py
 ~~~
 
 | 测试入口 | 真正覆盖的部分 | 最容易误读的地方 |
 |---|---|---|
+| [均衡回填](../../tests/test_steno_balanced_refill.py) | 已交付证据保留、预算、授权、回退；另两份测试覆盖剪枝接口与排名 | 证据交付不是最终回答正确率。 |
 | [核心约束](../../tests/unit/test_steno_v3_architecture.py) | 时间截止、权限、证据选择、补证、预算与提交 | 构造样例不等于真实长历史分布。 |
 | [写入](../../tests/unit/test_steno_write_create_only.py) | 同名拒绝、并发唯一写入、更正关联、管理路径 | 有些用例直接把文件元数据交给适配器，不证明默认切块器保留了相同字段。 |
 | [产品入口一致性](../../tests/unit/test_exam_product_parity.py) | 相同输入下直接调用核心与经过 SearchStep，核对主来源、文字、R4、预算和开关 | 使用内存文件存储和确定性测试向量；不是实际下载的模型，更不是桌面验收。 |
@@ -162,9 +164,9 @@ try {
 }
 ~~~
 
-在独立检出中运行，`npm ci` 会按锁文件重建该目录的依赖。三个检查依次是[工具](../../integrations/dsh/plugins/dsh-steno-plugin/test/acceptance.mjs)、[侧栏](../../integrations/dsh/plugins/dsh-memory-panel/test/acceptance.mjs)和[组合插件](../../integrations/dsh/tests/steno-suite.test.mjs)。本版分别有 12、11、6 个检查。前一项失败可能导致后续项根本没运行。
+在独立检出中运行，`npm ci` 会按锁文件重建该目录的依赖。前三组检查依次是[工具](../../integrations/dsh/plugins/dsh-steno-plugin/test/acceptance.mjs)、[侧栏](../../integrations/dsh/plugins/dsh-memory-panel/test/acceptance.mjs)和[组合插件](../../integrations/dsh/tests/steno-suite.test.mjs)。本版分别有 12、15、6 个检查，之后还有多空间、队列与后端等测试。前一项失败可能导致后续项根本没运行。
 
-例如传错 `queries` 的类型，真实宿主依赖可能在调用插件之前就拒绝，而简化接口可能返回错误文字。验证目标是**拒绝原因正确、没有多余请求**，不应要求两套接口用同一种方式报错。即使依赖已安装，侧栏测试仍可使用模拟宿主，不能将这 29 项称为 Electron 实机通过。
+例如传错 `queries` 的类型，真实宿主依赖可能在调用插件之前就拒绝，而简化接口可能返回错误文字。验证目标是**拒绝原因正确、没有多余请求**，不应要求两套接口用同一种方式报错。即使依赖已安装，侧栏测试仍可使用模拟宿主，不能将这些检查称为 Electron 实机通过。
 
 
 <a id="desktop"></a>
@@ -195,15 +197,18 @@ if ((Get-FileHash -Algorithm SHA256 $weight).Hash -ne $expected) { throw 'Model 
 
 ### 5.2 单独验收用户实际安装的包
 
-在干净的测试桌面或隔离虚拟机中，按[安装说明](../../integrations/dsh/README_ZH.md)准备后端和桌面端。不要在日用配置里做卸载试验。源码目录、源码压缩包和 [v3.1.0 发布附件](https://github.com/YueNing0327/dsh-yn-steno/releases/tag/v3.1.0) 不是同一件东西。前两者不保证含构建好的 Python wheel。
+在干净的测试桌面或隔离虚拟机中，按[安装说明](../../integrations/dsh/README_ZH.md)准备后端和桌面端。不要在日用配置里做卸载试验。源码目录、源码压缩包和 [v3.3.0 发布附件](https://github.com/YueNing0327/dsh-yn-steno/releases/tag/v3.3.0) 不是同一件东西。前两者不保证含构建好的 Python wheel。
 
-下例只下载、验包，不安装。固定版本而不是使用会移动的 `latest`。若使用 GitHub 同名附件，将其放在同一目录即可跳过第一条 npm 命令。
+下例只下载、验包，不安装。固定发布版本，用同一版校验清单核对插件包。
 
 ~~~powershell
-npm pack @yuening0327/dsh-steno-plugin@3.1.0 --ignore-scripts --pack-destination $run
-$pkg = Join-Path $run 'yuening0327-dsh-steno-plugin-3.1.0.tgz'
-$sha = 'f1980f36c9ffdcf83b60255a9c6fb57455ed4e398d332bb327194cf31af5a6c2'
-if ((Get-FileHash -Algorithm SHA256 $pkg).Hash -ne $sha) { throw 'Package mismatch' }
+$release = 'https://github.com/YueNing0327/dsh-yn-steno/releases/download/v3.3.0'
+$name = 'yuening0327-dsh-steno-plugin-3.3.0.tgz'
+$pkg = Join-Path $run $name
+Invoke-WebRequest "$release/$name" -OutFile $pkg
+$checksums = (Invoke-RestMethod "$release/SHA256SUMS.txt") -split '\r?\n'
+$expected = "$((Get-FileHash -Algorithm SHA256 $pkg).Hash)  $name"
+if ($expected -notin $checksums) { throw 'Package mismatch' }
 tar -tf $pkg | Select-String '^package/(index.mjs|vendor/wheels/.*[.]whl)$'
 ~~~
 

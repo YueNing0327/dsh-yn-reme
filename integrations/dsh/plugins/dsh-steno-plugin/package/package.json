@@ -1,6 +1,6 @@
 {
   "name": "dsh-steno-plugin",
-  "version": "3.2.1",
+  "version": "3.3.0",
   "description": "Unified steno_-prefixed DSH memory plugin with multi-query SearchJob passthrough, file read/write tools, general query guidance, hot-layer system prompt attachment, and zero-env out-of-the-box defaults.",
   "type": "module",
   "main": "./index.mjs",

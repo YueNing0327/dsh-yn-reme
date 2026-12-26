@@ -1,4 +1,4 @@
-# Bundle patch for @yuening0327/dsh-steno-plugin (Steno v3.2.1).
+# Bundle patch for @yuening0327/dsh-steno-plugin (Steno v3.3.0).
 # Mounts the unified Steno v3 memory suite (6 steno_ tools + hot-layer + read-only panel)
 # in an isolated stenoMemory realm with zero-env auto-discovery defaults.
 - insert:

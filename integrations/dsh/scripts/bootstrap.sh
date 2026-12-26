@@ -170,7 +170,7 @@ if model_id == DEFAULT_MODEL_ID or archive_url:
         sys.exit(0)
     url = archive_url or DEFAULT_ARCHIVE_URL
     zip_path = cache_dir / (DEFAULT_SUBDIR + ".zip.part")
-    req = urllib.request.Request(url, headers={"User-Agent": "steno-bootstrap/3.2.1"})
+    req = urllib.request.Request(url, headers={"User-Agent": "steno-bootstrap/3.3.0"})
     with urllib.request.urlopen(req, timeout=600, context=build_ssl_context()) as resp, zip_path.open("wb") as out:
         while True:
             buf = resp.read(1 << 20)

@@ -2,13 +2,19 @@
 
 [English Guide](./README.md)
 
-**Steno**（`@yuening0327/dsh-steno-plugin`，v3.2.1）是面向 **DeepSeek Harness（DSH）** 的独立、本地优先长期记忆套件，托管于 [YueNing0327/dsh-yn-steno](https://github.com/YueNing0327/dsh-yn-steno)，基于上游 [AgentScope ReMe](https://github.com/agentscope-ai/ReMe) 深度扩展。
+**Steno**（`@yuening0327/dsh-steno-plugin`，v3.3.0）是面向 **DeepSeek Harness（DSH）** 的独立、本地优先长期记忆套件，托管于 [YueNing0327/dsh-yn-steno](https://github.com/YueNing0327/dsh-yn-steno)，基于上游 [AgentScope ReMe](https://github.com/agentscope-ai/ReMe) 深度扩展。
 
 从 `integrations/dsh`（源码目录或预构建 `.tgz` 发布包）一次安装，即可获得完整的 Steno v3 套件：
 - **6 个统一 `steno_*` 工具**：`steno_search`、`steno_find`、`steno_list`、`steno_load`、`steno_write`（原子只新建）、`steno_hot`。
 - **热层系统提示注入**（`order: 10300`、`interpolate: false`、`WeakMap` 会话快照、鉴权失败不注入）。
 - **合并版只读多空间记忆侧栏**（`remePanel/*` 只读 RPC 网关，严格白名单隔离，零写入、零自动记忆/梦境触发）。
 - **零环境变量自动发现**与确定性首次引导脚本（`scripts/bootstrap.ps1` / `scripts/bootstrap.sh`），适配干净的 Windows Sandbox 环境。
+
+### 3.3.0 均衡回填
+
+默认开启 `STENO_BALANCED_REFILL=1`。先固定原包已交付的证据，再用剩余预算和去掉助手标题重复时间省下的空间，补回原句或加入其他获准证据。每一步都按整包计数；授权变化优先处理。L3 支持显式传入 `pruner` 和 `observer`。
+
+让**读取进程**看到 `STENO_BALANCED_REFILL=0`，下一次读取即回到 3.2.1 路径，不改数据。只在另一个终端设置变量不会改变已启动的后端。外接后端请单独升级，按发布页的 SHA-256 核对 `reme-ai 0.4.3` 构建。
 
 ### 3.2.1 修复
 
@@ -57,10 +63,10 @@ Steno v3 HTTP 开始监听后默认在后台准备本地索引，批量计算 BM
 
 在 DSH 安装包含 Python wheel 的多空间发布包。默认创建独立的 `default` 空间，不必手动引导、选端口或写 `router.cjs`。先前发布的单库包不含本功能。
 
-新装时下载[发布包](https://github.com/YueNing0327/dsh-yn-steno/releases/download/v3.2.1/yuening0327-dsh-steno-plugin-3.2.1.tgz)，对照 [SHA256SUMS.txt](https://github.com/YueNing0327/dsh-yn-steno/releases/download/v3.2.1/SHA256SUMS.txt) 核对后，在下载目录执行下方命令。升级现有多库前先备份并查看[外接和回滚说明](docs/spaces-migration.md)。
+新装时下载[发布包](https://github.com/YueNing0327/dsh-yn-steno/releases/download/v3.3.0/yuening0327-dsh-steno-plugin-3.3.0.tgz)，对照 [SHA256SUMS.txt](https://github.com/YueNing0327/dsh-yn-steno/releases/download/v3.3.0/SHA256SUMS.txt) 核对后，在下载目录执行下方命令。升级现有多库前先备份并查看[外接和回滚说明](docs/spaces-migration.md)。
 
 ```sh
-dsh plugin --profile desktop add ./yuening0327-dsh-steno-plugin-3.2.1.tgz
+dsh plugin --profile desktop add ./yuening0327-dsh-steno-plugin-3.3.0.tgz
 ```
 
 先在 DSH 打开工作区，再从「插件」进入 Steno 的组件配置。在「工作区独立记忆」中按路径确认工作区，打开对应开关。工作区改名请在 DSH 中操作。开关只改变新会话归属，关闭后原库和队列保留，重开继续。侧栏「Steno」会分开显示本会话使用的库和正在只读浏览的库。

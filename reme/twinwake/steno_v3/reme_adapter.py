@@ -442,6 +442,7 @@ def run_reme_with_steno_v3(
     query_embedding: Sequence[float] | None = None,
     precomputed_vec_scores: Mapping[str, float] | None = None,
     external_rank_scores: Mapping[str, float] | None = None,
+    r4_ids: Iterable[str] | None = None,
     request_id: str | None = None,
     due_request: DueRequest | None = None,
 ) -> RenderReceipt:
@@ -467,6 +468,7 @@ def run_reme_with_steno_v3(
         query_embedding=query_embedding,
         precomputed_vec_scores=precomputed_vec_scores,
         external_rank_scores=external_rank_scores,
+        r4_ids=r4_ids,
         request_id=request_id,
     )
 
@@ -491,6 +493,7 @@ def run_reme_multi_with_steno_v3(
     query_embeddings: Sequence[Sequence[float] | None] | None = None,
     precomputed_vec_scores_list: Sequence[Mapping[str, float] | None] | None = None,
     external_rank_scores_list: Sequence[Mapping[str, float] | None] | None = None,
+    r4_ids: Iterable[str] | None = None,
     request_id: str | None = None,
     due_request: DueRequest | None = None,
 ) -> RenderReceipt:
@@ -525,5 +528,6 @@ def run_reme_multi_with_steno_v3(
         query_embeddings=query_embeddings,
         precomputed_vec_scores_list=precomputed_vec_scores_list,
         external_rank_scores_list=external_rank_scores_list,
+        r4_ids=r4_ids,
         request_id=request_id,
     )
