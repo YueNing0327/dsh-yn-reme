@@ -99,3 +99,26 @@ def test_path_day_preserves_local_midnight_and_no_synthetic_countdown():
     result = run_reme_with_steno_v3(query="hello", evidence_map=evidence, now=now, due_request=req)
     assert result.trace.l0_admitted == 3
     assert req.hits == {"past"}
+
+
+def test_inferred_note_date_is_not_an_independent_retrieval_hit():
+    memo = "提醒我明天交房租。"
+    notes = {"a": _note(text="Project Alpha latency"), "b": _note("daily/2026-04-19.md", memo)}
+    unrelated = run_reme_with_steno_v3(query="Project Alpha", evidence_map=notes, now=NOW)
+    assert memo not in unrelated.text and "今日事项" not in unrelated.text
+    related = run_reme_with_steno_v3(query="房租", evidence_map=notes, now=NOW)
+    assert memo in related.text and "今日事项" in related.text
+
+
+def test_no_vector_tail_or_inferred_event_for_an_unrelated_turn():
+    notes = {"a": _note(text="Project Alpha"), "b": _note("session/dialog/s.jsonl", "已完成交接", "user")}
+    result = run_reme_with_steno_v3(
+        query="Project Alpha", evidence_map=notes, now=NOW, precomputed_vec_scores={"a": 1.0}
+    )
+    assert "已完成交接" not in result.text
+
+
+def test_declared_note_status_is_still_an_explicit_event():
+    notes = {"a": _note(text="Project Alpha"), "b": _note("digest/b.md", "交接记录", status="cancelled")}
+    result = run_reme_with_steno_v3(query="Project Alpha", evidence_map=notes, now=NOW)
+    assert "cancelled" in result.text and "交接记录" in result.text

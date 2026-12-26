@@ -128,6 +128,7 @@ def build_enhanced_event_channel(
     max_vc = max(vec_scores) if vec_scores else 0.0
     has_vec = max_vc > 1e-9
 
+    note_view = any(r.extra.get("_note_body") for r in records)
     scored: list[tuple[float, int, str]] = []
     for idx, rec in enumerate(records):
         body = rec.user_text or rec.raw_text
@@ -138,9 +139,15 @@ def build_enhanced_event_channel(
         rel = (0.65 * n_vc + 0.35 * n_bm) if has_vec else n_bm
 
         st = status_map.get(rec.record_id)
-        explicit_event = bool(rec.extra.get("event_type") or rec.supersedes_ids or rec.extra.get("five4_op") or st)
+        # An inferred status (e.g. a completion verb) is not itself relevance.
+        declared = rec.extra.get("status") if rec.extra.get("_note_body") else None
+        if note_view and not declared and rel <= 0.0 and rec.record_id not in (external_rank_scores or {}):
+            st = None
+        explicit_event = bool(
+            rec.extra.get("event_type") or rec.supersedes_ids or rec.extra.get("five4_op") or declared or st
+        )
         if explicit_event:
-            ev_label = st or str(rec.extra.get("event_type") or rec.extra.get("five4_op") or "状态演进")
+            ev_label = st or str(rec.extra.get("event_type") or rec.extra.get("five4_op") or declared or "状态演进")
             scored.append((rel + 0.25, idx, ev_label))
         elif rel >= 0.48 and _EVENT_UPDATE_RE.search(body):
             scored.append((rel, idx, "偏好/指令演进"))

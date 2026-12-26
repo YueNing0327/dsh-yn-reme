@@ -290,6 +290,7 @@ def build_dialogue_channel(
     min_vc = min((v for v in vec if v > 0.0), default=0.0) if has_vec else 0.0
     vc_span = max(1e-9, max_vc - min_vc)
 
+    note_view = any(r.extra.get("_note_body") for r in records)
     fused: list[float] = []
     for i in range(len(records)):
         n_bm = (bm25[i] / max_bm) if max_bm > 1e-9 else 0.0
@@ -297,6 +298,11 @@ def build_dialogue_channel(
             n_vc = max(0.0, (vec[i] - min_vc) / vc_span) if vec[i] > 0.0 else 0.0
             rrf = (1.0 / (60.0 + vec_rank[i])) * 1.4 + ((1.0 / (60.0 + bm25_rank[i])) * 0.6 if bm25[i] > 0.0 else 0.0)
             base = 0.68 * n_vc + 0.32 * n_bm + 2.5 * rrf
+            # The desktop reader also projects unranked originals linked from notes.
+            # A position in the zero-score tail is not a retrieval hit for those records.
+            if note_view and vec[i] <= 0.0 and bm25[i] <= 0.0:
+                if not include_record_ids or records[i].record_id not in include_record_ids:
+                    base = 0.0
         else:
             rrf = (1.0 / (60.0 + bm25_rank[i])) if bm25[i] > 0.0 else 0.0
             base = n_bm + 2.0 * rrf
@@ -525,6 +531,12 @@ def build_verbatim_channel(
         if not (is_update or date_clue or rule_hit or date_hit):
             continue
 
+        # An inferred date may annotate a primary hit, not independently retrieve an
+        # unrelated note. A1 due hits and explicit metadata remain independent signals.
+        primary_only = bool(
+            note_text and date_clue and not rec.extra.get("date_clue_text")
+            and not (is_update or rule_hit or date_hit or query_target_dates or sc > 0.0)
+        )
         boost = 0.0
         if is_update:
             boost += 0.25
@@ -564,6 +576,7 @@ def build_verbatim_channel(
                 allow_assistant_compress=False,  # User verbatim is NEVER truncated
                 is_daily_index=rec.is_daily_index,
                 metadata={
+                    "primary_only": primary_only,
                     "five4_op": rec.extra.get("five4_op"),
                     "five4_item": rec.extra.get("five4_item"),
                     "status_tag": st,

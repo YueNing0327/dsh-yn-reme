@@ -285,6 +285,8 @@ def adjudicate(
         )
         if is_anchored:
             anchored_deps.append(vit)
+        elif vit.metadata.get("primary_only"):
+            dropped[vit.item_id] = "unanchored_note_date"
         else:
             independent_verbatim.append(vit)
 
