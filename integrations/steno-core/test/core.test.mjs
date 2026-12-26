@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { getToolDefinitions, openRegistry, resolveConfig, sanitizeRelativePath } from '../index.mjs';
+import { failureResult, getToolDefinitions, openRegistry, resolveConfig, sanitizeRelativePath } from '../index.mjs';
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'steno-core-'));
@@ -160,4 +160,13 @@ test('links in local file reads and implicit parent/child hot sharing are reject
   spaces[1].hotDir = join(spaces[0].hotDir, 'pools');
   save();
   assert.throws(() => open(spaces[1].workspaceDirs[0]));
+});
+
+test('model errors retain the scope and cause, not paths or response secrets', () => {
+  for (const path of [String.raw`P:\private\config.json`, '/private/config.json', String.raw`\\host\private\note`]) {
+    const result = failureResult(new Error("[alpha] ENOENT: lstat '" + path + "'"));
+    assert.match(result.text, /alpha.*ENOENT/);
+    assert.doesNotMatch(JSON.stringify(result), /private/);
+  }
+  assert.doesNotMatch(failureResult(new Error('access_token: fake-secret')).text, /fake-secret/);
 });

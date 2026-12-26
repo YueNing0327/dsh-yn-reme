@@ -55,4 +55,3 @@ A `steno-content-*.ref` is a path hash, not authority to recreate a deleted
 note. Never retry an ambiguous write blindly. `indexed` describes the creation
 response, not a guarantee that a later search will retrieve the note. A
 correction is a **new** note; link the old ID in `metadata.supersedes_ids`.
-

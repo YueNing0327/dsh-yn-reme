@@ -1,12 +1,18 @@
 import { getToolDefinitions, validateArguments } from './definitions.mjs';
 import { lookupHot } from './hot.mjs';
-import { writeNote } from './write.mjs';
+import { containsCredential, writeNote } from './write.mjs';
 import { safeError } from './client.mjs';
 
 const sets = [false, true].map(legacy => getToolDefinitions({ legacy }));
 
 export function failureResult(error) {
-  const message = safeError(error);
+  // A failed space may carry a *stringified* fs error, not the original
+  // exception. Preserve its scope and reason without disclosing host paths,
+  // credentials, or arbitrary diagnostic payloads in model context.
+  const detail = safeError(error).split(/[\r\n]/, 1)[0];
+  const message = containsCredential(detail) ? 'Steno request rejected' : detail
+    .replace(/(?:[a-z]:[\\/]|\\\\|(?:^|[\s'"(])\/).*/i, ' [local path]')
+    .replace(/\s+/g, ' ').trim().slice(0, 220);
   return { isError: true, text: 'Error: ' + message, value: { error: message } };
 }
 
