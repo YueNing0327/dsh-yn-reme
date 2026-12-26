@@ -366,7 +366,7 @@ export function createGatewayLogic(source, request = fetch, options = {}) {
             id: space.id,
             label: space.name || space.label || space.id,
             root: space.workspaceDirs?.join(' · ') || space.root || '',
-            endpoint: isLoopbackEndpoint(space.endpoint) ? space.endpoint : '',
+            endpoint: !registry && isLoopbackEndpoint(space.endpoint) ? space.endpoint : '',
           })),
         }
       } catch (error) {

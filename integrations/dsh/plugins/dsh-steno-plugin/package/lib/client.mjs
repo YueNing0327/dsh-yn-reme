@@ -407,6 +407,7 @@ export class StenoClient {
       const body = await response.json().catch(() => null);
       config.assertAvailable?.();
       const ok = Boolean(response.ok && body && (config.id && !config.legacy ? body.success === true : body.success !== false));
+      config.observeStatus?.(response.status, ok);
       return {
         ok,
         status: response.status,
@@ -415,6 +416,7 @@ export class StenoClient {
         error: ok ? '' : prefix + 'HTTP ' + response.status + ': ' + safeError(body?.answer || body?.detail || 'invalid response'),
       };
     } catch (error) {
+      if (!externalSignal?.aborted) config.observeStatus?.(0, false);
       return {
         ok: false,
         status: 0,

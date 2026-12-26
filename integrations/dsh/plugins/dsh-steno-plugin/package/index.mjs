@@ -15,6 +15,8 @@ import {
 import { resolveDefineTool } from './lib/host.mjs';
 import { SpaceRegistry } from './lib/space-registry.mjs';
 
+import { mountWorkspaceGateway } from './lib/workspace-gateway.mjs';
+
 export const name = 'steno-memory';
 export const PLUGIN_VERSION = '3.1.1';
 export const inject = ['tools', 'sessions'];
@@ -82,6 +84,12 @@ export async function mountSpaces(ctx, options, deps) {
       pending.catch(() => {});
       return pending;
     });
+    ctx.on?.('session/created', session => registry.bind(session));
+    for (const session of ctx.sessions?.list?.() ?? []) registry.bind(session);
+    if (ctx.plugin) {
+      try { await mountWorkspaceGateway(ctx, registry); }
+      catch (error) { ctx.logger?.warn?.('Steno workspace settings unavailable: ' + error.message); }
+    }
     const memoryEvents = new Set(['turn/start', 'user/message', 'assistant/message', 'turn/end']);
     ctx.on?.('session/event', (session, event) => {
       if (memoryEvents.has(event?.type)) return registry.capture(session, event);

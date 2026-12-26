@@ -374,3 +374,37 @@ test('auto-memory opt-out survives an independent switch cycle and restart, with
   assert.match(JSON.stringify(calls), /now-collected/);
   assert.doesNotMatch(JSON.stringify(calls), /not-collected/);
 });
+
+test('legacy multi-root queues cannot be paused for one owner at the expense of another', async t => {
+  const { project, primary, registry, folder, update, session, execute } = await fixture(t);
+  const directory = project.workspaceDirs[0];
+  const sibling = folder('project/sibling');
+  await update(primary, { ...project, workspaceDirs: [directory, sibling] });
+  const result = await registry.setIndependent({ directory, enabled: false });
+  assert.equal(result.error.code, 'SHARED_BINDING');
+  const view = await registry.overview();
+  assert.equal(view.workspaces.find(row => row.directory === sibling).switchError.code, 'SHARED_BINDING');
+  assert.equal(await execute(session('original')), project.id);
+  assert.equal(await execute(session('sibling', sibling)), project.id);
+  assert.equal(registry.get(project.id).writer.status().autoMemoryState, 'running');
+});
+
+test('status reports external transport failures without probing other libraries, and recovers', async t => {
+  let offline = true;
+  const { registry, primary, session, execute, calls } = await fixture(t, call => {
+    if (call.id !== primary.id && offline) throw new Error('do not forward backend text');
+  });
+  const current = session('current');
+  assert.match(await execute(current), /failed/i);
+  const view = await registry.overview({ sessionId: current.id });
+  assert.equal(view.activeSessionSpace.spaceStatus, 'offline');
+  assert.equal(view.spaces.find(row => row.id === primary.id).spaceStatus, 'ready');
+  assert.doesNotMatch(JSON.stringify(view), /do not forward/);
+  assert.equal(calls.length, 1);
+  offline = false;
+  const checked = await registry.overview({ sessionId: current.id, probe: true });
+  assert.equal(checked.activeSessionSpace.spaceStatus, 'ready');
+  assert.deepEqual(calls.map(call => call.job), ['search', 'health_check', 'health_check']);
+  const panel = memoryPanel.createGatewayLogic(registry);
+  assert.doesNotMatch(JSON.stringify(panel.spaces()), /127\.0\.0\.1:|instance-token/);
+});

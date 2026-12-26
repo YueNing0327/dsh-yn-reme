@@ -234,6 +234,28 @@ test("Cordis loader updates the running plugin and routes a live DSH session", a
       requests.filter((r) => r.pathname === "/auto_memory"),
       [{ origin: added.endpoint, pathname: "/auto_memory" }],
     );
+    // Keep form validation strict, but a corrupt row read from the host
+    // must reach the row validator, not fail the whole plugin fiber.
+    const settings = ctx.get("stenoWorkspaces");
+    assert.equal(settings.typertRemote.namespace, "stenoWorkspaces");
+    const original = registry.get("extra");
+    const before = requests.length;
+    const invalid = {
+      id: "rejected",
+      autoMemoryEnabled: "not-a-boolean",
+      workspaceDirs: [root],
+    };
+    await entry.update({
+      config: { ...config, spaces: [initial, invalid, added, null] },
+    });
+    await registry.ready;
+    const view = await settings.overview({ sessionId: "extra" });
+    assert.equal(view.ok, true);
+    assert.equal(view.activeSessionSpace.id, "extra");
+    assert.equal(view.spaces.filter(s => s.spaceStatus === "invalid_config").length, 2);
+    assert.equal(ctx.get("stenoMemory").registry, registry);
+    assert.equal(registry.get("extra"), original);
+    assert.equal(requests.length, before);
     await entry.fiber.dispose();
     assert.equal(ctx.tools.schemas().length, 0);
   } finally {

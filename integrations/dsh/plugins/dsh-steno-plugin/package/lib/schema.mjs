@@ -231,6 +231,12 @@ function buildSchemasteryConfig(z) {
   const row = z.object(Object.fromEntries(Object.entries(spaceFields).map(([key, spec]) => [
     key, key === 'id' ? field(spec).required() : field(spec),
   ])));
+  // The browser receives the typed form schema. A damaged row already on
+  // disk must nevertheless reach the planner; throwing from Cordis schema
+  // validation here would prevent every unrelated library from mounting.
+  const formSpaces = z.array(row).default([]).description(CONFIG_JSON_SCHEMA.properties.spaces.description).volatile();
+  const spaces = z.array(z.any()).default([]).description(CONFIG_JSON_SCHEMA.properties.spaces.description).volatile();
+  spaces.toJSON = () => formSpaces.toJSON();
   const checkedEndpoint = (() => {
     const form = z
       .string()
@@ -252,7 +258,7 @@ function buildSchemasteryConfig(z) {
   })();
 
   return z.object({
-    spaces: z.array(row).default([]).description(CONFIG_JSON_SCHEMA.properties.spaces.description).volatile(),
+    spaces,
     workspaceDir: field(CONFIG_JSON_SCHEMA.properties.workspaceDir),
     autoStartBackend: field(CONFIG_JSON_SCHEMA.properties.autoStartBackend).volatile(),
     enableMemoryPanel: field(CONFIG_JSON_SCHEMA.properties.enableMemoryPanel),
