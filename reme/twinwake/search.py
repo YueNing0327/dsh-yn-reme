@@ -333,6 +333,23 @@ def _snapshot_cache_for(store):
     return cache
 
 
+def _physical_neighbor_ids(sources):
+    """Index +/-1 within each file before L0, so a revoked row leaves a hole instead of a new edge."""
+    paths = {}
+    for source in sources:
+        paths.setdefault(source["path"], []).append(
+            (source["start_line"], source["end_line"], source["source_id"])
+        )
+    neighbors = {}
+    for rows in paths.values():
+        if len(rows) < 2:
+            continue
+        rows.sort()
+        for i, (_, _, key) in enumerate(rows):
+            neighbors[key] = tuple(rows[j][2] for j in (i - 1, i + 1) if 0 <= j < len(rows))
+    return neighbors
+
+
 async def _scoped_retrieval(step, query, search_filter, settings, now):
     store = step.file_store
     session_dir = step.config_value("session_dir")
@@ -374,6 +391,7 @@ async def _scoped_retrieval(step, query, search_filter, settings, now):
             native_filter = cached["native_filter"]
             ordered_sources = cached["ordered_sources"]
             ordered_hashes = cached["ordered_hashes"]
+            neighbor_ids = cached["neighbor_ids"]
             snapshot_cache_hit = True
             bm25_rebuilt = False
         else:
@@ -419,6 +437,7 @@ async def _scoped_retrieval(step, query, search_filter, settings, now):
                     search_store, native_filter = _HistoricalPrefix(store, evidence), {}
                     bm25_rebuilt = True
             ordered_sources = chronological(evidence)
+            neighbor_ids = _physical_neighbor_ids(ordered_sources) if not search_filter else {}
             ordered_hashes = [hash_by_id[src["source_id"]] for src in ordered_sources]
             snapshot_cache_hit = False
             max_ev_time = max(
@@ -432,6 +451,7 @@ async def _scoped_retrieval(step, query, search_filter, settings, now):
                     "native_filter": native_filter,
                     "ordered_sources": ordered_sources,
                     "ordered_hashes": ordered_hashes,
+                    "neighbor_ids": neighbor_ids,
                     "has_future_chunks": missing_chunks,
                     "built_now": now,
                     "max_evidence_time": max_ev_time,
@@ -447,6 +467,7 @@ async def _scoped_retrieval(step, query, search_filter, settings, now):
         "store_sig": store_sig,
         "ordered_sources": ordered_sources,
         "ordered_hashes": ordered_hashes,
+        "neighbor_ids": neighbor_ids,
         "snapshot_cache_hit": snapshot_cache_hit,
         "bm25_rebuilt": bm25_rebuilt,
     }
@@ -563,9 +584,15 @@ async def _run_steno_v3_branch(
     )
     fusion_strategy = describe_fusion_strategy(primary_weight, primary_top_k_floor)
     max_primary = max(1, min(limit, _MAX_SELECTED_STENO_V3))
+    scoped_filter_active = bool(search_filter or min_score > 0 or tool_context_id)
+    neighbor_ids = snapshot_meta.get("neighbor_ids")
+    if neighbor_ids is None:
+        neighbor_ids = _physical_neighbor_ids(snapshot_meta["ordered_sources"])
     profile = PipelineProfile(
         total_budget=budget_cap,
         max_primary=max_primary,
+        neighbor_seed_limit=_NEIGHBOR_SEEDS,
+        neighbor_ids={} if scoped_filter_active else neighbor_ids,
         multi_query_primary_weight=primary_weight,
         multi_query_primary_top_k_floor=primary_top_k_floor,
     )
@@ -574,7 +601,6 @@ async def _run_steno_v3_branch(
     cutoff_turn = vis.cutoff_turn if vis is not None else None
     revoked_ids = getattr(settings, "revoked_ids", None) or _context_get(step.context, "revoked_ids")
     live_auth_checker = getattr(settings, "live_auth_checker", None) or _context_get(step.context, "live_auth_checker")
-    scoped_filter_active = bool(search_filter or min_score > 0 or tool_context_id)
     r4_enabled = is_steno_v3_r4_enabled()
     due_request = None
     if due_enabled():

@@ -97,6 +97,9 @@ class PipelineProfile:
     allow_eviction_refill: bool = True
     # Anti-fabrication contract included in P0
     include_contract: bool = True
+    # Desktop opt-in: physical adjacency is a hint, never an authorization.
+    neighbor_seed_limit: int = 0
+    neighbor_ids: Mapping[str, tuple[str, ...]] = field(default_factory=dict, repr=False, hash=False)
 
 
 @dataclass(frozen=True)

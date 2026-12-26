@@ -352,6 +352,17 @@ def build_dialogue_channel(
     recent_items: list[EvidenceItem] = []
     pair_enabled = view.profile.enable_dialogue_pairing
 
+    # Both endpoints must survive L0. Only positive hits may seed physical
+    # neighbors; do not demote independently relevant (especially due) notes.
+    neighbor_anchors: dict[tuple[str, str], list[str]] = defaultdict(list)
+    if view.profile.neighbor_ids and not view.scoped_filter_active:
+        for idx in ranked_all[:view.profile.neighbor_seed_limit]:
+            seed = records[idx]
+            if (bm25[idx] <= 0 and vec[idx] <= 0) or not seed.path or seed.is_daily_index:
+                continue
+            for key in view.profile.neighbor_ids.get(seed.record_id, ()):
+                neighbor_anchors[seed.path, key].append(seed.record_id)
+
     selected_indices = list(ranked_all[:max_pool])
     seen_idx = set(selected_indices)
     for idx in ranked_all[max_pool:]:
@@ -364,12 +375,19 @@ def build_dialogue_channel(
             selected_indices.append(idx)
             seen_idx.add(idx)
 
+    if neighbor_anchors:
+        selected_indices.extend(
+            idx for idx in ranked_all[max_pool:]
+            if idx not in seen_idx and (records[idx].path, records[idx].record_id) in neighbor_anchors
+        )
     for idx in selected_indices:
         rec = records[idx]
-        if rec.extra.get("is_neighbor"):
+        anchors = neighbor_anchors.get((rec.path, rec.record_id))
+        if anchors or rec.extra.get("is_neighbor"):
             neighbor_items.append(
                 EvidenceItem(
                     item_id=f"nbr:{rec.record_id}",
+                    anchor_ids=tuple(anchors or ()),
                     channel=ChannelKind.NEIGHBOR,
                     span=_make_span(rec),
                     text=_format_dialogue_text(rec, pair_enabled=pair_enabled),
@@ -387,7 +405,8 @@ def build_dialogue_channel(
                     is_daily_index=rec.is_daily_index,
                 )
             )
-            continue
+            if idx not in seen_idx or rec.extra.get("is_neighbor"):
+                continue
         if rec.extra.get("is_recent"):
             recent_items.append(
                 EvidenceItem(

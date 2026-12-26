@@ -382,7 +382,11 @@ def commit_and_render(
         p2_verbatim = tuple(it for it in plan.p2_verbatim if it.item_id not in rev_set)
         p2_events = tuple(it for it in plan.p2_events if it.item_id not in rev_set)
         p2_broad = tuple(it for it in plan.p2_broad if it.item_id not in rev_set)
-        p3_neighbors = tuple(it for it in plan.p3_neighbors if it.item_id not in rev_set)
+        primary_roots = {it.span.root_id for it in p1_primary}
+        p3_neighbors = tuple(
+            it for it in plan.p3_neighbors
+            if it.item_id not in rev_set and (not it.anchor_ids or primary_roots.intersection(it.anchor_ids))
+        )
         p3_recent = tuple(it for it in plan.p3_recent if it.item_id not in rev_set)
         present_keys = (
             {it.item_id for it in (*p1_primary, *p1_anchored, *p2_verbatim)}

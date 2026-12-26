@@ -809,7 +809,11 @@ def arbitrate_and_pack(view: AuthorizedView, adj: AdjudicationPlan) -> PackingPl
     # 3b. Admit up to 2 highest-priority neighbors first (preserves cross-turn recall),
     # then use remaining slack to un-fold compressed P1 primaries in rank order (Rank 0 -> 1 -> ...),
     # then admit any remaining neighbors & recents.
-    neighbors = [it for it in adj.refill_candidates if it.channel == ChannelKind.NEIGHBOR]
+    primary_roots = {item.span.root_id for item in p1_primary}
+    neighbors = [
+        it for it in adj.refill_candidates
+        if it.channel == ChannelKind.NEIGHBOR and (not it.anchor_ids or primary_roots.intersection(it.anchor_ids))
+    ]
     recents = [it for it in adj.refill_candidates if it.channel == ChannelKind.RECENT]
 
     admitted_pre_neighbors = 0

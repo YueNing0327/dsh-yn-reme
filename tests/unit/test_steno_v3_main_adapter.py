@@ -372,6 +372,91 @@ class TestStenoV3Toggle(unittest.TestCase):
         self.assertFalse(is_steno_v3_r4_enabled({ENV_STENO_V3_R4: "off"}))
 
 
+class TestDesktopNeighbors(unittest.TestCase):
+    def _search(
+        self, *, queries=(), revoked=(), checker=None, search_filter=None, min_score=0.0, context_id=None,
+        before="NEARBEFORE", after="NEARAFTER", allowed=True, cutoff=None,
+    ):
+        path = "digest/book.md"
+        # Deliberately scrambled: adjacency follows physical lines, not store or retrieval order.
+        rows = [
+            ("right", path, after, 4),
+            ("far", path, "FARTHER", 1),
+            ("other", "digest/other.md", "DIFFERENTFILE", 4),
+            ("hit", path, "xylophone", 3),
+            ("left", path, before, 2),
+        ]
+        pairs = [
+            _make_evidence(key, filename, body, start_line=line, end_line=line, turn=line)
+            for key, filename, body, line in rows
+        ]
+        store = _FakeLocalFileStore({c.id: c for c, _ in pairs})
+        evidence = {c.id: ev for c, ev in pairs}
+        vis = SimpleNamespace(now=NOW, cutoff_turn=cutoff, paths={path} if allowed else set(), profile="short")
+        settings = SimpleNamespace(visibility=vis, revoked_ids=revoked, live_auth_checker=checker)
+        step = _FakeStep(store, visibility=vis, context_extra={"queries": queries})
+        with (
+            patch.dict(os.environ, {ENV_STENO_V3: "1", ENV_STENO_V3_R4: "0"}),
+            patch.object(tw_search, "settings_for", return_value=settings),
+            _patch_scoped_retrieval(evidence, [store.file_chunks["hit"]]),
+        ):
+            return asyncio.run(tw_search.run_search(step, "xylophone", search_filter or {}, 1, min_score, context_id))
+
+    def test_authorized_neighbors_only_and_no_primary_demotion(self):
+        for queries in ((), ["xylophone", "unrelated"], ["unrelated", "xylophone"]):
+            with self.subTest(queries=queries):
+                response = self._search(queries=queries)
+                self.assertEqual(response.metadata["twinwake"]["selected_source_ids"], ["hit"])
+                self.assertEqual(response.metadata["runtime_trace"]["l1_channel_counts"]["neighbor"], 2)
+                self.assertEqual(response.metadata["counts"]["supplemental"], 2)
+                self.assertIn("NEARBEFORE", response.answer)
+                self.assertIn("NEARAFTER", response.answer)
+                self.assertNotIn("FARTHER", response.answer)
+                self.assertNotIn("DIFFERENTFILE", response.answer)
+                self.assertLessEqual(count_tokens(response.answer), TOTAL_BUDGET)
+
+    def test_denied_scoped_or_unanchored_neighbors(self):
+        for options in (
+            {"allowed": False}, {"revoked": ["hit"]}, {"revoked": ["left", "right"]},
+            {"cutoff": 2}, {"min_score": 0.1}, {"context_id": "scoped"}, {"search_filter": {"tags": ["x"]}},
+        ):
+            with self.subTest(options=options):
+                response = self._search(**options)
+                self.assertNotIn("NEARBEFORE", response.answer)
+                self.assertNotIn("NEARAFTER", response.answer)
+                self.assertNotIn("DIFFERENTFILE", response.answer)
+                self.assertEqual(response.metadata["counts"]["supplemental"], 0)
+
+    def test_neighbor_budget_and_commit_gate(self):
+        calls = []
+
+        def revoke_after_admission(key, *_):
+            calls.append(key)
+            return key != "left" or calls.count(key) == 1
+
+        response = self._search(checker=revoke_after_admission, after="HUGE " * 6000)
+        self.assertEqual(calls.count("left"), 2)
+        self.assertIn("xylophone", response.answer)
+        self.assertNotIn("NEARBEFORE", response.answer)
+        self.assertNotIn("HUGE", response.answer)
+        self.assertEqual(response.metadata["counts"]["supplemental"], 0)
+        self.assertLessEqual(count_tokens(response.answer), TOTAL_BUDGET)
+
+    def test_live_anchor_revocation_strips_orphan_neighbors(self):
+        calls = []
+
+        def revoke_hit(key, *_):
+            calls.append(key)
+            return key != "hit" or calls.count(key) == 1
+
+        response = self._search(checker=revoke_hit)
+        self.assertEqual(calls.count("hit"), 2)
+        self.assertNotIn("xylophone", response.answer)
+        self.assertNotIn("NEARBEFORE", response.answer)
+        self.assertNotIn("NEARAFTER", response.answer)
+        self.assertFalse(response.metadata["assembly"]["sections"])
+
+
 class TestSearchPyAdapter(unittest.TestCase):
     def _build_fixture(self):
         c1, e1 = _make_evidence(
