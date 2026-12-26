@@ -122,3 +122,18 @@ def test_declared_note_status_is_still_an_explicit_event():
     notes = {"a": _note(text="Project Alpha"), "b": _note("digest/b.md", "交接记录", status="cancelled")}
     result = run_reme_with_steno_v3(query="Project Alpha", evidence_map=notes, now=NOW)
     assert "cancelled" in result.text and "交接记录" in result.text
+
+
+def test_mixed_speakers_and_reauthorization_after_metadata_change():
+    note = _note(path="session/dialog/t.jsonl", speaker="user")
+    note.source["utterances"] += [
+        {"speaker": "assistant", "text": "Confirmed."},
+        {"speaker": None, "text": "Unattributed."},
+        {"speaker": "user", "text": "Thanks."},
+    ]
+    (record,) = _view(note=note).records
+    assert record.user_text == RULE + "\nThanks."
+    assert record.assistant_text == "Confirmed."
+    assert record.raw_text == RULE + "\nConfirmed.\nUnattributed.\nThanks."
+    note.chunk.metadata["revoked"] = True
+    assert _view(note=note).rejected_by_l0 == {"note": "revoked"}

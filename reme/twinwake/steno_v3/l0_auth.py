@@ -11,7 +11,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from hashlib import blake2b
-from typing import Any, Iterable, Mapping, Sequence
+from collections.abc import Mapping
+from typing import Any, Iterable, Sequence
 from uuid import uuid4
 
 try:
@@ -45,8 +46,12 @@ def normalize_path(path: str | None) -> str:
 
 def resolve_reliable_session(record: Mapping[str, Any]) -> str | None:
     """Resolve reliable session identity without fabricating synthetic chunk IDs (RouteA invariant)."""
-    meta = record.get("metadata") if isinstance(record.get("metadata"), Mapping) else {}
-    source = record.get("source") if isinstance(record.get("source"), Mapping) else {}
+    meta = record.get("metadata")
+    source = record.get("source")
+    if meta is None or not isinstance(meta, Mapping):
+        meta = {}
+    if source is None or not isinstance(source, Mapping):
+        source = {}
     for candidate in (
         source.get("session"),
         source.get("session_id"),
@@ -79,8 +84,6 @@ def parse_iso_timestamp(value: Any, *, strict: bool = False) -> datetime | None:
         s = value.strip()
         if not s:
             return None
-        if s.endswith("Z"):
-            s = s[:-1] + "+00:00"
         try:
             dt = datetime.fromisoformat(s)
             return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
@@ -98,17 +101,8 @@ def parse_iso_timestamp(value: Any, *, strict: bool = False) -> datetime | None:
 
 
 def compute_source_version(record_id: str, path: str, user_text: str, assistant_text: str, raw_text: str) -> str:
-    h = blake2b(digest_size=10)
-    h.update(record_id.encode("utf-8", errors="replace"))
-    h.update(b"|")
-    h.update(path.encode("utf-8", errors="replace"))
-    h.update(b"|")
-    h.update(user_text.encode("utf-8", errors="replace"))
-    h.update(b"\x00")
-    h.update(assistant_text.encode("utf-8", errors="replace"))
-    h.update(b"\x00")
-    h.update(raw_text.encode("utf-8", errors="replace"))
-    return h.hexdigest()
+    source = f"{record_id}|{path}|{user_text}\x00{assistant_text}\x00{raw_text}"
+    return blake2b(source.encode("utf-8", errors="replace"), digest_size=10).hexdigest()
 
 
 def _is_daily_index(path: str) -> bool:
@@ -185,7 +179,7 @@ def build_authorized_view(
         ts_raw = _clean_nonempty_str(raw_ts_obj) or (ts_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if ts_dt is not None else None)
 
         raw_known_obj = rec.get("known_at")
-        known_dt = parse_iso_timestamp(raw_known_obj, strict=markdown)
+        known_dt = ts_dt if raw_known_obj is raw_ts_obj else parse_iso_timestamp(raw_known_obj, strict=markdown)
         if markdown and raw_known_obj is not None and known_dt is None:
             rejected[rid] = "invalid_known_at"
             continue
@@ -217,12 +211,10 @@ def build_authorized_view(
                 continue
 
         session_id = resolve_reliable_session(rec)
-        entities = tuple(
-            str(e).strip() for e in (rec.get("entity_keys") or rec.get("entities") or ()) if str(e).strip()
-        )
-        supersedes = tuple(
-            str(s).strip() for s in (rec.get("supersedes_ids") or rec.get("supersedes") or ()) if str(s).strip()
-        )
+        entity_values = rec.get("entity_keys") or rec.get("entities")
+        superseded = rec.get("supersedes_ids") or rec.get("supersedes")
+        entities = tuple(s for e in entity_values if (s := str(e).strip())) if entity_values else ()
+        supersedes = tuple(s for e in superseded if (s := str(e).strip())) if superseded else ()
         emb_raw = rec.get("embedding")
         if _np is not None and isinstance(emb_raw, _np.ndarray):
             if emb_raw.ndim == 1 and emb_raw.shape[0] > 0 and emb_raw.dtype.kind in ("i", "u", "f"):

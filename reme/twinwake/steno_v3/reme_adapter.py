@@ -8,7 +8,8 @@ from datetime import date, datetime, time, timezone, tzinfo
 import math
 import os
 import re
-from typing import Any, Iterable, Mapping, Sequence
+from collections.abc import Mapping
+from typing import Any, Iterable, Sequence
 
 from .contracts import LiveAuthChecker, PipelineProfile, RenderReceipt
 from .l0_auth import parse_iso_timestamp
@@ -219,6 +220,15 @@ def _first_present(primary: Mapping[str, Any], secondary: Mapping[str, Any], *ke
     return None
 
 
+_FIVE4_FIELDS = {
+    "five4_op": ("op",),
+    "five4_item": ("item",),
+    "five4_target": ("target",),
+    "event_type": (),
+    "date_clue_text": (),
+    "status": (),
+}
+_FIVE4_KEYS = frozenset(_FIVE4_FIELDS).union(*_FIVE4_FIELDS.values())
 _PATH_DAY = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
 
 
@@ -257,9 +267,32 @@ def evidence_map_to_records(
             source = {}
         chunk = getattr(ev, "chunk", None)
         utts = source.get("utterances") or ()
-        user_parts = [u.get("text", "") for u in utts if (isinstance(u, dict) or isinstance(u, Mapping)) and u.get("speaker") == "user"]
-        asst_parts = [u.get("text", "") for u in utts if (isinstance(u, dict) or isinstance(u, Mapping)) and u.get("speaker") == "assistant"]
-        raw_parts = [u.get("text", "") for u in utts if (isinstance(u, dict) or isinstance(u, Mapping)) and u.get("text")]
+        # Most projected chunks contain one unsigned note. Avoid four passes and
+        # three temporary joins, without assigning the body to a conversation role.
+        if isinstance(utts, (list, tuple)) and len(utts) == 1 and isinstance(utts[0], dict):
+            speaker = utts[0].get("speaker")
+            unsigned = speaker is None
+            raw_text = (utts[0].get("text") or "").strip()
+            user = raw_text if speaker == "user" else ""
+            assistant = raw_text if speaker == "assistant" else ""
+        else:
+            unsigned = True
+            raw_parts, user_parts, asst_parts = [], [], []
+            for u in utts:
+                if not isinstance(u, Mapping):
+                    unsigned = False
+                    continue
+                speaker = u.get("speaker")
+                unsigned = unsigned and speaker is None
+                if text := u.get("text"):
+                    raw_parts.append(text)
+                    if speaker == "user":
+                        user_parts.append(text)
+                    elif speaker == "assistant":
+                        asst_parts.append(text)
+            raw_text = "\n".join(raw_parts).strip()
+            user = "\n".join(user_parts).strip()
+            assistant = "\n".join(asst_parts).strip()
 
         meta = getattr(chunk, "metadata", None) if chunk is not None else {}
         if not isinstance(meta, dict) and not isinstance(meta, Mapping):
@@ -291,7 +324,6 @@ def evidence_map_to_records(
                 ts = _path_stamp(path, calendar_zone)
                 path_date = ts is not None
 
-        raw_text = "\n".join(p for p in raw_parts if p).strip()
         if not raw_text:
             raw_text = str(getattr(ev, "body", "") or "").strip()
 
@@ -315,31 +347,11 @@ def evidence_map_to_records(
         if path_date:
             extra["_path_date"] = True
         # Unsigned notes are usable as evidence but are not attributed user quotes.
-        if path.lower().endswith(".md") and all(isinstance(u, Mapping) and u.get("speaker") is None for u in utts):
+        if unsigned and path.lower().endswith(".md"):
             extra["_note_body"] = True
         if source.get("time") is None and first_time != last_time:
             # Unknown lines cannot inherit a neighbouring utterance's timestamp.
             extra["_uncertain_timestamp"] = True
-        five4_op = _first_present(meta, source, "five4_op", "op")
-        five4_item = _first_present(meta, source, "five4_item", "item")
-        five4_target = _first_present(meta, source, "five4_target", "target")
-        event_type = _first_present(meta, source, "event_type")
-        date_clue_text = _first_present(meta, source, "date_clue_text")
-        status_val = _first_present(meta, source, "status")
-
-        if five4_op is not None:
-            extra["five4_op"] = five4_op
-        if five4_item is not None:
-            extra["five4_item"] = five4_item
-        if five4_target is not None:
-            extra["five4_target"] = five4_target
-        if event_type is not None:
-            extra["event_type"] = event_type
-        if date_clue_text is not None:
-            extra["date_clue_text"] = date_clue_text
-        if status_val is not None:
-            extra["status"] = status_val
-
         rec: dict[str, Any] = {
             "id": str(source.get("source_id") or eid),
             "path": path,
@@ -350,8 +362,8 @@ def evidence_map_to_records(
             "turn": source.get("turn"),
             "timestamp": ts,
             "known_at": known_at,
-            "user": "\n".join(p for p in user_parts if p).strip(),
-            "assistant": "\n".join(p for p in asst_parts if p).strip(),
+            "user": user,
+            "assistant": assistant,
             "text": raw_text,
             "entity_keys": entity_keys,
             "supersedes_ids": supersedes_ids,
@@ -360,18 +372,11 @@ def evidence_map_to_records(
         for flag in ("revoked", "_REVOKED", "secret", "_SECRET"):
             if meta.get(flag) is True or source.get(flag) is True:
                 rec[flag] = True
-        if five4_op is not None:
-            rec["five4_op"] = five4_op
-        if five4_item is not None:
-            rec["five4_item"] = five4_item
-        if five4_target is not None:
-            rec["five4_target"] = five4_target
-        if event_type is not None:
-            rec["event_type"] = event_type
-        if date_clue_text is not None:
-            rec["date_clue_text"] = date_clue_text
-        if status_val is not None:
-            rec["status"] = status_val
+        if not _FIVE4_KEYS.isdisjoint(meta) or not _FIVE4_KEYS.isdisjoint(source):
+            for key, aliases in _FIVE4_FIELDS.items():
+                value = _first_present(meta, source, key, *aliases)
+                if value is not None:
+                    rec[key] = extra[key] = value
         emb = _coerce_embedding(getattr(chunk, "embedding", None)) if chunk is not None else None
         if emb is not None:
             rec["embedding"] = emb
