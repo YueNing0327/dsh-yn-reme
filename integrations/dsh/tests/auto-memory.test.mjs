@@ -1,0 +1,314 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import test from 'node:test';
+import {
+  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { Context } from '@deepseek-ai/cordis';
+import { SessionStore } from '@deepseek-ai/dsh-session';
+import { createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm';
+import { createAutoMemory } from '../plugins/dsh-steno-plugin/package/lib/auto-memory.mjs';
+
+const moment = Date.parse('2026-10-20T14:00:00Z');
+function deferred() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+function fixture(t, overrides = {}) {
+  const home = mkdtempSync(join(tmpdir(), 'steno-autotest-'));
+  const requests = [];
+  const errors = [];
+  const writers = [];
+  const space = {
+    id: 'project', dataDir: home, endpoint: 'http://127.0.0.1:31001', tokenFile: join(home, 'token'),
+    timezone: 'Asia/Shanghai', autoMemoryEnabled: true, autoMemoryInterval: 1,
+    requestTimeoutMs: 30000, autoMemoryRetryMs: 30000,
+    check: async () => {},
+    ...overrides,
+  };
+  let send = async () => ({ ok: true });
+  space.client = {
+    async request(job, payload, target, timeout, signal) {
+      requests.push({ job, payload, target, timeout, signal });
+      return send(payload, signal);
+    },
+  };
+  const directory = join(home, 'queue');
+  function files() {
+    return readdirSync(directory).filter(name => name.endsWith('.json')).map(name => join(directory, name));
+  }
+  function start() {
+    const writer = createAutoMemory(space, { logger: { error: text => errors.push(text) } });
+    writers.push(writer);
+    return writer;
+  }
+  t.after(async () => {
+    for (const writer of writers) await writer.dispose();
+    rmSync(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
+  });
+  return { space, requests, errors, start, files, directory, onSend: fn => { send = fn; } };
+}
+
+function turn(writer, session, text, { source = 'user', reason = 'completed', time = moment, n = 1 } = {}) {
+  let seq = n * 10;
+  const event = (type, data) => writer.capture(session, { type, data, seq: seq++, time });
+  event('turn/start', { turn: n });
+  event('user/message', { source: { kind: source }, content: text });
+  event('user/message', { source: { kind: 'plugin' }, content: 'private-injection' });
+  event('tool/result', { content: 'private-result' });
+  event('assistant/message', {
+    message: { content: [{ type: 'reasoning', text: 'private-reasoning' }, { type: 'text', text: 'reply' }] },
+  });
+  return event('turn/end', { turn: n, reason: { kind: reason } });
+}
+
+test('real Cordis SessionStore emits the accepted DSH message shapes synchronously', async t => {
+  const f = fixture(t);
+  const writer = f.start();
+  const ctx = new Context();
+  try {
+    await ctx.plugin(SessionStore);
+    const session = ctx.sessions.create(undefined, { meta: { cwd: f.space.dataDir } });
+    assert.equal(session, ctx.sessions.get(session.id));
+    ctx.on('session/event', (source, event) => writer.capture(source, event));
+    session.append('turn/start', { turn: 0 });
+    session.append('user/message', createUserMessage({
+      source: { kind: 'user' }, content: [{ type: 'text', text: 'direct' }],
+    }), { surfaceOp: 'append' });
+    session.append('assistant/message', {
+      turn: 0, step: 0, stream: [],
+      message: createAssistantMessage({ content: [{ type: 'text', text: 'reply' }] }),
+    }, { surfaceOp: 'append' });
+    session.append('turn/end', { turn: 0, reason: { kind: 'completed' } });
+    assert.equal(f.files().length, 1);
+    assert.equal(f.requests.length, 0);
+    await writer.flush();
+    assert.equal(f.requests.length, 1);
+    assert.deepEqual(f.requests[0].payload.messages.map(item => item.content[0].text), ['direct', 'reply']);
+  } finally {
+    await ctx.fiber.dispose();
+  }
+});
+
+test('complete user turns only; persist partial batches and send at the interval', async t => {
+  const f = fixture(t, { autoMemoryInterval: 2 });
+  const writer = f.start();
+  const session = { id: 'private-id' };
+  await turn(writer, session, 'private', { source: 'plugin' });
+  await turn(writer, session, 'private', { reason: 'aborted' });
+  assert.equal(writer.status().queuedTurns, 0);
+  await turn(writer, session, 'first');
+  assert.equal(writer.status().queuedTurns, 1);
+  const [record] = f.files();
+  const partial = readFileSync(record, 'utf8');
+  assert.match(partial, /first/);
+  assert.doesNotMatch(partial, /private|token|http:/);
+  assert.equal(f.requests.length, 0);
+  const result = await turn(writer, session, 'second', { n: 2, reason: 'max-tokens' });
+  assert.equal(result.ok, true);
+  assert.equal(f.requests.length, 1);
+  const [{ target, timeout, job, payload }] = f.requests;
+  assert.equal(target, f.space);
+  assert.equal(timeout, f.space.requestTimeoutMs);
+  assert.equal(job, 'auto_memory');
+  assert.match(payload.session_id, /^dsh-[0-9a-f]{24}$/);
+  assert.equal(payload.request_id, JSON.parse(partial).id);
+  assert.deepEqual(payload.messages.map(item => item.content[0].text), ['first', 'reply', 'second', 'reply']);
+  assert.equal(payload.date, '2026-10-20');
+  assert.equal(writer.status().delivered, 1);
+  assert.deepEqual(f.files(), []);
+});
+
+test('independent switches, day boundaries, and host session object identity', async t => {
+  const a = fixture(t, { autoMemoryInterval: 2 });
+  const b = fixture(t, { id: 'second', autoMemoryEnabled: false, endpoint: 'http://127.0.0.1:31002' });
+  const [first, second] = [a.start(), b.start()];
+  const session = { id: 'same-session' };
+  first.capture(session, { type: 'turn/start' });
+  first.capture(session, { type: 'user/message', data: { source: { kind: 'user' }, content: 'not-admitted' } });
+  first.capture({ ...session }, { type: 'assistant/message', data: { message: { content: 'reply' } } });
+  await first.capture(session, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
+  assert.equal(first.status().queuedTurns, 0);
+  await turn(first, session, 'day-one');
+  await turn(first, session, 'day-two', { n: 2, time: moment + 3 * 3600000 });
+  await turn(second, session, 'disabled');
+  assert.equal(a.requests.length, 1);
+  assert.equal(first.status().queuedTurns, 1);
+  await first.flush();
+  await second.flush();
+  assert.deepEqual(a.requests.map(item => item.payload.date), ['2026-10-20', '2026-10-21']);
+  assert.equal(b.requests.length, 0);
+  assert.equal(existsSync(b.directory), false);
+  assert.doesNotMatch(JSON.stringify(a.requests), /disabled|not-admitted/);
+});
+
+test('failed partial probe remains durable; disabling suspends recovery, re-enabling drains it', async t => {
+  const f = fixture(t, { autoMemoryInterval: 3, check: async () => { throw new Error('PRIVATE'); } });
+  const first = f.start();
+  const result = await turn(first, { id: 's' }, 'queued');
+  assert.equal(result.ok, false);
+  assert.match(result.error, /project.*unavailable/);
+  const [record] = f.files();
+  const partial = readFileSync(record);
+  await first.dispose();
+  f.space.autoMemoryEnabled = false;
+  const disabled = f.start();
+  await turn(disabled, { id: 's' }, 'SKIP');
+  await disabled.dispose();
+  assert.deepEqual(readFileSync(record), partial);
+  assert.equal(f.requests.length, 0);
+  f.space.autoMemoryEnabled = true;
+  const recovered = f.start();
+  assert.equal((await recovered.flush()).ok, true);
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].payload.messages[0].content[0].text, 'queued');
+  assert.doesNotMatch(JSON.stringify(f.errors), /PRIVATE/);
+});
+
+test('401 never changes destination; no retry storm, durable request id after restart', async t => {
+  const f = fixture(t);
+  f.onSend(async () => ({ ok: false, status: 401, error: 'PRIVATE' }));
+  const first = f.start();
+  const session = { id: 'outage' };
+  const result = await turn(first, session, 'one');
+  assert.equal(result.ok, false);
+  assert.match(result.error, /project.*authentication.*401/);
+  assert.equal(first.status().lastError, result.error);
+  assert.equal((await turn(first, session, 'two', { n: 2 })).ok, false);
+  assert.equal(f.requests.length, 1);
+  assert.equal(first.status().queuedTurns, 2);
+  assert.doesNotMatch(JSON.stringify([f.errors, first.status()]), /PRIVATE/);
+  await first.dispose();
+  f.onSend(async () => ({ ok: true }));
+  const second = f.start();
+  await second.flush();
+  assert.equal(f.requests.length, 3);
+  assert.deepEqual(f.requests[0].payload, f.requests[1].payload);
+  assert.equal(f.requests[2].payload.messages[0].content[0].text, 'two');
+  assert.equal(second.status().queuedTurns, 0);
+});
+
+test('network timeout retries automatically on this writer only; stable payload', { timeout: 5000 }, async t => {
+  const f = fixture(t, { autoMemoryRetryMs: 20 });
+  const retried = deferred();
+  f.onSend(async () => {
+    if (f.requests.length === 1) throw new Error('PRIVATE');
+    retried.resolve();
+    return { ok: true };
+  });
+  const writer = f.start();
+  const result = await turn(writer, { id: 's' }, 'queued');
+  assert.equal(result.ok, false);
+  assert.match(result.error, /project.*timed out/);
+  const keepAlive = setTimeout(() => {}, 4000);
+  t.after(() => clearTimeout(keepAlive));
+  await retried.promise;
+  await writer.flush();
+  assert.equal(f.requests.length, 2);
+  assert.deepEqual(f.requests[1].payload, f.requests[0].payload);
+  assert.equal(writer.status().queuedTurns, 0);
+  assert.equal(writer.status().lastError, undefined);
+});
+
+test('a rejected payload blocks only that session, while another session drains', async t => {
+  const f = fixture(t);
+  f.onSend(async payload => payload.messages[0].content[0].text === 'bad'
+    ? { ok: false, status: 413 } : { ok: true });
+  const writer = f.start();
+  const session = { id: 'blocked' };
+  await turn(writer, session, 'bad');
+  await turn(writer, session, 'later');
+  await turn(writer, { id: 'independent' }, 'good');
+  assert.deepEqual(f.requests.map(item => item.payload.messages[0].content[0].text), ['bad', 'good']);
+  assert.equal(writer.status().queuedTurns, 2);
+  assert.equal(writer.status().delivered, 1);
+});
+
+test('single writer lock, in-flight cancellation, safe replay and idempotent dispose', async t => {
+  const f = fixture(t);
+  const started = deferred();
+  f.onSend(async (_, signal) => {
+    started.resolve();
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    return { ok: true };
+  });
+  const first = f.start();
+  assert.throws(() => f.start(), /project.*busy/);
+  const pending = turn(first, { id: 'one' }, 'first');
+  const another = turn(first, { id: 'two' }, 'second');
+  await started.promise;
+  assert.equal(f.requests.length, 1);
+  await Promise.all([first.dispose(), first.dispose(), pending, another]);
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].signal.aborted, true);
+  assert.equal(f.files().length, 2);
+  assert.equal(existsSync(join(f.directory, '.lock')), false);
+  f.onSend(async () => ({ ok: true }));
+  await f.start().flush();
+  assert.equal(f.requests.length, 3);
+  assert.deepEqual(f.requests[0].payload, f.requests[1].payload);
+});
+
+test('never replay after space, credential or endpoint rebinding; preserve corrupt records', async t => {
+  const f = fixture(t, { autoMemoryInterval: 3, tokenDigest: 'PRIVATE-DIGEST' });
+  const first = f.start();
+  await turn(first, { id: 'one' }, 'PRIVATE');
+  await first.dispose();
+  const [record] = f.files();
+  const before = readFileSync(record);
+  assert.doesNotMatch(before.toString(), /PRIVATE-DIGEST/);
+  for (const key of ['id', 'endpoint', 'tokenFile', 'tokenDigest']) {
+    const original = f.space[key];
+    f.space[key] = original + 'x';
+    assert.throws(() => f.start(), /foreign/);
+    f.space[key] = original;
+    assert.deepEqual(readFileSync(record), before);
+  }
+  writeFileSync(record, 'PRIVATE');
+  assert.throws(() => f.start(), /invalid/);
+  assert.equal(readFileSync(record, 'utf8'), 'PRIVATE');
+  assert.equal(f.requests.length, 0);
+  assert.doesNotMatch(JSON.stringify(f.errors), /PRIVATE/);
+});
+
+test('recover a partial after an unclean host exit without rewriting legacy records', async t => {
+  const f = fixture(t, { autoMemoryInterval: 3 });
+  mkdirSync(f.directory);
+  const legacy = join(f.directory, 'ready-legacy.json');
+  writeFileSync(legacy, 'legacy record');
+  const url = new URL('../plugins/dsh-steno-plugin/package/lib/auto-memory.mjs', import.meta.url);
+  const code = `
+    import { createAutoMemory } from ${JSON.stringify(url.href)};
+    const writer = createAutoMemory({ ...${JSON.stringify(f.space)}, check: async () => {} });
+    const moment = Date.now();
+    ${turn.toString()}
+    const result = await turn(writer, { id: 'before-exit' }, 'recover');
+    if (!result.ok) throw new Error(result.error);
+    // Exit without calling dispose; the next host must recover both lock and batch.
+  `;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+    encoding: 'utf8', windowsHide: true, timeout: 10000,
+  });
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(existsSync(join(f.directory, '.lock')), true);
+  const recovered = f.start();
+  await recovered.flush();
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].payload.messages[0].content[0].text, 'recover');
+  assert.equal(readFileSync(legacy, 'utf8'), 'legacy record');
+  await recovered.dispose();
+  assert.equal(existsSync(join(f.directory, '.lock')), false);
+});
+
+test('refuse queue directory junctions without touching their targets', t => {
+  const f = fixture(t);
+  const other = join(f.space.dataDir, 'other');
+  mkdirSync(other);
+  symlinkSync(other, f.directory, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.throws(() => f.start(), /project.*queue/);
+  assert.deepEqual(readdirSync(other), []);
+});
