@@ -445,7 +445,10 @@ await runCase('file-tools: steno_list, steno_load, steno_write create-only (/wri
         ok: true,
         status: 200,
         async json() {
-          return { success: true, answer: `ok:write_create_only:${body.path}`, metadata: {} };
+          const metadata = body.path === 'notes/new.md'
+            ? { indexed: false, index_skip_reason: 'outside_watch_rules' }
+            : body.path === 'daily/new.MD' ? { indexed: true, index_skip_reason: null } : {};
+          return { success: true, answer: `ok:write_create_only:${body.path}`, metadata };
         },
       };
     }
@@ -528,6 +531,13 @@ await runCase('file-tools: steno_list, steno_load, steno_write create-only (/wri
     metadata: correctionMeta,
   });
 
+  // Older backends return no index metadata; preserve their receipt above.
+  assert.match(writeTool.description, /daily\/.*digest\//);
+  const note = { name: 'New', description: 'A note', content: 'Hello' };
+  const outside = await writeTool.execute({ ...note, path: 'notes/new.md' }, {});
+  assert.match(outside, /indexed=false.*outside_watch_rules.*daily\/.*digest\//);
+  assert.match(await writeTool.execute({ ...note, path: 'daily/new.MD' }, {}), /indexed=true/);
+
   // Missing required fields or non-markdown extension must be rejected locally (must NEVER hit /save or HTTP)
   const callsBeforeValidation = calls.length;
   for (const invalidCase of [
@@ -568,6 +578,9 @@ await runCase('file-tools: steno_list, steno_load, steno_write create-only (/wri
     },
   ]) {
     await assertInvalidToolArgs(() => writeTool.execute(invalidCase.args, {}), invalidCase);
+  }
+  for (const path of ['digest/plain.markdown', 'digest/plain.MARKDOWN', 'digest/plain']) {
+    assert.match(await writeTool.execute({ ...note, path }, {}), /^Error:.*unsupported file extension/i);
   }
   const blankMetaErr = await writeTool.execute(
     { path: 'digest/summary.md', name: '   ', description: '   ', content: 'x' },

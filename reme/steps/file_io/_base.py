@@ -44,16 +44,16 @@ async def frontmatter_target(
 class _FileIOStep(BaseStep):
     """Preserve the file-operation failure envelope without changing its payload."""
 
-    async def _index_file_changes(self, paths: Iterable[str | Path]) -> None:
-        """Await the watched index before acknowledging changes to managed files."""
+    async def _index_file_changes(self, paths: Iterable[str | Path]) -> str | None:
+        """Await managed updates and return the first skip reason, or None if all were indexed."""
         if self.app_context is None:
-            return
+            return "sync_index_unavailable"
         from ..index._watch_rules import managed_index_job
         from ..index.update_changes import UpdateIndexStep
 
         settings = managed_index_job(self.app_context)
         if settings is None:
-            return
+            return "sync_index_unavailable"
         job, _, name = settings
         config = self.app_context.app_config
         watch = job.model_extra or {}
@@ -64,16 +64,23 @@ class _FileIOStep(BaseStep):
             watch_filenames=watch.get("watch_filenames", []),
         )
         changes = []
+        skip_reason = None
         for path in paths:
             candidate = Path(path)
             target = candidate if candidate.is_absolute() else self.workspace_path / candidate
             if match_file(str(target), rules):
                 changes.append({"change": "modified" if target.is_file() else "deleted", "path": str(target)})
+            else:
+                skip_reason = "outside_watch_rules"
         if not changes:
-            return
+            return skip_reason
         response = await UpdateIndexStep(app_context=self.app_context, file_store=name, persist=True)(changes=changes)
         if not response.success or not response.answer:
             raise RuntimeError(f"File changes reached disk but indexing failed: {response.answer}")
+        for result in response.answer:
+            if result.get("skipped"):
+                return result.get("reason") or "index_skipped"
+        return skip_reason
 
     def _fail(self, message: str, **meta) -> None:
         assert self.context is not None

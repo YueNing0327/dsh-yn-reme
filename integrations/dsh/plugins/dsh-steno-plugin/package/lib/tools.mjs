@@ -280,7 +280,8 @@ export function registerStenoTools(ctx, { client, configSource, hotController, d
     registerOne({
       name: TOOL_STENO_WRITE,
       description: [
-        '【仅新增摘要/笔记文件】Create a new structured markdown summary under a workspace-relative `.md`/`.markdown` path via server-enforced create-only `/write_create_only`.',
+        '【仅新增摘要/笔记文件】Create a new structured markdown summary under a workspace-relative `.md` path via server-enforced create-only `/write_create_only`.',
+        'For `steno_search`, write under `daily/` or `digest/`. Other directories are not indexed by default.',
         'Overwriting existing files in place is strictly forbidden and atomically rejected.',
         'To update, correct, or invalidate an earlier summary, create a new summary file at a new path and link the prior summary using existing `metadata` fields (`supersedes_ids`, `five4_op`, `five4_item`, `five4_target`, `event_type`, `date_clue_text`).',
       ].join(' '),
@@ -288,7 +289,7 @@ export function registerStenoTools(ctx, { client, configSource, hotController, d
         path: {
           type: 'string',
           required: true,
-          description: 'Workspace-relative markdown path (`.md` or `.markdown`, e.g. "digest/project-notes-v2.md"). Must not already exist; path traversal is forbidden.',
+          description: 'Workspace-relative markdown path (`.md` only, e.g. "digest/project-notes-v2.md"). Must not already exist; path traversal is forbidden.',
         },
         name: {
           type: 'string',
@@ -330,7 +331,13 @@ export function registerStenoTools(ctx, { client, configSource, hotController, d
             return `Steno write failed: ${result.error || 'unknown error'}`;
           }
           const answer = typeof result.answer === 'string' ? result.answer.trim() : '';
-          return answer || `Created memory summary: ${args.path}`;
+          const receipt = answer || `Created memory summary: ${args.path}`;
+          if (result.metadata?.indexed === false) {
+            const reason = result.metadata.index_skip_reason || 'unknown';
+            return `${receipt} [indexed=false; index_skip_reason=${reason}. Default steno_search paths: daily/ and digest/]`;
+          }
+          if (result.metadata?.indexed === true) return `${receipt} [indexed=true]`;
+          return receipt;
         } catch (error) {
           return `Error: ${error.message}`;
         }

@@ -119,7 +119,7 @@ dsh plugin --profile desktop add ./yuening0327-dsh-steno-plugin-3.1.1.tgz
 | `steno_find` | 摘要/笔记字面关键词定位 | 只读 | `/list` + `/load` | 逐文件字面子串匹配并返回 `[path:Lline]` 上下文片段；**绝不**调用 `/search` 或记忆装箱。 |
 | `steno_list` | 列出工作区记忆文件 | 只读 | `/list` | 支持相对目录前缀与 `limit`（1–500），截断时明确提示。 |
 | `steno_load` | 按路径读取完整记忆正文 | 只读 | `/load` | 严格路径穿越校验；支持 `max_chars`（最高 524,288 字符）。 |
-| `steno_write` | 新建 Markdown 摘要/笔记 | 仅新建 | `/write_create_only` | 服务端 OS 原子 `O_CREAT\|O_EXCL`（同名返回 `409`，绝不覆盖）；必填 `name`、`description`、`content`，支持修正链元数据（`supersedes_ids`、`event_type`、`date_clue_text`、`status`）。 |
+| `steno_write` | 仅新建 `.md` 笔记，默认仅索引 `daily/` 和 `digest/`，请查看回执的 `indexed` 字段。 | 仅新建 | `/write_create_only` | 服务端 OS 原子 `O_CREAT\|O_EXCL`（同名返回 `409`，绝不覆盖）；必填 `name`、`description`、`content`，支持修正链元数据（`supersedes_ids`、`event_type`、`date_clue_text`、`status`）。 |
 | `steno_hot` | 查看当前生效热层快照 | 只读 | 本地磁盘（`hotDir`） | 只读展示当前加载的 `persona`、`rules`、`public` 热层内容，不写入磁盘。 |
 
 > **旧调用兼容**：如需兼容历史工作流中的 `reme_search`，可在配置中开启 `enableLegacyRemeAlias: true`（或设置 `STENO_ENABLE_LEGACY_REME_ALIAS=1`）。该别名直接转发至 Steno v3，且若检测到已有同名工具则自动跳过，避免重复注册或覆盖宿主工具。

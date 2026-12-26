@@ -10,7 +10,7 @@ import {
 } from './config.mjs';
 
 export const ALLOWED_TEXT_EXTENSIONS = Object.freeze(['md', 'markdown', 'txt', 'yaml', 'yml', 'json']);
-export const ALLOWED_MARKDOWN_EXTENSIONS = Object.freeze(['md', 'markdown']);
+export const ALLOWED_MARKDOWN_EXTENSIONS = Object.freeze(['md']);
 
 export function safeError(error) {
   const raw = error instanceof Error ? error.message : String(error ?? 'unknown error');

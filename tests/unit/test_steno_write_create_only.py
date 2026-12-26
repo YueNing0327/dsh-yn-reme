@@ -239,7 +239,26 @@ def _make_step(step_cls, workspace: Path, **step_kwargs):
 
 
 class TestStenoWriteCreateOnly(unittest.TestCase):
-    """Four-part acceptance suite for create-only summary writes and correction chains."""
+    """Acceptance suite for create-only summary writes and correction chains."""
+
+    def test_server_requires_md_and_preserves_extensionless_fallback(self):
+        async def _run():
+            with TemporaryDirectory() as tmp:
+                ws = Path(tmp)
+                for suffix in (".markdown", ".MARKDOWN", ".txt"):
+                    path = f"digest/invalid{suffix}"
+                    result = await _make_step(WriteStep, ws, force_create_only=True)(path=path, content="test")
+                    self.assertFalse(result.success)
+                    self.assertEqual(result.metadata["error_code"], "unsupported_extension")
+                    self.assertFalse((ws / path).exists())
+
+                result = await _make_step(WriteStep, ws, force_create_only=True)(path="digest/valid", content="ok")
+                self.assertTrue(result.success)
+                self.assertTrue((ws / "digest/valid.md").is_file())
+                self.assertIs(result.metadata["indexed"], False)
+                self.assertEqual(result.metadata["index_skip_reason"], "sync_index_unavailable")
+
+        asyncio.run(_run())
 
     def test_01_duplicate_write_rejected_and_original_bytes_intact(self):
         """Duplicate write_create_only & write(create_only=True) fail with already_exists; original bytes unchanged."""

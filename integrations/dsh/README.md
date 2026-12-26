@@ -119,7 +119,7 @@ Configuration follows a deterministic three-tier precedence (zero hardcoded mach
 | `steno_find` | Literal keyword search in notes/summaries | Read-only | `/list` + `/load` | Exact substring matching returning `[path:Lline]` snippets; **never** calls `/search` or semantic packing. |
 | `steno_list` | List memory files in workspace | Read-only | `/list` | Supports relative path prefix and `limit` (1–500) with explicit truncation notice. |
 | `steno_load` | Read full content of a memory file | Read-only | `/load` | Path-traversal guarded; supports `max_chars` (up to 524,288). |
-| `steno_write` | Create a new Markdown summary/note | Create-only | `/write_create_only` | Enforces OS-atomic `O_CREAT\|O_EXCL` on server (`409` on conflict, never overwrites); requires `name`, `description`, `content`; supports correction-chain metadata (`supersedes_ids`, `event_type`, `date_clue_text`, `status`). |
+| `steno_write` | Create a new `.md` note. Only `daily/` and `digest/` are indexed by default; check `indexed` in the receipt. | Create-only | `/write_create_only` | Enforces OS-atomic `O_CREAT\|O_EXCL` on server (`409` on conflict, never overwrites); requires `name`, `description`, `content`; supports correction-chain metadata (`supersedes_ids`, `event_type`, `date_clue_text`, `status`). |
 | `steno_hot` | Inspect active hot-layer snapshot | Read-only | Local disk (`hotDir`) | Returns currently loaded `persona`, `rules`, and `public` hot-layer entries without modifying disk. |
 
 > **Legacy Compatibility**: Set `enableLegacyRemeAlias: true` (or `STENO_ENABLE_LEGACY_REME_ALIAS=1`) if existing prompts/workflows still call `reme_search`. It forwards directly to Steno v3 and automatically skips registration if another plugin already registered `reme_search`.

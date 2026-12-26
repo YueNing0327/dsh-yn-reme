@@ -55,6 +55,10 @@ class WriteStep(_FileIOStep):
             self._fail("no permission to write this file", path=str(target))
             return self.context.response
 
+        if force_create_only and not is_md:
+            self._fail("write_create_only requires a .md file", error_code="unsupported_extension")
+            return self.context.response
+
         # Non-markdown files have no frontmatter convention: name/description
         # and metadata are silently dropped and the body is written verbatim.
         if is_md:
@@ -102,7 +106,8 @@ class WriteStep(_FileIOStep):
                 encoding = "utf-8"
                 try:
                     await write_file_create_only(target, body, encoding=encoding)
-                    await self._index_file_changes([target])
+                    skip_reason = await self._index_file_changes([target])
+                    self.context.response.metadata.update(indexed=skip_reason is None, index_skip_reason=skip_reason)
                 except FileExistsError:
                     self._fail(
                         f"file already exists: {target} (create-only mode forbids overwriting; "
