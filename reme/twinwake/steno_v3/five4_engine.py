@@ -34,7 +34,7 @@ _CANCEL_RE = re.compile(
 )
 _RESCHEDULE_RE = re.compile(
     r"(?:改期|改为|改成|推迟到|延后到|提前到|换成|调整到|改到|"
-    r"\breschedul(?:ed|e)\b|\bmoved\s+to\b|\bpostponed\s+to\b|\bchanged\s+to\b|\bswitched\s+to\b)",
+    r"\b(?:reschedul(?:ed|e)|(?:moved|postponed|changed|switched)\s+to)\b)",
     re.IGNORECASE,
 )
 _SCHEDULE_RE = re.compile(
@@ -271,17 +271,20 @@ def build_links_and_status(
         records,
         key=lambda r: (r.timestamp or "", r.turn if r.turn is not None else 0, r.record_id),
     )
-    by_id = {r.record_id: r for r in ordered}
+    explicit = [r for r in ordered if r.supersedes_ids or r.extra.get("five4_target")]
+    by_id = set()
     by_path: dict[str, list[str]] = defaultdict(list)
-    for r in ordered:
-        if r.path:
-            by_path[r.path].append(r.record_id)
+    if explicit:
+        for r in ordered:
+            by_id.add(r.record_id)
+            if r.path:
+                by_path[r.path].append(r.record_id)
     supersedes_map: dict[str, list[str]] = defaultdict(list)
     superseded_by: dict[str, list[str]] = defaultdict(list)
     status_map: dict[str, str] = {}
 
     # 1. Explicit supersedes_ids & five4_target links (matches record_id or normalized path)
-    for rec in ordered:
+    for rec in explicit:
         targets: list[str] = list(rec.supersedes_ids)
         f4_target = str(rec.extra.get("five4_target") or "").strip()
         if f4_target and f4_target not in targets:

@@ -278,13 +278,14 @@ def build_dialogue_channel(
         ]
 
     # Rank-based RRF60 fusion (scale-invariant, zero position bias)
-    bm25_order = sorted(range(len(records)), key=lambda i: (-bm25[i], i))
-    vec_order = sorted(range(len(records)), key=lambda i: (-vec[i], i))
+    # Python's stable reverse sort keeps the original record order on ties.
+    has_vec = any(v > 0.0 for v in vec)
+    bm25_order = sorted(range(len(records)), key=bm25.__getitem__, reverse=True)
+    vec_order = sorted(range(len(records)), key=vec.__getitem__, reverse=True) if has_vec else ()
     bm25_rank = {idx: r + 1 for r, idx in enumerate(bm25_order)}
     vec_rank = {idx: r + 1 for r, idx in enumerate(vec_order)}
 
     # Min-max normalized weighted fusion (0.68 dense + 0.32 BM25F) + RRF stability boost; zero position bias
-    has_vec = any(v > 0.0 for v in vec)
     max_bm = max(bm25) if bm25 else 0.0
     max_vc = max(vec) if vec else 0.0
     min_vc = min((v for v in vec if v > 0.0), default=0.0) if has_vec else 0.0
@@ -311,36 +312,45 @@ def build_dialogue_channel(
         fused.append(base)
 
     # 2-Hop cross-session entity expansion using L0 reliable session_id (RouteA)
-    entity_sessions: dict[str, set[str]] = defaultdict(set)
-    entity_indices: dict[str, list[int]] = defaultdict(list)
-    for i, rec in enumerate(records):
-        sess = rec.session_id
-        for e in rec.entity_keys:
-            if sess:
-                entity_sessions[e].add(sess)
-            entity_indices[e].append(i)
-
-    seed_indices = sorted(range(len(records)), key=lambda i: (-fused[i], i))[:10]
-    two_hop_bonus: dict[int, float] = defaultdict(float)
-    for s_idx in seed_indices:
-        if fused[s_idx] <= 0.0:
+    ordered = sorted(range(len(records)), key=fused.__getitem__, reverse=True)
+    two_hop_bonus = [0.0] * len(records)
+    # Only seed entities can expand. For each, the best two distinct seed
+    # sessions suffice: at most one is disallowed for any given candidate.
+    seeds: dict[str, list[int]] = defaultdict(list)
+    for idx in ordered[:10]:
+        if fused[idx] <= 0.0:
             continue
-        seed_sess = records[s_idx].session_id
-        for e in records[s_idx].entity_keys:
-            # Strict cross-session 2-hop: entity must bridge >= 2 distinct real sessions
-            if len(entity_sessions.get(e, ())) < 2:
+        for entity in records[idx].entity_keys:
+            group = seeds[entity]
+            if len(group) == 2 or idx in group:
                 continue
-            for cand_idx in entity_indices[e]:
-                if cand_idx == s_idx:
-                    continue
-                if seed_sess and records[cand_idx].session_id == seed_sess:
-                    continue
-                two_hop_bonus[cand_idx] = max(two_hop_bonus[cand_idx], 0.35 * fused[s_idx])
-
-    final_scores = [fused[i] + two_hop_bonus.get(i, 0.0) for i in range(len(records))]
+            # An unknown session excludes the seed itself, not every anonymous record.
+            session = records[idx].session_id
+            if group and session and records[group[0]].session_id == session:
+                continue
+            group.append(idx)
+    if seeds:
+        occurrences: dict[str, list[int]] = defaultdict(list)
+        for idx, rec in enumerate(records):
+            for entity in rec.entity_keys:
+                if entity in seeds:
+                    occurrences[entity].append(idx)
+        for entity, group in seeds.items():
+            indices = occurrences[entity]
+            if len({records[i].session_id for i in indices if records[i].session_id}) < 2:
+                continue
+            for seed in group:
+                bonus = 0.35 * fused[seed]
+                session = records[seed].session_id
+                for idx in indices:
+                    if idx == seed or (session and records[idx].session_id == session):
+                        continue
+                    if bonus > two_hop_bonus[idx]:
+                        two_hop_bonus[idx] = bonus
+    final_scores = [score + bonus for score, bonus in zip(fused, two_hop_bonus)] if seeds else fused
 
     # Compute normalized session entropy over top-30 for Ch4 Broad trigger
-    ranked_all = sorted(range(len(records)), key=lambda i: (-final_scores[i], i))
+    ranked_all = sorted(range(len(records)), key=final_scores.__getitem__, reverse=True) if seeds else ordered
     top30 = [i for i in ranked_all[:30] if final_scores[i] > 0.0]
     sess_counts: dict[str, int] = defaultdict(int)
     for i in top30:
@@ -463,7 +473,7 @@ def build_dialogue_channel(
                 is_daily_index=rec.is_daily_index,
                 date_clue_text=rec.extra["date_clue_text"] if due_hit else "",
                 metadata={
-                    "two_hop_bonus": two_hop_bonus.get(idx, 0.0),
+                    "two_hop_bonus": two_hop_bonus[idx],
                     "status_tag": st_tag,
                     "_note_body": rec.extra.get("_note_body", False),
                 },
@@ -513,18 +523,22 @@ def build_verbatim_channel(
         if not (rec.user_text or rec.assistant_text or note_text):
             continue
         st = (status_map or {}).get(rec.record_id)
-        sup_ids = tuple(dict.fromkeys((*rec.supersedes_ids, *((supersedes_map or {}).get(rec.record_id, ())))))
+        linked = supersedes_map.get(rec.record_id, ()) if supersedes_map else ()
         has_five4 = bool(rec.extra.get("five4_op") or rec.extra.get("five4_item") or rec.extra.get("five4_target"))
-        date_clue = evaluate_clockwork_clue(
-            rec,
-            now_dt=view.now,
-            status=st,
-            query_target_dates=query_target_dates,
-            suppress_due_for_empathy=suppress_due,
+        date_clue = ""
+        if rec.timestamp or rec.extra.get("date_clue_text"):
+            date_clue = evaluate_clockwork_clue(
+                rec,
+                now_dt=view.now,
+                status=st,
+                query_target_dates=query_target_dates,
+                suppress_due_for_empathy=suppress_due,
+            )
+        rule_hit = "我说" in (rec.user_text or note_text) and match_user_interaction_rule(rec, view.query or "")
+        date_hit = bool(q_dates) and any(
+            d in (rec.user_text or note_text) or d in (rec.timestamp or "") for d in q_dates
         )
-        rule_hit = match_user_interaction_rule(rec, view.query or "")
-        date_hit = any(d in (rec.user_text or note_text) or d in (rec.timestamp or "") for d in q_dates)
-        is_update = bool(sup_ids or has_five4 or rec.record_id in head_targets)
+        is_update = bool(rec.supersedes_ids or linked or has_five4 or rec.record_id in head_targets)
 
         # Precision-only gate: Ch2 Verbatim fires ONLY on verified Five4/update/head-resolution,
         # active Clockwork due-date clues, user interaction rules, or explicit query date hits.
@@ -545,6 +559,7 @@ def build_verbatim_channel(
         if rule_hit:
             boost += 0.35
 
+        sup_ids = tuple(dict.fromkeys((*rec.supersedes_ids, *linked)))
         anchors: list[str] = list(sup_ids)
         target = str(rec.extra.get("five4_target") or "").strip()
         if target and target not in anchors:
