@@ -23,6 +23,10 @@ function validMessage(message) {
     message.content.every(part => part.type === 'text' && typeof part.text === 'string');
 }
 
+function validModelBinding(value) {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+}
+
 // Persist each turn before starting any network work. Only metadata is kept
 // in memory while the backend is offline. A sealed request never changes.
 export function openMemoryQueue(space, { inspectOnly = false } = {}) {
@@ -69,7 +73,10 @@ export function openMemoryQueue(space, { inspectOnly = false } = {}) {
       const info = lstatSync(file(id));
       if (!info.isFile() || info.nlink !== 1) throw new Error();
       const record = JSON.parse(readFileSync(file(id), 'utf8'));
-      if (record.version !== 1 || record.id !== id || record.binding !== key ||
+      const supported = record.version === 1 ? record.modelBinding === undefined :
+        record.version === 2 && validModelBinding(record.modelBinding);
+      if (!supported || record.id !== id || record.binding !== key ||
+          (entries.has(id) && entries.get(id).modelBinding !== record.modelBinding) ||
           typeof record.sealed !== 'boolean' || !Number.isSafeInteger(record.order) ||
           !/^dsh-[a-f0-9]{24}$/.test(record.sessionId) || !/^\d{4}-\d{2}-\d{2}$/.test(record.date) ||
           !Array.isArray(record.turns) || record.turns.length === 0 ||
@@ -83,9 +90,9 @@ export function openMemoryQueue(space, { inspectOnly = false } = {}) {
     }
   }
 
-  function index({ id, sessionId, date, sealed, order, turns }) {
+  function index({ id, sessionId, date, sealed, order, turns, modelBinding }) {
     latest = Math.max(latest, order);
-    entries.set(id, { sessionId, order, count: turns.length, sealed, date });
+    entries.set(id, { sessionId, order, count: turns.length, sealed, date, modelBinding });
     if (!sealed) partials.set(sessionId, id);
     else if (partials.get(sessionId) === id) partials.delete(sessionId);
   }
@@ -125,11 +132,16 @@ export function openMemoryQueue(space, { inspectOnly = false } = {}) {
     write({ ...read(id), sealed: true });
   }
 
-  function append(sessionId, date, messages, interval) {
+  function append(sessionId, date, messages, interval, modelBinding) {
+    if (modelBinding !== undefined && !validModelBinding(modelBinding)) throw new Error('invalid model binding');
     const partial = partials.get(sessionId);
-    if (partial && entries.get(partial).date !== date) seal(partial);
+    const info = entries.get(partial);
+    if (info && (info.date !== date || info.modelBinding !== modelBinding)) seal(partial);
+    // Older writers must refuse host-bound batches, not silently deliver
+    // them using a different account. Ordinary v1 queues remain unchanged.
     const record = partials.has(sessionId) ? read(partial) : {
-      version: 1, binding: key, id: randomUUID(), order: Math.max(latest + 1, Date.now()),
+      version: modelBinding ? 2 : 1, modelBinding, binding: key,
+      id: randomUUID(), order: Math.max(latest + 1, Date.now()),
       sessionId, date, turns: [],
     };
     record.turns.push(messages);

@@ -43,7 +43,7 @@ export function createAutoMemory(space, { logger = console, env = process.env } 
   // An external service's model is not described by the desktop environment.
   const missingModel = () => space.managed && !(space.backend?.llmConfigured ??
     Boolean(env.LLM_API_KEY?.trim() || env.LLM_BASE_URL?.trim() || env.LLM_BACKEND === 'ollama'));
-  let reportedMissingModel = false;
+  const missingRoutes = new Set();
   const calendar = new Intl.DateTimeFormat('en-US', {
     timeZone: space.timezone, year: 'numeric', month: '2-digit', day: '2-digit',
   });
@@ -92,28 +92,53 @@ export function createAutoMemory(space, { logger = console, env = process.env } 
     return result;
   }
 
+  async function send(record) {
+    const payload = {
+      request_id: record.id, session_id: record.sessionId,
+      messages: record.turns.flat(), date: record.date,
+    };
+    // The model bridge may wait for another invocation. Recheck the switch
+    // after waiting, without treating a paused invocation as delivered.
+    let dispatched = false;
+    const deliver = body => {
+      // Only a continuation of this already dispatched request may complete
+      // (or cancel) after a switch. Disposal still aborts the entire exchange.
+      const resume = typeof body?.stenoResume === 'string' && body.stenoResume.length > 0;
+      if (body?.request_id !== record.id || resume !== dispatched) throw new Error('Invalid model continuation');
+      if (signal.aborted || (!resume && !canDeliver())) return { suspended: true };
+      dispatched = true;
+      return space.client.request('auto_memory', body, space, space.requestTimeoutMs, signal);
+    };
+    const hostModel = space.backend?.hostModel;
+    if (hostModel) return hostModel.deliver(record.modelBinding, payload, signal, deliver);
+    if (record.modelBinding) return { ok: false, status: 409, modelUnconfigured: true };
+    return deliver(payload);
+  }
+
   async function run() {
     try {
       while (canDeliver() && !retries.has('*')) {
         const record = queue.next(retries);
         if (!record) break;
-        const payload = {
-          request_id: record.id, session_id: record.sessionId,
-          messages: record.turns.flat(), date: record.date,
-        };
         let response;
         try {
-          response = await space.client.request('auto_memory', payload, space, space.requestTimeoutMs, signal);
+          response = await send(record);
         } catch {
           // Client exceptions and server replies may contain private text.
         }
         if (signal.aborted) break;
+        if (response?.suspended) continue;
         // Do not classify every 503 (including overload) as a missing model.
-        reportedMissingModel = response?.status === 503 && typeof response.error === 'string' &&
-          response.error.endsWith('Steno auto memory requires LLM_BASE_URL or LLM_API_KEY');
+        if (response?.modelUnconfigured || (response?.status === 503 && typeof response.error === 'string' &&
+          response.error.endsWith('Steno auto memory requires LLM_BASE_URL or LLM_API_KEY'))) {
+          missingRoutes.add(record.sessionId);
+        } else {
+          missingRoutes.delete(record.sessionId);
+        }
         if (!response?.ok) {
           const status = response?.status;
-          const receipt = retry(sessionFailure(status) ? record.sessionId : '*', transportError(status));
+          const reason = response?.modelUnconfigured ? 'original session model unavailable' : transportError(status);
+          const receipt = retry(sessionFailure(status) ? record.sessionId : '*', reason);
           if (!canDeliver()) return receipt;
           continue;
         }
@@ -160,7 +185,11 @@ export function createAutoMemory(space, { logger = console, env = process.env } 
     try {
       if (event.type === 'turn/start') {
         const sessionId = `dsh-${digest(session.id).slice(0, 24)}`;
-        turns.set(session, { id: session.id, sessionId, turn: event.data?.turn, messages: [] });
+        const hostModel = space.backend?.hostModel;
+        turns.set(session, {
+          id: session.id, sessionId, turn: event.data?.turn, messages: [],
+          hostModel, modelTurn: hostModel?.begin(session),
+        });
         return success;
       }
       const current = turns.get(session);
@@ -184,7 +213,11 @@ export function createAutoMemory(space, { logger = console, env = process.env } 
       const latest = messages.map(item => item.created_at).sort().at(-1);
       const parts = calendar.formatToParts(new Date(latest));
       const date = ['year', 'month', 'day'].map(unit => parts.find(part => part.type === unit).value).join('-');
-      const sealed = queue.append(sessionId, date, messages, interval);
+      const hostModel = space.backend?.hostModel;
+      const modelBinding = current.hostModel || hostModel
+        ? hostModel?.finish(current.hostModel === hostModel ? current.modelTurn : undefined, session) ?? '0'.repeat(64)
+        : undefined;
+      const sealed = queue.append(sessionId, date, messages, interval, modelBinding);
       if (paused) return suspended();
       const delivery = drain();
       if (sealed) return delivery;
@@ -209,7 +242,7 @@ export function createAutoMemory(space, { logger = console, env = process.env } 
   function status() {
     const stats = queue?.stats() ?? retained;
     const autoMemoryState = !enabled ? 'disabled' : paused ? 'paused_by_switch' :
-      missingModel() || reportedMissingModel ? 'model_unconfigured' : lastError ? 'delivery_failed' : 'running';
+      missingModel() || missingRoutes.size ? 'model_unconfigured' : lastError ? 'delivery_failed' : 'running';
     return {
       spaceId, enabled, interval, running: Boolean(running), delivered, lastError,
       autoMemoryEnabled: enabled, autoMemoryState, pendingCount: stats.queuedTurns, ...stats,

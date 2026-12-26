@@ -451,3 +451,135 @@ test('idempotent switches do not bypass batching; auto off discards incomplete t
   assert.equal(f.requests.length, 1);
   assert.deepEqual(f.requests[0].payload.messages.map(m => m.content[0].text), ['keep', 'reply']);
 });
+
+test('model changes seal separate batches; restart never falls back to the ambient account', async t => {
+  const routes = ['a'.repeat(64), 'b'.repeat(64)];
+  let selected = routes[0];
+  const hostModel = {
+    begin: () => selected,
+    finish: saved => saved === selected ? saved : '0'.repeat(64),
+    deliver: (binding, payload, signal, deliver) => {
+      assert.equal(signal.aborted, false);
+      if (binding !== selected) return { ok: false, status: 409, modelUnconfigured: true };
+      return deliver(payload);
+    },
+  };
+  const backend = { llmConfigured: true, hostModel };
+  const f = fixture(t, { managed: true, backend, paused: true, autoMemoryInterval: 4 });
+  const session = { id: 'PRIVATE-SESSION' };
+  const first = f.start();
+  await turn(first, session, 'one');
+  selected = routes[1];
+  await turn(first, session, 'two', { n: 2 });
+  const stored = f.files().map(file => readFileSync(file, 'utf8'));
+  assert.doesNotMatch(JSON.stringify(stored), /PRIVATE-SESSION|PRIVATE-ACCOUNT/);
+  const batches = stored.map(text => JSON.parse(text)).sort((a, b) => a.order - b.order);
+  assert.deepEqual(batches.map(b => [b.version, b.modelBinding, b.sealed]),
+    [[2, routes[0], true], [2, routes[1], false]]);
+  await first.dispose();
+
+  f.space.paused = false;
+  f.space.backend = { llmConfigured: true };
+  const external = f.start({ LLM_API_KEY: 'PRIVATE-ACCOUNT' });
+  assert.equal((await external.flush()).ok, false);
+  assert.equal(f.requests.length, 0);
+  assert.equal(external.status().pendingCount, 2);
+  assert.equal(external.status().autoMemoryState, 'model_unconfigured');
+  await external.dispose();
+  f.space.backend = backend;
+  const restored = f.start();
+  assert.equal((await restored.flush()).ok, false);
+  assert.equal(f.requests.length, 0);
+  await turn(restored, { id: 'other' }, 'third');
+  await restored.flush();
+  assert.equal(f.requests.length, 1);
+  assert.equal(restored.status().autoMemoryState, 'model_unconfigured');
+  selected = routes[0];
+  restored.setPaused(true);
+  await restored.setPaused(false);
+  assert.equal(restored.status().pendingCount, 1);
+  selected = routes[1];
+  restored.setPaused(true);
+  await restored.setPaused(false);
+  assert.equal(restored.status().autoMemoryState, 'running');
+  assert.equal(restored.status().pendingCount, 0);
+  assert.deepEqual(f.requests.map(req => req.payload.messages[0].content[0].text), ['third', 'one', 'two']);
+  assert.equal(f.requests[1].payload.request_id, batches[0].id);
+  assert.equal(f.requests[2].payload.request_id, batches[1].id);
+  assert.doesNotMatch(JSON.stringify(f.requests.map(req => req.payload)), /modelBinding|PRIVATE/);
+});
+
+test('a switch while awaiting the host route prevents dispatch, but allows an exact authorized resume', async t => {
+  const ready = deferred();
+  const waiting = deferred();
+  const hostModel = {
+    begin: () => 'route',
+    finish: () => 'f'.repeat(64),
+    async deliver(binding, payload, signal, deliver) {
+      assert.equal(binding, 'f'.repeat(64));
+      waiting.resolve();
+      await ready.promise;
+      return deliver(payload);
+    },
+  };
+  const f = fixture(t, { managed: true, backend: { llmConfigured: true, hostModel } });
+  const writer = f.start();
+  const result = turn(writer, { id: 'old' }, 'one');
+  await waiting.promise;
+  writer.setPaused(true);
+  ready.resolve();
+  assert.equal((await result).paused, true);
+  assert.equal(f.requests.length, 0);
+  assert.equal(writer.status().pendingCount, 1);
+  await writer.setPaused(false);
+  assert.equal(f.requests.length, 1);
+  assert.equal(writer.status().pendingCount, 0);
+});
+
+test('invalid or downgraded model bindings block replay and never enter diagnostics', async t => {
+  const f = fixture(t, { paused: true });
+  const writer = f.start();
+  await turn(writer, { id: 's' }, 'one');
+  await writer.dispose();
+  const [record] = f.files();
+  const batch = JSON.parse(readFileSync(record, 'utf8'));
+  assert.equal(batch.version, 1);
+  for (const [version, modelBinding] of [[1, 'a'.repeat(64)], [2, undefined], [2, 'PRIVATE']]) {
+    writeFileSync(record, JSON.stringify({ ...batch, version, modelBinding }));
+    assert.throws(() => f.start(), /invalid/);
+  }
+  assert.equal(f.requests.length, 0);
+  assert.doesNotMatch(JSON.stringify(f.errors), /PRIVATE/);
+});
+
+test('a paused bridge may complete only the already dispatched request, not start the next batch', async t => {
+  const ready = deferred();
+  const waiting = deferred();
+  const hostModel = {
+    begin: () => 'route',
+    finish: () => 'f'.repeat(64),
+    async deliver(binding, payload, signal, deliver) {
+      const resume = { request_id: payload.request_id, stenoResume: 'temporary', completion: {} };
+      assert.throws(() => deliver(resume), /Invalid model continuation/);
+      await deliver(payload);
+      waiting.resolve();
+      await ready.promise;
+      assert.throws(() => deliver(payload), /Invalid model continuation/);
+      assert.throws(() => deliver({ ...resume, request_id: 'another' }), /Invalid model continuation/);
+      return deliver(resume);
+    },
+  };
+  const f = fixture(t, { managed: true, backend: { llmConfigured: true, hostModel } });
+  const writer = f.start();
+  const first = turn(writer, { id: 'old' }, 'one');
+  await waiting.promise;
+  writer.setPaused(true);
+  await turn(writer, { id: 'old' }, 'two');
+  ready.resolve();
+  assert.equal((await first).ok, true);
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.requests[0].payload.request_id, f.requests[1].payload.request_id);
+  assert.equal(f.requests[1].payload.stenoResume, 'temporary');
+  assert.equal(writer.status().pendingCount, 1);
+  assert.equal(writer.status().delivered, 1);
+});
