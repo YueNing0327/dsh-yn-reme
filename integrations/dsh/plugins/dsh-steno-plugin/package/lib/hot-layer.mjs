@@ -74,12 +74,20 @@ const POOL_FIELDS = {
 };
 
 function readPool(directory, pool) {
-  const filePath = join(directory, `${pool}.json`);
-  const rows = JSON.parse(readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
+  const root = join(directory, `${pool}.json`);
+  const filePath = existsSync(root) ? root : join(directory, 'pools', `${pool}.json`);
+  if (pool === 'public' && !existsSync(filePath)) return [];
+  const parsed = JSON.parse(readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
+  const rows = pool === 'public' && !Array.isArray(parsed) ? parsed.public : parsed;
   if (!Array.isArray(rows)) {
     throw new Error(`${filePath}: expected an array`);
   }
   return rows.map((row, index) => {
+    if (pool === 'public') {
+      const text = row?.fact ?? row?.text ?? row?.constraint;
+      if (!row?.id || typeof text !== 'string' || !text.trim()) throw new Error('Invalid public entry at ' + index);
+      return { pool, id: String(row.id), text, priority: [1, 2, 3, 4].includes(row.priority) ? row.priority : 3 };
+    }
     if (
       !row ||
       !POOL_FIELDS[pool].every(key => typeof row[key] === 'string' && row[key].trim()) ||
@@ -101,13 +109,14 @@ function sanitizeField(value) {
 }
 
 function formatLine(row) {
+  if (row.pool === 'public') return '- [' + sanitizeField(row.id) + '] ' + sanitizeField(row.text);
   if (row.pool === 'rules') {
     return `- [${sanitizeField(row.id)}][P${row.priority}] ${sanitizeField(row.scene)} -> ${sanitizeField(row.constraint)} 〔${sanitizeField(row.anchor)}〕`;
   }
   return `- ${sanitizeField(row.who)}：称呼=${sanitizeField(row.who)} 角色=${sanitizeField(row.role)} 禁区=${sanitizeField(row.taboo)} 关注=${sanitizeField(row.focus)}`;
 }
 
-function buildFrame({ rules, persona }) {
+function buildFrame({ rules, persona, public: facts }) {
   return [
     '<steno-hot v="1">',
     '<rules>',
@@ -116,14 +125,15 @@ function buildFrame({ rules, persona }) {
     '<persona>',
     ...persona,
     '</persona>',
+    ...(facts.length ? ['<public>', ...facts, '</public>'] : []),
     '</steno-hot>',
   ].join('\n');
 }
 
 export function packHotLayer(directory, { maxTokens = DEFAULT_HOT_MAX_TOKENS } = {}) {
-  const rows = [...readPool(directory, 'rules'), ...readPool(directory, 'persona')];
+  const rows = ['rules', 'persona', 'public'].flatMap(pool => readPool(directory, pool));
   rows.sort((a, b) => a.priority - b.priority || (a.id > b.id) - (a.id < b.id));
-  const sections = { rules: [], persona: [] };
+  const sections = { rules: [], persona: [], public: [] };
   let text = buildFrame(sections);
   let tokens = countTokens(text);
   const included = [];
@@ -215,6 +225,7 @@ export function createHotLayerController(configSource, logger = console) {
   function loadSnapshot() {
     const config = getConfig();
     if (!config.hotDir) return null;
+    if (config.id) config.checkHot();
     if (!existsSync(config.hotDir)) {
       if (lastGood) return lastGood;
       return null;
@@ -224,6 +235,7 @@ export function createHotLayerController(configSource, logger = console) {
       lastGood = packed;
       return packed;
     } catch (error) {
+      if (config.id) throw new Error('[' + config.id + '] Hot-layer read failed: ' + error.message);
       logger?.error?.(`${HOT_SECTION_NAME}: pack failed, using lastGood: ${error.message}`);
       return lastGood;
     }

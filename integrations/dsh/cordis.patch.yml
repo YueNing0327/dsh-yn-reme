@@ -1,5 +1,5 @@
 # Bundle patch for @yuening0327/dsh-steno-plugin (Steno v3.1.1).
-# Mounts the unified Steno v3 memory suite (6 steno_ tools + hot-layer + read-only 5-space panel)
+# Mounts the unified Steno v3 memory suite (6 steno_ tools + hot-layer + read-only panel)
 # in an isolated stenoMemory realm with zero-env auto-discovery defaults.
 - insert:
     - id: steno-memory-scope
@@ -11,6 +11,6 @@
         - id: steno-memory
           name: "@yuening0327/dsh-steno-plugin"
           config:
-            endpoint: "http://127.0.0.1:3457"
+            spaces: []
             enableMemoryPanel: true
             enableLegacyRemeAlias: false

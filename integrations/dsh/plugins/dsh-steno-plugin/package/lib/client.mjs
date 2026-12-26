@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { verifyToken } from './space-plan.mjs';
 import {
   DEFAULT_FIND_MAX_FILES,
   DEFAULT_FIND_MAX_MATCHES,
@@ -37,7 +38,7 @@ export function sanitizeRelativePath(
     if (allowEmpty) return '';
     throw new TypeError('path cannot be empty');
   }
-  if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
+  if (/\p{Cc}/u.test(trimmed)) {
     throw new TypeError('path contains invalid control characters');
   }
   if (
@@ -136,14 +137,9 @@ function resolveAuthHeaders(config) {
     return headers;
   }
   if (config.tokenFile) {
-    try {
-      const token = readFileSync(config.tokenFile, 'utf8').trim();
-      if (token) {
-        headers[config.tokenHeader || 'X-ReMe-API-Token'] = token;
-      }
-    } catch {
-      // Missing or unreadable token file degrades cleanly; server enforces auth.
-    }
+    const token = config.tokenDigest ? verifyToken(config) : readFileSync(config.tokenFile, 'utf8').trim();
+    if (!token) throw new Error('Missing instance token');
+    headers[config.tokenHeader || 'X-ReMe-API-Token'] = token;
   }
   return headers;
 }
@@ -302,7 +298,8 @@ export class StenoClient {
 
       const loadRes = await this.loadFile(safeFile, { signal: options.signal });
       scannedFiles += 1;
-      if (!loadRes.ok || typeof loadRes.content !== 'string') continue;
+      if (!loadRes.ok) return { ...loadRes, matches: [], scannedFiles, truncated: false };
+      if (typeof loadRes.content !== 'string') continue;
 
       const lines = loadRes.content.split(/\r?\n/);
       let fileMatches = 0;
@@ -384,6 +381,7 @@ export class StenoClient {
   }
 
   async request(job, payload, config, timeoutMs, externalSignal) {
+    const prefix = config.id ? 'Steno [' + config.id + '] ' : '';
     if (typeof this.fetchImpl !== 'function') {
       return { ok: false, status: 0, answer: '', metadata: {}, error: 'fetch implementation unavailable' };
     }
@@ -398,6 +396,7 @@ export class StenoClient {
       : controller.signal;
 
     try {
+      config.assertAvailable?.();
       const response = await this.fetchImpl(`${config.endpoint}/${job}`, {
         method: 'POST',
         redirect: 'error',
@@ -405,14 +404,15 @@ export class StenoClient {
         body: JSON.stringify(payload),
         signal,
       });
-      const body = await response.json().catch(() => ({}));
-      const ok = Boolean(response.ok && body.success !== false);
+      const body = await response.json().catch(() => null);
+      config.assertAvailable?.();
+      const ok = Boolean(response.ok && body && (config.id && !config.legacy ? body.success === true : body.success !== false));
       return {
         ok,
         status: response.status,
-        answer: body.answer ?? '',
-        metadata: body.metadata ?? {},
-        error: ok ? '' : safeError(body.answer || body.detail || `HTTP ${response.status}`),
+        answer: body?.answer ?? '',
+        metadata: body?.metadata ?? {},
+        error: ok ? '' : prefix + 'HTTP ' + response.status + ': ' + safeError(body?.answer || body?.detail || 'invalid response'),
       };
     } catch (error) {
       return {
@@ -420,7 +420,7 @@ export class StenoClient {
         status: 0,
         answer: '',
         metadata: {},
-        error: safeError(error),
+        error: prefix + (controller.signal.aborted ? 'request timed out' : safeError(error)),
       };
     } finally {
       clearTimeout(timer);

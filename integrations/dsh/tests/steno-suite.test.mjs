@@ -10,6 +10,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 
 import * as suite from '../index.mjs';
@@ -116,7 +117,9 @@ await runCheck('legacy compatibility: opt-in enableLegacyRemeAlias forwards to S
   try {
     const registeredTools = new Map();
     const searchCalls = [];
+    const session = { id: 'registered', header: { cwd: tempHome } };
     const ctx = {
+      sessions: new Map([[session.id, session]]),
       baseDir: path.join(tempHome, 'profile'),
       logger: { info() {}, warn() {}, error() {} },
       tools: {
@@ -150,7 +153,7 @@ await runCheck('legacy compatibility: opt-in enableLegacyRemeAlias forwards to S
       },
     );
     assert.equal(registeredTools.has('reme_search'), true);
-    const out = await registeredTools.get('reme_search').execute({ query: 'hello' }, {});
+    const out = await registeredTools.get('reme_search').execute({ query: 'hello' }, { agent: { session } });
     assert.equal(out, 'steno-v3-recalled');
     assert.equal(searchCalls.length, 1);
 
@@ -175,7 +178,7 @@ await runCheck('legacy compatibility: opt-in enableLegacyRemeAlias forwards to S
       provide() {},
       on() {},
     };
-    await suite.apply(ctx2, { enableLegacyRemeAlias: true }, {
+    await suite.apply(ctx2, { endpoint: 'http://127.0.0.1:3457', enableLegacyRemeAlias: true }, {
       homeDir: tempHome,
       env: {},
       defineTool: (d) => d,
@@ -213,6 +216,7 @@ await runCheck('lifecycle: autoStartBackend spawns managed backend and clean dis
     const fakeReme = path.join(wsDir, '.venv', isWin ? 'Scripts' : 'bin', isWin ? 'reme.exe' : 'reme');
     fs.mkdirSync(path.dirname(fakeReme), { recursive: true });
     fs.writeFileSync(fakeReme, 'stub', 'utf8');
+    fs.writeFileSync(path.join(path.dirname(fakeReme), isWin ? 'python.exe' : 'python'), 'stub', 'utf8');
     const userNote = path.join(wsDir, 'digest', 'keep_me.md');
     fs.mkdirSync(path.dirname(userNote), { recursive: true });
     fs.writeFileSync(userNote, 'important user memory', 'utf8');
@@ -239,20 +243,24 @@ await runCheck('lifecycle: autoStartBackend spawns managed backend and clean dis
         homeDir: tempHome,
         env: {},
         defineTool: (d) => d,
-        fetchImpl: async () => {
-          throw new Error('offline');
+        fetchImpl: async (url, init) => {
+          assert.match(url, /health_check$/);
+          assert.ok(init.headers['X-ReMe-API-Token'].length >= 32);
+          return Response.json({ success: true, metadata: { health: { healthy: true } } });
         },
         spawnImpl(exe, args) {
           spawned = { exe, args };
-          return {
-            pid: 999999,
-            killed: false,
-            kill() {
+          const worker = new EventEmitter();
+          worker.pid = 999999;
+          worker.stdout = new EventEmitter();
+          worker.stdin = { end() {
+            if (!killed) {
               killed = true;
-              this.killed = true;
-            },
-            once() {},
-          };
+              queueMicrotask(() => worker.emit('exit', 0));
+            }
+          } };
+          setImmediate(() => worker.stdout.emit('data', 'STENO_LISTENING\n'));
+          return worker;
         },
       },
     );
@@ -260,7 +268,7 @@ await runCheck('lifecycle: autoStartBackend spawns managed backend and clean dis
     assert.ok(spawned, 'expected managed backend to spawn');
     assert.equal(fs.existsSync(path.join(wsDir, 'steno-managed.pid')), true);
 
-    for (const fn of cleanups) fn();
+    for (const fn of cleanups) await fn();
     assert.equal(killed, true, 'expected dispose cleanup to stop managed backend');
     assert.equal(fs.existsSync(path.join(wsDir, 'steno-managed.pid')), false);
     assert.equal(fs.readFileSync(userNote, 'utf8'), 'important user memory');

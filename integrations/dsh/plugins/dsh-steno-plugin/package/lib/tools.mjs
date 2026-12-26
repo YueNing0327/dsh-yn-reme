@@ -22,14 +22,45 @@ function isSubagentBlocked(config, exec) {
   return Boolean(config.rootAgentsOnly && exec?.agent?.session?.header?.origin === 'subagent');
 }
 
-export function registerStenoTools(ctx, { client, configSource, hotController, defineTool = defaultDefineTool }) {
+export function registerStenoTools(ctx, { client, configSource, hotController, registry, alias, defineTool = defaultDefineTool }) {
   const getConfig = typeof configSource === 'function' ? configSource : () => configSource;
   const initialConfig = getConfig();
   const disposers = [];
 
   const registerOne = definition => {
-    const dispose = ctx.tools.register(defineTool(definition));
-    if (typeof dispose === 'function') disposers.push(dispose);
+    const execute = definition.execute;
+    const write = definition.name === TOOL_STENO_WRITE;
+    const hot = definition.name === TOOL_STENO_HOT;
+    if (registry && !write && !hot) {
+      definition.parameters.readSpace = {
+        type: 'string', description: 'Optional explicit read of an authorized shared space ID. Omit to use this session’s own space.',
+      };
+    }
+    definition.execute = async (args = {}, exec = {}) => {
+      if (!registry) return execute(args, exec, { config: getConfig(), client, hotController });
+      try {
+        const session = exec.agent?.session;
+        const owner = registry.route(session);
+        const space = await registry.forTool(session, owner, args.readSpace, write || hot, exec.signal);
+        if (hot && !space.enableHotTool) return 'Steno hot is disabled by configuration.';
+        if (hot && space.hotEnabled) {
+          await space.check(exec.signal);
+          space.checkHot();
+        }
+        const result = await execute(args, exec, { config: space, client: space.client, hotController: space.hot });
+        if (registry.get(space.id) !== space || registry.route(session) !== owner) {
+          throw new Error('[' + space.id + '] Space binding changed');
+        }
+        return result;
+      } catch (error) {
+        return definition.name + ' failed: ' + error.message;
+      }
+    };
+    const names = alias && definition.name === TOOL_STENO_SEARCH ? [definition.name, alias] : [definition.name];
+    for (const name of names) {
+      const dispose = ctx.tools.register(defineTool({ ...definition, name }));
+      if (typeof dispose === 'function') disposers.push(dispose);
+    }
   };
 
   // 1. steno_search (Memory recall: semantic retrieval + 4,500-token packing)
@@ -60,8 +91,7 @@ export function registerStenoTools(ctx, { client, configSource, hotController, d
         description: 'Minimum score threshold; normally leave at 0.',
       },
     },
-    async execute(args = {}, exec = {}) {
-      const config = getConfig();
+    async execute(args, exec, { config, client }) {
       if (isSubagentBlocked(config, exec)) {
         return 'Steno search skipped: rootAgentsOnly is enabled.';
       }
@@ -131,8 +161,7 @@ export function registerStenoTools(ctx, { client, configSource, hotController, d
         description: 'Maximum total matching snippets to return, from 1 to 100.',
       },
     },
-    async execute(args = {}, exec = {}) {
-      const config = getConfig();
+    async execute(args, exec, { config, client }) {
       if (isSubagentBlocked(config, exec)) {
         return 'Steno find skipped: rootAgentsOnly is enabled.';
       }
@@ -195,8 +224,7 @@ export function registerStenoTools(ctx, { client, configSource, hotController, d
         description: 'Maximum files to return, from 1 to 500.',
       },
     },
-    async execute(args = {}, exec = {}) {
-      const config = getConfig();
+    async execute(args, exec, { config, client }) {
       if (isSubagentBlocked(config, exec)) {
         return 'Steno list skipped: rootAgentsOnly is enabled.';
       }
@@ -244,8 +272,7 @@ export function registerStenoTools(ctx, { client, configSource, hotController, d
         description: 'Workspace-relative text path (e.g. "digest/preferences.md" or "daily/2026-12-25.md").',
       },
     },
-    async execute(args = {}, exec = {}) {
-      const config = getConfig();
+    async execute(args, exec, { config, client }) {
       if (isSubagentBlocked(config, exec)) {
         return 'Steno load skipped: rootAgentsOnly is enabled.';
       }
@@ -312,8 +339,7 @@ export function registerStenoTools(ctx, { client, configSource, hotController, d
           description: 'Optional frontmatter metadata fields to link or annotate the summary (e.g. `supersedes_ids`, `five4_op`, `five4_item`, `five4_target`, `event_type`, `date_clue_text`).',
         },
       },
-      async execute(args = {}, exec = {}) {
-        const config = getConfig();
+      async execute(args, exec, { config, client }) {
         if (!config.enableWriteTools) {
           return 'Steno write is disabled by configuration.';
         }
@@ -367,12 +393,12 @@ export function registerStenoTools(ctx, { client, configSource, hotController, d
           description: 'If true, reload the hot-layer snapshot from disk instead of reusing lastGood.',
         },
       },
-      async execute(args = {}) {
-        const config = getConfig();
-        if (!config.hotDir) {
+      async execute(args, exec, { config, hotController }) {
+        if (isSubagentBlocked(config, exec)) return 'Steno hot skipped: rootAgentsOnly is enabled.';
+        if (!config.hotEnabled || !config.hotDir) {
           return 'Steno hot-layer is not configured (hotDir unset or disabled).';
         }
-        const snap = args.refresh
+        const snap = args.refresh || registry
           ? hotController?.loadSnapshot()
           : hotController?.getLastGood() || hotController?.loadSnapshot();
         if (!snap || !snap.text) {
