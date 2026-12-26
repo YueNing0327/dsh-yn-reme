@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Mapping
+from functools import lru_cache
 import math
 from threading import Lock
 from typing import Any, Sequence
@@ -763,6 +764,16 @@ class EntityPassageGraph2HopClean:
 # ---------------------------------------------------------------------------
 
 
+@lru_cache(maxsize=16384)
+def _document_anchors(text, day):
+    """A one-file edit changes corpus statistics, not other documents' literal time anchors."""
+    result = extract_temporal_anchors(text, day)
+    return (
+        tuple(result["intervals"]), frozenset(result["months"]),
+        frozenset(result["years"]), frozenset(result["weekdays"]),
+    )
+
+
 class TemporalAnchorTrackClean:
     """Deterministic temporal index + soft proximity kernel + timeline stratification."""
 
@@ -792,12 +803,12 @@ class TemporalAnchorTrackClean:
             self.utt_weekday.append(d_obj.weekday() if d_obj else None)
 
             text = f"{_safe_str(t.get('user'))}\n{_safe_str(t.get('assistant'))[:800]}"
-            anc = extract_temporal_anchors(text, d_obj)
-            self.mentioned_intervals.append(anc["intervals"])
-            self.mentioned_months.append(anc["months"])
-            self.mentioned_years.append(anc["years"])
-            self.mentioned_weekdays.append(anc["weekdays"])
-            if anc["intervals"] or anc["months"] or anc["years"] or anc["weekdays"]:
+            intervals, months, years, weekdays = _document_anchors(text, d_obj)
+            self.mentioned_intervals.append(list(intervals))
+            self.mentioned_months.append(set(months))
+            self.mentioned_years.append(set(years))
+            self.mentioned_weekdays.append(set(weekdays))
+            if intervals or months or years or weekdays:
                 self.has_explicit_anchor[idx] = 1.0
 
             sess = self.turn_sessions[idx]
