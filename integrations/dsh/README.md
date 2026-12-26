@@ -43,7 +43,13 @@ A single installation from `integrations/dsh` (source checkout or prebuilt `.tgz
 
 Install a multi-space plugin tarball including the Python wheel into DSH. Earlier single-library builds do not include this feature. The plugin provisions one `default` space. No port, router script or manual bootstrap is required. First use needs Python 3.11+ with venv and pip and access to dependency and weight sources or suitable local caches.
 
-Use the Steno plugin settings row to rename the default, add a space, bind existing absolute working directories, and configure automatic memory and dreams. Only a live session registered in the host can use the tools. The longest real directory match wins. A failed binding never falls back to another library.
+For example, **only in a disposable DSH installation with a separate home and desktop profile**, from the directory containing the locally verified multi-space archive (the version number alone does not distinguish development builds):
+
+```sh
+dsh plugin --profile desktop add ./yuening0327-dsh-steno-plugin-3.1.1.tgz
+```
+
+Use the Steno plugin settings row to rename the default, add a space, bind existing absolute working directories, and configure automatic memory and dreams. Only a live session registered in the host can use the tools. The workspace switch takes effect for new sessions. Existing sessions stay pinned to their original library; disabling a workspace pauses its queue without moving or deleting data. A registered child workspace has its own switch; unregistered subdirectories use the longest matching root. Invalid rows do not disable healthy libraries or trigger failover.
 
 ## 3. Configuration
 
@@ -99,8 +105,8 @@ A legacy top-level endpoint remains an external default. For existing servers us
 
 ## 6. Privacy, storage and rollback
 
-Each managed space has its own `~/.steno/spaces/<id>/` with `memory/` (Markdown and indexes), `hot/`, `queue/` and `control/instance-token`. The runtime and local embedding weights are shared; settings are owned by DSH, port assignments by `~/.steno/control/spaces.json`. Read-only sidebar RPCs never initiate writes or scheduled jobs.
+Each managed space has its own `~/.steno/spaces/<id>/` with `memory/` (Markdown and indexes), `hot/`, `queue/` and `control/instance-token`. The runtime and local embedding weights are shared; DSH owns explicit configuration. The plugin keeps workspace preferences, per-session pins and port assignments under `~/.steno/control/`. Read-only sidebar RPCs never initiate writes or scheduled jobs.
 
-Automatic summaries and dreams need a configured conversation model (for example a local compatible `LLM_BASE_URL`, `LLM_MODEL_NAME` and, when required, `LLM_API_KEY`). Without one, manual tools still operate, automatic memory remains queued locally with a 503 error and dreams stay paused. Disable automatic memory to avoid queuing conversation text. Remote inference providers receive the inputs sent to them.
+Automatic summaries and dreams need a configured conversation model (for example a local compatible `LLM_BASE_URL`, `LLM_MODEL_NAME` and, when required, `LLM_API_KEY`). Without an explicit model, managed automatic memory can use DSH's DeepSeek Account adapter only when the original live session, deployment, account and model can be verified. It does not authorize dreams or other providers. Otherwise manual tools still operate, automatic memory remains queued locally and dreams stay paused. Disable automatic memory to avoid queuing conversation text. Remote inference providers receive the inputs sent to them.
 
 Save original settings and a separate snapshot before migration. Drain the old writer before switching, and never run two servers over one library. Unloading stops only managed children and retains user data. Rollback restores the original configuration, not a destructive replacement of new notes.
