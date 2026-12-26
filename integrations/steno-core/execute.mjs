@@ -6,7 +6,7 @@ import { safeError } from './client.mjs';
 const sets = [false, true].map(legacy => getToolDefinitions({ legacy }));
 
 export function failureResult(error) {
-  const message = error?.syscall ? 'Local file unavailable or unsafe' : safeError(error);
+  const message = safeError(error);
   return { isError: true, text: 'Error: ' + message, value: { error: message } };
 }
 

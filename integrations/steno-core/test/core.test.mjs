@@ -147,3 +147,17 @@ test('a token replaced after connection invalidates tools without contacting a n
   assert.equal((await call('steno_search', { query: 'x' })).isError, true);
   assert.equal(calls.length, 0);
 });
+
+test('links in local file reads and implicit parent/child hot sharing are rejected', async t => {
+  const { spaces, open, save, calls, root } = fixture(t);
+  const link = join(spaces[0].dataDir, 'memory', 'borrowed');
+  symlinkSync(join(spaces[1].dataDir, 'memory'), link, 'junction');
+  const { call } = open();
+  assert.equal((await call('steno_load', { path: 'borrowed/a.md' })).isError, true);
+  assert.equal((await call('steno_list', { path: 'borrowed' })).isError, true);
+  assert.equal(calls.length, 0);
+  spaces[0].hotDir = join(root, 'published');
+  spaces[1].hotDir = join(spaces[0].hotDir, 'pools');
+  save();
+  assert.throws(() => open(spaces[1].workspaceDirs[0]));
+});

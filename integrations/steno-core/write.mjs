@@ -20,6 +20,9 @@ function noteFrom(args) {
   if (containsCredential(JSON.stringify(metadata)) || values.some(v => typeof v === 'string' && containsCredential(v))) {
     throw new Error('Potential credential in note');
   }
+  if (values.some(v => typeof v === 'string' && /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\p{Cs}]/u.test(v))) {
+    throw new Error('Invalid note');
+  }
   const compact = args.title !== undefined || args.summary !== undefined;
   const { title, summary } = args;
   if (compact && (typeof title !== 'string' || !title.trim() || title.length > 120 || /[\r\n\u2028\u2029]/.test(title)
@@ -30,9 +33,7 @@ function noteFrom(args) {
   // Preserve the original Codex namespace so an upgrade cannot duplicate existing notes.
   const name = compact ? 'codex-' + sha256 : args.name.trim();
   const description = compact ? title.trim() : args.description.trim();
-  if (!name || !description || !content || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(name + description + content)) {
-    throw new Error('Invalid note');
-  }
+  if (!name || !description || !content) throw new Error('Invalid note');
   const path = compact ? 'digest/personal/' + name + '.md' : sanitizeRelativePath(args.path, { allowedExtensions: ['md'] });
   return { path, name, description, content, metadata, sha256 };
 }
@@ -58,7 +59,7 @@ function sameScalar(raw, expected) {
 function sameHeader(header, expected) {
   const fields = new Map(Object.entries(expected));
   // Wrapped lines fold to one space. A blank continuation is a literal newline.
-  const lines = header.split(/\n(?=\S)/).map(row =>
+  const lines = header.replace(/([\u2028\u2029])  /g, '$1').split(/\n(?=\S)/).map(row =>
     row.replace(/(\n+)  /g, (_, breaks) => breaks.length === 1 ? ' ' : breaks.slice(1)));
   for (let i = 0; i < lines.length; i++) {
     const pair = /^(?:'([\w-]+)'|([\w-]+)):(?: (.*))?$/s.exec(lines[i]);
@@ -114,8 +115,11 @@ function readLocal(file, maxBytes) {
 
 async function withLock(file, run) {
   let ownership;
-  try { ownership = acquireLease(direct(file)); }
-  catch { throw new Error('Steno write locked or unsafe. Check before retrying.'); }
+  try {
+    const existing = lstatSync(direct(file), { throwIfNoEntry: false });
+    if (existing && (!existing.isFile() || existing.nlink !== 1 || existing.size > 128)) throw new Error('Invalid lock');
+    ownership = acquireLease(file);
+  } catch { throw new Error('Steno write locked or unsafe. Check before retrying.'); }
   try { return await run(); }
   finally {
     direct(file);
@@ -155,6 +159,10 @@ export async function writeNote(args, { config, client, signal }) {
       let result;
       if (created) {
         if (reference !== null) throw new Error(unverified);
+        // A pre-upgrade shorthand note has no receipt yet. An explicit path
+        // must not silently circumvent its deterministic content address.
+        if (args.path !== undefined && lstatSync(direct(join(memory, 'digest/personal/codex-' + sha256 + '.md')),
+          { throwIfNoEntry: false })) throw new Error('Duplicate or unsafe legacy Steno note');
         result = await client.writeFile(path, content, { name, description, metadata, signal });
         if (!result.ok || String(result.answer).includes('was overwritten')) throw new Error(result.error || unverified);
         guard();

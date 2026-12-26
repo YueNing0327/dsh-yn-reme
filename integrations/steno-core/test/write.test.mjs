@@ -75,6 +75,7 @@ test('existing Codex 0.3.0 files are verified without adding another note', asyn
   const file = join(ctx.root, 'digest/personal/codex-' + hash + '.md');
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, '---\ndescription: 项目 / 甲\nname: codex-' + hash + '\n---\n\n' + body + '\n');
+  await assert.rejects(writeNote({ ...explicit, content: body }, ctx), /Duplicate/);
   assert.equal((await writeNote(compact, ctx)).created, false);
   assert.deepEqual(ctx.calls.map(c => c.job), ['/load']);
 });
@@ -100,12 +101,12 @@ test('server-style quoted strings, wrapped scalars and arrays verify without a Y
   const ctx = fixture(t, { legacy: true });
   const args = {
     ...explicit, name: 'Book 📚', description: "O'Connor: example long text",
-    metadata: { five4_item: 'line\nnext', supersedes_ids: ['2026-12-26'], empty: [] },
+    metadata: { five4_item: 'line\nnext', supersedes_ids: ['2026-12-26'], empty: [], separator: 'a\u2028b' },
   };
   mkdirSync(join(ctx.root, 'digest'));
   writeFileSync(join(ctx.root, args.path), [
     '---', "description: 'O''Connor: example", "  long text'", 'empty: []', "five4_item: 'line", '', "  next'",
-    'name: "Book \\U0001F4DA"', 'supersedes_ids:', "- '2026-12-26'", '---', '', explicit.content, '',
+    'name: "Book \\U0001F4DA"', 'supersedes_ids:', "- '2026-12-26'", "separator: 'a\u2028  b'", '---', '', explicit.content, '',
   ].join('\n'));
   assert.equal((await writeNote(args, ctx)).created, false);
   await assert.rejects(writeNote({ ...args, path: 'control/note.md' }, ctx), /Reserved/);
@@ -125,6 +126,7 @@ test('scan credentials before dispatch, including metadata keys, arrays, names a
     await assert.rejects(writeNote({ ...explicit, ...change }, ctx), /credential/);
   }
   for (const title of ['a\nb', 'x'.repeat(121)]) await assert.rejects(writeNote({ ...compact, title }, ctx), /Invalid/);
+  await assert.rejects(writeNote({ ...explicit, metadata: { value: '\0' } }, ctx), /Invalid/);
   assert.equal(ctx.calls.length, 0);
   assert.deepEqual(readdirSync(ctx.control), []);
 });

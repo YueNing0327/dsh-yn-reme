@@ -97,22 +97,23 @@ function validateField(field, value, schema) {
   let ok;
   switch (schema.type) {
     case 'string':
-      ok = typeof value === 'string' && (!schema.minLength || value.trim()) && value.length <= schema.maxLength;
-      if (schema.enum) ok = schema.enum.includes(value);
+      ok = typeof value === 'string' && (!schema.minLength || value.trim()) && value.length <= (schema.maxLength ?? Infinity) && value.length >= (schema.minLength ?? 0);
+      if (schema.enum) ok = ok && schema.enum.includes(value);
+      if (schema.pattern) ok = ok && new RegExp(schema.pattern, 'u').test(value);
       break;
     case 'array':
       ok = Array.isArray(value) && value.length >= schema.minItems && value.length <= schema.maxItems;
       if (ok) for (const item of value) validateField(field, item, schema.items);
       break;
-    case 'integer': ok = Number.isSafeInteger(value) && value >= schema.minimum && value <= schema.maximum; break;
-    case 'number': ok = Number.isFinite(value) && value >= schema.minimum; break;
+    case 'integer': ok = Number.isSafeInteger(value) && value >= (schema.minimum ?? -Infinity) && value <= (schema.maximum ?? Infinity); break;
+    case 'number': ok = Number.isFinite(value) && value >= (schema.minimum ?? -Infinity) && value <= (schema.maximum ?? Infinity); break;
     case 'boolean': ok = typeof value === 'boolean'; break;
     case 'object':
       ok = record(value) && Object.keys(value).length <= schema.maxProperties;
       if (ok) validateMetadata(value, schema);
       break;
   }
-  if (!ok) throw new TypeError('Invalid ' + field);
+  if (!ok || (Object.hasOwn(schema, 'const') && schema.const !== value)) throw new TypeError('Invalid ' + field);
 }
 
 function validateMetadata(data, schema) {

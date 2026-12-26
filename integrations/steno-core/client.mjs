@@ -1,5 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { verifyToken } from './space-plan.mjs';
+import { lstatSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { direct, verifyToken } from './space-plan.mjs';
 import {
   DEFAULT_FIND_MAX_FILES,
   DEFAULT_FIND_MAX_MATCHES,
@@ -15,6 +16,8 @@ export const ALLOWED_MARKDOWN_EXTENSIONS = Object.freeze(['md']);
 
 export function safeError(error) {
   const raw = error instanceof Error ? error.message : String(error ?? 'unknown error');
+  if (error?.syscall) return 'Local Steno file unavailable or unsafe';
+  if (error instanceof SyntaxError) return 'Invalid Steno response or file';
   return raw.replace(/(https?:\/\/)([^/\s@]+)@/gi, '$1[redacted]@');
 }
 
@@ -144,6 +147,16 @@ function resolveAuthHeaders(config) {
   return headers;
 }
 
+// For local libraries the same containment rule applies to reads and writes.
+// Server-side path validation and authorization are still required.
+function checkLocalPath(config, path) {
+  if (!config.dataDir) return;
+  if (config.legacy && /^(control|queue|hot)(\/|$)/i.test(path)) throw new Error('Reserved Steno directory');
+  const root = config.legacy ? config.dataDir : join(config.dataDir, 'memory');
+  const info = lstatSync(direct(join(root, path)), { throwIfNoEntry: false });
+  if (info?.isFile() && info.nlink !== 1) throw new Error('Invalid linked Steno file');
+}
+
 export class StenoClient {
   constructor(configSource, { fetchImpl = globalThis.fetch } = {}) {
     this.configSource = typeof configSource === 'function' ? configSource : () => configSource;
@@ -188,9 +201,12 @@ export class StenoClient {
       payload.extensions = [...ALLOWED_TEXT_EXTENSIONS];
     }
 
+    checkLocalPath(config, safePath);
     const response = await this.request('list', payload, config, config.requestTimeoutMs, options.signal);
+    checkLocalPath(config, safePath);
     const items = Array.isArray(response.metadata?.items)
-      ? response.metadata.items.filter(item => typeof item === 'string')
+      ? response.metadata.items.filter(item => typeof item === 'string' &&
+          !(config.legacy && /^(control|queue|hot)[\\/]/i.test(item)))
       : [];
     return {
       ...response,
@@ -205,7 +221,9 @@ export class StenoClient {
       allowEmpty: false,
       allowedExtensions: ALLOWED_TEXT_EXTENSIONS,
     });
+    checkLocalPath(config, safePath);
     const response = await this.request('load', { path: safePath }, config, config.requestTimeoutMs, options.signal);
+    checkLocalPath(config, safePath);
     return {
       ...response,
       content: response.ok ? String(response.answer ?? '') : undefined,

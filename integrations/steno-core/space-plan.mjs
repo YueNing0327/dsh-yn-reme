@@ -159,7 +159,8 @@ function validId(id) {
 function overlaps(a, b) {
   return inside(a.dataDir, b.dataDir) || (b.tokenFile && inside(a.dataDir, b.tokenFile)) ||
     (b.hotDir && inside(a.dataDir, b.hotDir)) || (a.tokenFile && same(a.tokenFile, b.tokenFile)) ||
-    (a.hotDir && b.hotDir && same(a.hotDir, b.hotDir) && !(a.sharedHotDir && b.sharedHotDir));
+    (a.hotDir && b.hotDir && inside(a.hotDir, b.hotDir) &&
+      !(same(a.hotDir, b.hotDir) && a.sharedHotDir && b.sharedHotDir));
 }
 
 function portOf(endpoint) {
