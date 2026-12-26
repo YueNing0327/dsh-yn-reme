@@ -1,24 +1,14 @@
-# @local/dsh-memory-panel 0.3.2 (Merged)
+# @local/dsh-memory-panel
 
-DSH 桌面左侧栏「记忆」面板与五专区只读 RPC 网关的单一合并安装包（零本机路径硬编码、支持 DSH 设置页直配与约定目录开箱即用）。
+Steno 安装包内的只读记忆侧栏。通过 `remePanel/spaces` 读取当前空间列表和显示名，不依赖单独的路由脚本。用户切换空间、点击「重新读取」或窗口重新获得焦点时，侧栏会读取所选空间或刷新空间列表。多空间首次使用需选择空间；已选空间失效时不会自行打开另一空间。
 
-## 0.3.2 变更
+## 只读接口
 
-- **Cordis 配置 Schema（`Config` / `schema`）**：导出标准 Cordis/Schemastery 配置结构，普通用户可直接在 DSH 插件设置界面填写 `routerFile` 与 `hotDir`（支持热更新 `loader/volatile-update`），无需碰环境变量或命令行。
-- **三层路径解析（开箱即用）**：`resolvePluginConfig(config, env, ctx)` 按以下优先级解析：
-  1. 显式插件 `config`（`config.routerFile` / `config.hotDir`）
-  2. 环境变量（`STENO_ROUTER_FILE` / `STENO_HOT_DIR`）
-  3. 约定目录只读自动发现（基于 `ctx.baseDir` 与 `os.homedir()` 探测 `<profile>/steno/router.cjs`、`<profile>/steno/hot`、`~/.dsh/steno/...`、`~/.steno/...`）
-- 未发现配置时安静返回 `503` 只读提示，不崩溃、不写盘、零本机路径硬编码。
+- `remePanel/spaces` 不传参数。其余方法均要求 `args.input.space` 为已有的空间 ID。
+- `list`、`load`（相对文本路径 `path`）、`search`（`query`）、`diagnostics` 仅转发到所选本机回环端点，使用该空间的凭据。只允许五项后端作业：`list`、`load`、`search`、`health_check`、`status`。
+- `hot` 先检查当前空间后端，再只读该空间的 `persona.json`、`rules.json` 和可选的 `public.json`、`release.json`；兼容旧 `pools/` 布局。切换时清除旧缓存并丢弃迟到的响应。
+- 面板不接收写入请求，不触发自动记忆或梦境，不注册智能体工具，不把密钥交给浏览器。
 
-## 0.3.1 变更
+## 旧版独立安装
 
-- 移除 `lib/index.js` 中所有本机绝对路径硬编码。
-
-## 0.3.0 变更
-
-- 将原独立本地插件 `reme-panel-spaces`（0.2.0）的只读 `remePanel/*` 网关合并进 `@local/dsh-memory-panel` 的宿主入口 `lib/index.js`；严格保留用户显式选区、五专区隔离、只读权限、热层查看；绝不合并会话写入、自动记忆或梦境任务。
-
-## 安装与回滚
-
-请见上层目录 `REPORT.md` 及 `scripts/install.ps1`、`scripts/rollback.ps1`。
+只有独立安装、不使用统一空间注册表时才需要旧路由。配置的 `routerFile` 和 `hotDir` 优先于环境变量 `STENO_ROUTER_FILE`、`STENO_HOT_DIR`，最后才读取约定目录下的路由和热层。支持 `loader/volatile-update`。路由文件仅使用可信本地代码；每项应提供 `id`、`root`、`endpoint`（`http://127.0.0.1:<端口>`）、`tokenFile`，可选 `name` 和 `hotDir`。缺少配置返回错误，不创建文件。不要与 Steno 统一包重复挂载同一网关。

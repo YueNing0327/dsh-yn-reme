@@ -1,8 +1,8 @@
 /**
  * Host-side entry for @local/dsh-memory-panel 0.3.2 (merged).
  *
- * Merges the sidebar memory panel package with the read-only five-space
- * `remePanel` RPC gateway (formerly standalone `reme-panel-spaces` 0.2.0).
+ * The unified package reads the live SpaceRegistry on every RPC.
+ * Standalone installations can still use a legacy router.
  *
  * Three-tier configuration resolution (zero hardcoded machine-local paths):
  *   1. Explicit plugin config (`config.routerFile` / `config.hotDir` via DSH Settings UI)
@@ -14,35 +14,34 @@
  *
  * Strict read-only boundary:
  *   - Requires explicit user space selection on every space-scoped call.
- *   - Enforces five-space isolation via router (ports 3461-3465, per-space token).
+ *   - Only calls the selected loopback service, with its own credentials.
  *   - Only forwards read jobs: list / load / search / health_check / status.
  *   - Reads published hot-layer JSON pools from disk (read-only).
  *   - NEVER writes sessions/notes, NEVER runs auto_memory or auto_dream,
  *     and NEVER registers agent tools.
  */
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir as osHomedir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 export const name = 'dsh-memory-panel'
 export const inject = []
 export const version = '0.3.2'
 
-export const SPACE_LABELS = Object.freeze({
-  dragon: '肥龙专区',
-  fish: '肥鱼专区',
-  claude: '克劳德专区',
-  gemini: '哈吉米专区',
-  interlink: '互联专区',
-})
-export const READ_JOBS = Object.freeze(new Set(['list', 'load', 'search', 'health_check', 'status']))
+const allowedJobs = Object.freeze(['list', 'load', 'search', 'health_check', 'status'])
+// A frozen Set is still mutable. Never let external references change the gate.
+export const READ_JOBS = new Set(allowedJobs)
 export const REMOTE_METHODS = Object.freeze(['spaces', 'list', 'load', 'search', 'diagnostics', 'hot'])
 
-const ENDPOINT_PATTERN = /^http:\/\/127\.0\.0\.1:346[1-5]$/
 const TEXT_FILE_PATTERN = /\.(md|markdown|txt|ya?ml)$/i
-const REQUEST_TIMEOUT_MS = 10000
+const REQUEST_TIMEOUT_MS = 30000
+
+function isLoopbackEndpoint(endpoint) {
+  const port = typeof endpoint === 'string' && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(endpoint)?.[1]
+  return Boolean(port) && Number(port) <= 65535
+}
 
 const MISSING_ROUTER_MSG =
   '未配置分区路由文件（请在 DSH 插件设置中填写 routerFile、设置环境变量 STENO_ROUTER_FILE，或放置于约定目录 <profile>/steno/router.cjs）'
@@ -91,7 +90,7 @@ try {
 }
 
 function buildConfigSchema() {
-  const pluginDesc = 'DSH 记忆侧栏五专区只读网关配置（严格只读，不触发会话写入、自动记忆或梦境任务）'
+  const pluginDesc = 'DSH 记忆侧栏只读网关配置（严格只读，不触发会话写入、自动记忆或梦境任务）'
   const routerDesc =
     '分区路由脚本路径（router.cjs）；留空时依次尝试环境变量 STENO_ROUTER_FILE 与约定目录（<profile>/steno/router.cjs）自动发现'
   const hotDesc =
@@ -191,8 +190,12 @@ function discoverConventionHotDir(baseDirs) {
 }
 
 export function resolvePluginConfig(config = {}, env = process.env, ctx = undefined, options = {}) {
-  const cfgRouter = typeof config?.routerFile === 'string' ? config.routerFile.trim() : ''
-  const cfgHot = typeof config?.hotDir === 'string' ? config.hotDir.trim() : ''
+  const read = (value) => {
+    const raw = typeof value?.get === 'function' ? value.get() : value
+    return typeof raw === 'string' ? raw.trim() : ''
+  }
+  const cfgRouter = read(config?.routerFile)
+  const cfgHot = read(config?.hotDir)
   const envRouter = typeof env?.STENO_ROUTER_FILE === 'string' ? env.STENO_ROUTER_FILE.trim() : ''
   const envHot = typeof env?.STENO_HOT_DIR === 'string' ? env.STENO_HOT_DIR.trim() : ''
 
@@ -246,25 +249,50 @@ export function isRelativeTextPath(path) {
   return (
     typeof path === 'string' &&
     TEXT_FILE_PATTERN.test(path) &&
-    !/[:\\\x00-\x1f]/.test(path) &&
+    !/[:\\\p{Cc}]/u.test(path) &&
     path.split('/').every((part) => part && part !== '.' && part !== '..')
   )
 }
 
-function readJson(file) {
-  return JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
-}
-
-function modifiedAt(file) {
-  try {
-    return statSync(file).mtime.toISOString()
-  } catch {
-    return ''
+function readHotLayer(directory) {
+  if (!directory) return failure(MISSING_HOT_DIR_MSG, 503)
+  const root = realpathSync.native(directory)
+  if (lstatSync(directory).isSymbolicLink()) throw new Error('热层目录已重定向')
+  const files = {}
+  const modified = {}
+  function read(key, optional = false) {
+    const filename = key + '.json'
+    const pool = key === 'rules' || key === 'persona'
+    const direct = join(root, filename)
+    const file = pool && !existsSync(direct) ? join(root, 'pools', filename) : direct
+    if (optional && !existsSync(file)) return null
+    const stat = lstatSync(file)
+    if (relative(file, realpathSync.native(file)) || !stat.isFile() || stat.nlink > 1) {
+      throw new Error('热层文件已重定向：' + filename)
+    }
+    files[key] = file
+    modified[key] = stat.mtime.toISOString()
+    try {
+      return JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
+    } catch {
+      throw new Error('无法读取热层 JSON：' + filename)
+    }
   }
+  const persona = read('persona')
+  const rules = read('rules')
+  const catalog = read('public', true)
+  const facts = Array.isArray(catalog) ? catalog : catalog?.public ?? []
+  for (const rows of [persona, rules, facts]) {
+    if (!Array.isArray(rows) || rows.some((row) => !row || typeof row !== 'object')) {
+      throw new Error('热层数据必须是对象数组')
+    }
+  }
+  return { ok: true, persona, rules, public: facts, release: read('release', true), files, modified }
 }
 
-export function createGatewayLogic(router, request = fetch, options = {}) {
-  const hotDir = typeof options.hotDir === 'string' ? options.hotDir.trim() : ''
+export function createGatewayLogic(source, request = fetch, options = {}) {
+  const registry = typeof source?.list === 'function' && typeof source?.get === 'function' ? source : null
+  const router = registry ? null : source
   const routerError =
     typeof options.routerError === 'string' && options.routerError.trim()
       ? options.routerError.trim()
@@ -273,31 +301,37 @@ export function createGatewayLogic(router, request = fetch, options = {}) {
     Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : REQUEST_TIMEOUT_MS
 
   function resolveSpace(spaceId) {
-    if (!router || !Array.isArray(router.spaces)) throw Object.assign(new Error(routerError), { status: 503 })
-    if (typeof spaceId !== 'string' || !spaceId) throw new Error('请先在面板里选择一个记忆专区')
-    if (!router.enabled()) throw new Error('分区记忆（reme-spaces）当前未启用')
-    const space = router.spaces.find((candidate) => candidate.id === spaceId)
-    if (!space) throw new Error('未知的记忆专区：' + spaceId)
-    if (router.resolveSpace(space.root) !== space) throw new Error('记忆专区目录被重定向，拒绝读取：' + spaceId)
-    if (!ENDPOINT_PATTERN.test(space.endpoint)) throw new Error('记忆专区端点不在本机白名单内：' + spaceId)
+    if (!registry && !Array.isArray(router?.spaces)) throw Object.assign(new Error(routerError), { status: 503 })
+    if (typeof spaceId !== 'string' || !spaceId) throw new Error('请先在面板里选择一个记忆空间')
+    if (!registry && !router.enabled()) throw new Error('分区记忆（reme-spaces）当前未启用')
+    const space = registry ? registry.get(spaceId) : router.spaces.find((candidate) => candidate.id === spaceId)
+    if (!space || space.id !== spaceId) throw new Error('未知的记忆空间：' + spaceId)
+    if (!registry && router.resolveSpace(space.root) !== space) throw new Error('记忆空间目录被重定向，拒绝读取：' + spaceId)
+    if (!isLoopbackEndpoint(space.endpoint)) throw new Error('记忆空间端点不在本机白名单内：' + spaceId)
     return space
   }
 
   async function call(spaceId, job, payload) {
-    if (!READ_JOBS.has(job)) return failure('面板只允许只读操作', 403)
+    if (!allowedJobs.includes(job)) return failure('面板只允许只读操作', 403)
     let space
     try {
       space = resolveSpace(spaceId)
+      if (registry) {
+        const result = await space.client.request(job, payload, space, space.requestTimeoutMs || timeoutMs)
+        if (registry.get(spaceId) !== space) return failure(spaceId + ' 配置已更新，请重新读取', 409)
+        if (!result.ok) return failure(spaceId + '：' + result.error, result.status)
+        return result
+      }
     } catch (error) {
-      return failure(error.message, error?.status || 403)
+      return failure((typeof spaceId === 'string' ? spaceId + '：' : '') + error.message, error?.status || 403)
     }
     let token = ''
     try {
       token = readFileSync(space.tokenFile, 'utf8').trim()
     } catch {
-      return failure('读不到该专区的服务凭据', 403)
+      return failure(spaceId + '：读不到该空间的服务凭据', 403)
     }
-    if (!token) return failure('该专区的服务凭据为空', 403)
+    if (!token) return failure(spaceId + '：该空间的服务凭据为空', 403)
     try {
       const response = await request(space.endpoint + '/' + job, {
         method: 'POST',
@@ -313,7 +347,7 @@ export function createGatewayLogic(router, request = fetch, options = {}) {
         status: response.status,
         answer: body.answer ?? '',
         metadata: body.metadata ?? {},
-        error: ok ? '' : String(body.answer || body.detail || 'HTTP ' + response.status).slice(0, 300),
+        error: ok ? '' : spaceId + '：' + String(body.answer || body.detail || 'HTTP ' + response.status).slice(0, 300),
       }
     } catch (error) {
       return failure(space.id + ' 服务无响应（' + space.endpoint + '）：' + (error?.message || error))
@@ -322,22 +356,21 @@ export function createGatewayLogic(router, request = fetch, options = {}) {
 
   return {
     spaces() {
-      if (!router || !Array.isArray(router.spaces)) {
-        return { ok: false, enabled: false, spaces: [], error: routerError }
-      }
-      let enabled = false
       try {
-        enabled = router.enabled()
-      } catch {}
-      return {
-        ok: true,
-        enabled,
-        spaces: router.spaces.map((space) => ({
-          id: space.id,
-          label: SPACE_LABELS[space.id] || space.id,
-          root: space.root,
-          endpoint: space.endpoint,
-        })),
+        if (!registry && !Array.isArray(router?.spaces)) throw new Error(routerError)
+        const spaces = registry ? registry.list() : router.spaces
+        return {
+          ok: true,
+          enabled: Boolean(registry || router.enabled()),
+          spaces: spaces.map((space) => ({
+            id: space.id,
+            label: space.name || space.label || space.id,
+            root: space.workspaceDirs?.join(' · ') || space.root || '',
+            endpoint: isLoopbackEndpoint(space.endpoint) ? space.endpoint : '',
+          })),
+        }
+      } catch (error) {
+        return { ok: false, enabled: false, spaces: [], error: error.message }
       }
     },
     async list(input) {
@@ -375,37 +408,24 @@ export function createGatewayLogic(router, request = fetch, options = {}) {
         call(input?.space, 'health_check', {}),
         call(input?.space, 'status', {}),
       ])
-      return { ok: health.ok || status.ok, health, status, error: health.ok ? '' : health.error }
+      return { ok: health.ok && status.ok, health, status, error: health.error || status.error || '' }
     },
-    hot() {
-      if (!hotDir) return failure(MISSING_HOT_DIR_MSG, 503)
+    async hot(input) {
+      const id = input?.space
       try {
-        const files = {
-          persona: join(hotDir, 'pools/persona.json'),
-          rules: join(hotDir, 'pools/rules.json'),
-          public: join(hotDir, 'public.json'),
-          release: join(hotDir, 'release.json'),
+        const space = resolveSpace(id)
+        if (space.hotEnabled === false) return failure(id + '：热层未启用', 403)
+        if (registry) {
+          await space.check()
+          space.checkHot?.()
+          if (registry.get(id) !== space) return failure(id + ' 配置已更新，请重新读取', 409)
+        } else {
+          const health = await call(id, 'health_check', {})
+          if (!health.ok) return health
         }
-        const catalog = readJson(files.public)
-        let release = null
-        try {
-          release = readJson(files.release)
-        } catch {}
-        return {
-          ok: true,
-          persona: readJson(files.persona),
-          rules: readJson(files.rules),
-          public: Array.isArray(catalog.public) ? catalog.public : [],
-          release,
-          files,
-          modified: {
-            persona: modifiedAt(files.persona),
-            rules: modifiedAt(files.rules),
-            public: modifiedAt(files.public),
-          },
-        }
+        return readHotLayer(registry ? space.hotDir : space.hotDir || options.hotDir)
       } catch (error) {
-        return failure('读取热层失败：' + (error?.message || error))
+        return failure((typeof id === 'string' ? id + '：' : '') + '读取热层失败：' + error.message, error.status || 503)
       }
     },
     // Exposed strictly for test verification of the read-only gate; NOT registered as an RPC method.
@@ -413,8 +433,8 @@ export function createGatewayLogic(router, request = fetch, options = {}) {
   }
 }
 
-function buildRuntimeLogic(config, ctx) {
-  const resolved = resolvePluginConfig(config, process.env, ctx)
+function buildRuntimeLogic(config, ctx, deps) {
+  const resolved = resolvePluginConfig(config, deps.env ?? process.env, ctx, { homedir: deps.homeDir })
   let router = null
   let routerError = MISSING_ROUTER_MSG
 
@@ -436,8 +456,9 @@ function buildRuntimeLogic(config, ctx) {
   }
 }
 
-export async function apply(ctx, config = {}) {
-  let state = buildRuntimeLogic(config, ctx)
+export async function apply(ctx, config = {}, deps = {}) {
+  // Never discover or evaluate an unrelated legacy router in unified mode.
+  let state = deps.registry ? { logic: createGatewayLogic(deps.registry) } : buildRuntimeLogic(config, ctx, deps)
   const { TypertRemoteService, Remote } = await hostModule('dsh-typert-protocol')
   const initializers = []
 
@@ -461,9 +482,8 @@ export async function apply(ctx, config = {}) {
     diagnostics(input) {
       return state.logic.diagnostics(input)
     }
-    // No parameter: the gateway matches RPC args to parameter names, so the client calls it with {}.
-    hot() {
-      return state.logic.hot()
+    hot(input) {
+      return state.logic.hot(input)
     }
   }
 
@@ -478,9 +498,10 @@ export async function apply(ctx, config = {}) {
     })
   }
 
-  ctx.plugin(RemePanelGateway)
+  await ctx.plugin(RemePanelGateway)
+  if (deps.registry) return
   ctx.on?.('loader/volatile-update', () => {
-    state = buildRuntimeLogic(config, ctx)
+    state = buildRuntimeLogic(config, ctx, deps)
     ctx.logger?.info?.(
       'dsh-memory-panel ' +
         version +
