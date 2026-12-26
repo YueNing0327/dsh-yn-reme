@@ -1,7 +1,6 @@
 {
   "name": "@yuening0327/dsh-steno-plugin",
-  "version": "3.1.1",
-  "description": "Steno v3 long-term memory suite for DeepSeek Harness — unified steno_ 6-tool recall/content/write/hot-layer engine and read-only 5-space memory sidebar panel.",
+  "version": "3.2.0",
   "type": "module",
   "main": "./index.mjs",
   "exports": {
@@ -31,11 +30,13 @@
     "scripts/bootstrap.ps1",
     "scripts/bootstrap.sh",
     "scripts/verify-pack.mjs",
+    "scripts/stage-core.mjs",
     "vendor/wheels",
     "plugins/dsh-steno-plugin/package",
     "plugins/dsh-memory-panel/package",
     "docs",
-    "figures"
+    "figures",
+    "scripts/migrate-spaces.mjs"
   ],
   "dsh": {
     "client": {
@@ -51,10 +52,12 @@
     }
   },
   "scripts": {
-    "test": "node plugins/dsh-steno-plugin/test/acceptance.mjs && node plugins/dsh-memory-panel/test/acceptance.mjs && node tests/steno-suite.test.mjs",
+    "test": "node plugins/dsh-steno-plugin/test/acceptance.mjs && node plugins/dsh-memory-panel/test/acceptance.mjs && node tests/steno-suite.test.mjs && npm run test:spaces",
     "test:steno": "node plugins/dsh-steno-plugin/test/acceptance.mjs",
     "test:panel": "node plugins/dsh-memory-panel/test/acceptance.mjs",
     "test:suite": "node tests/steno-suite.test.mjs",
+    "prepack": "node scripts/stage-core.mjs",
+    "postpack": "node scripts/stage-core.mjs --clean",
     "pack:check": "node scripts/verify-pack.mjs",
     "build:legacy": "npm run clean && tsc -p tsconfig.json && node scripts/build-client.mjs",
     "clean": "node -e \"require('node:fs').rmSync('dist', { force: true, recursive: true })\"",
@@ -62,17 +65,18 @@
     "format:check": "prettier --check .",
     "format:fix": "prettier --write .",
     "lint": "eslint .",
-    "test:legacy": "node --test tests/*.test.mjs",
+    "test:legacy": "npm run build:legacy && node --test tests/*.test.mjs",
     "test:package": "node scripts/test-package.mjs",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test:spaces": "node scripts/embed-space-settings.mjs && node --test tests/multi-space.test.mjs tests/auto-memory*.test.mjs tests/backend*.test.mjs tests/migration*.test.mjs tests/space-*.test.mjs"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": ">=4.0.0 <5.0.0",
-    "@deepseek-ai/dsh-client-ui-primitives": ">=0.1.7-rc.2 <1.0.0",
-    "@deepseek-ai/dsh-llm": ">=0.1.7-rc.2 <1.0.0",
-    "@deepseek-ai/dsh-tools": ">=0.1.7-rc.2 <1.0.0",
-    "@deepseek-ai/dsh-typert-protocol": ">=0.1.7-rc.2 <1.0.0",
-    "@deepseek-ai/schemastery": ">=3.18.0 <4.0.0"
+    "@deepseek-ai/cordis": "*",
+    "@deepseek-ai/dsh-client-ui-primitives": "*",
+    "@deepseek-ai/dsh-llm": "*",
+    "@deepseek-ai/dsh-tools": "*",
+    "@deepseek-ai/dsh-typert-protocol": "*",
+    "@deepseek-ai/schemastery": "*"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {
@@ -115,6 +119,7 @@
     "typescript": "^5.9.2",
     "typescript-eslint": "8.59.3",
     "@deepseek-ai/dsh-session": "0.2.1-rc.2",
+    "@deepseek-ai/dsh-system-prompt": "0.2.1-rc.2",
     "@deepseek-ai/dsh-client-ui-settings": "0.2.1-rc.2",
     "@deepseek-ai/dsh-scope": "0.2.1-rc.2",
     "@deepseek-ai/dsh-sandbox": "0.2.1-rc.2",

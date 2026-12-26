@@ -20,6 +20,17 @@ const CONFIG = {
   timezone: "Asia/Shanghai",
 };
 
+// Windows can momentarily hold the just-closed queue directory open. Retry
+// filesystem cleanup only, never a submission, assertion, or test case.
+function removeFixture(directory) {
+  rmSync(directory, {
+    recursive: true,
+    force: true,
+    maxRetries: 8,
+    retryDelay: 50,
+  });
+}
+
 function makeRuntime(
   t,
   client,
@@ -37,7 +48,7 @@ function makeRuntime(
   );
   t.after(async () => {
     await runtime.disposeAll();
-    if (ownsDirectory) rmSync(directory, { recursive: true, force: true });
+    if (ownsDirectory) removeFixture(directory);
   });
   return runtime;
 }
@@ -223,7 +234,7 @@ test("recovers queued and partial batches after restarting the Host", async (t) 
   assert.equal(calls.length, 1);
   assert.equal(calls[0].length, 2);
   assert.equal(recovered.snapshot().autoMemory.queuedTurns, 0);
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => removeFixture(directory));
 });
 
 test("keeps the same request ID and batch when retrying after a timeout", async (t) => {

@@ -1,4 +1,4 @@
-# Install @local/dsh-memory-panel 0.3.2 (merged sidebar panel + read-only 5-space gateway).
+# Install @local/dsh-memory-panel 0.3.2 (merged sidebar panel + read-only gateway).
 # Compatible with Windows PowerShell 5.1. Writes UTF-8 without BOM only.
 #
 # What this script does (after backing up everything to <root>\backup\<stamp>\):

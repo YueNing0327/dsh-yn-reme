@@ -8,7 +8,7 @@ MODEL_CACHE_DIR="${STENO_MODEL_CACHE_DIR:-$HOME/.cache/steno/models}"
 EMBEDDING_MODEL="${STENO_LOCAL_EMBEDDING_MODEL:-${STENO_EMBEDDING_MODEL:-YueNing0327/steno-qwen3-embedding-0.6b-v2-mrl}}"
 REPO_URL="${STENO_REPO_URL:-https://github.com/YueNing0327/dsh-yn-steno.git}"
 BIND_HOST="${STENO_HOST:-127.0.0.1}"
-PORT="${STENO_PORT:-3457}"
+PORT="${STENO_PORT:-}"
 STENO_V3="${REME_STENO_V3:-1}"
 EXTRAS="${STENO_EXTRAS:-twinwake}"
 SKIP_PYTHON_INSTALL=0
@@ -32,6 +32,14 @@ while [[ $# -gt 0 ]]; do
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
+
+if [[ -z "$PORT" ]]; then
+  PORT="$(node -e 'const server=require("node:net").createServer(); server.listen(0, "127.0.0.1", () => { console.log(server.address().port); server.close(); })')"
+fi
+if [[ ! "$PORT" =~ ^[0-9]{1,5}$ ]] || (( 10#$PORT < 1 || 10#$PORT > 65535 )); then
+  echo "Invalid Steno port" >&2
+  exit 2
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DSH_PKG_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -162,7 +170,7 @@ if model_id == DEFAULT_MODEL_ID or archive_url:
         sys.exit(0)
     url = archive_url or DEFAULT_ARCHIVE_URL
     zip_path = cache_dir / (DEFAULT_SUBDIR + ".zip.part")
-    req = urllib.request.Request(url, headers={"User-Agent": "steno-bootstrap/3.1.1"})
+    req = urllib.request.Request(url, headers={"User-Agent": "steno-bootstrap/3.2.0"})
     with urllib.request.urlopen(req, timeout=600, context=build_ssl_context()) as resp, zip_path.open("wb") as out:
         while True:
             buf = resp.read(1 << 20)

@@ -281,6 +281,16 @@ def test_native_manifests_resolve_within_their_own_plugin():
         "qoder": (ROOT / "integrations/qoder", ROOT / "integrations/qoder/marketplace.json"),
     }
     for host, (base, path) in marketplaces.items():
+        if host in {"codex", "claude-code"}:
+            # Steno is the default; legacy configuration still packages only its own Python plugin.
+            current = json.loads(path.read_text())["plugins"]
+            assert len(current) == 1 and current[0]["name"] == "steno"
+            entry = current[0]["source"]
+            plugin = base / (entry["path"] if isinstance(entry, dict) else entry)
+            assert plugin.resolve() == PLUGINS[host].with_name("steno").resolve()
+            assert (plugin / "server.mjs").is_file() and (plugin / "skills/steno/SKILL.md").is_file()
+            assert set(json.loads((plugin / ".mcp.json").read_text())["mcpServers"]) == {"steno"}
+            path = base / "legacy" / path.relative_to(base)
         market = json.loads(path.read_text())
         source = market["plugins"][0]["source"]
         source_path = source["path"] if isinstance(source, dict) else source

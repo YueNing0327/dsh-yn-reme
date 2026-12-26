@@ -1,5 +1,5 @@
 /**
- * Unified top-level acceptance test for @yuening0327/dsh-steno-plugin (Steno v3.1.1).
+ * Unified top-level acceptance test for @yuening0327/dsh-steno-plugin (Steno v3.2.0).
  * Verifies product identity, UTF-8 no-BOM, zero hardcoded host paths, 6 steno_ tools,
  * read-only 5-space memory panel mounting, opt-in legacy reme_search alias (no duplicate),
  * and browser client.js module loader ID.
@@ -10,6 +10,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 
 import * as suite from '../index.mjs';
@@ -23,14 +24,17 @@ async function runCheck(label, fn) {
   console.log(`[PASS] ${label}`);
 }
 
-await runCheck('identity: package.json and cordis.patch.yml use @yuening0327/dsh-steno-plugin@3.1.1', async () => {
+await runCheck('identity: package.json and cordis.patch.yml use @yuening0327/dsh-steno-plugin@3.2.0', async () => {
   const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
   const patch = readFileSync(path.join(root, 'cordis.patch.yml'), 'utf8');
   assert.equal(pkg.name, '@yuening0327/dsh-steno-plugin');
-  assert.equal(pkg.version, '3.1.1');
+  assert.equal(pkg.version, '3.2.0');
   assert.equal(pkg.main, './index.mjs');
   assert.equal(pkg.exports['.'].import, './index.mjs');
   assert.equal(pkg.exports['./client'].default, './client.js');
+  // Desktop rc.5 RowDetail renders metadata.description *instead of* the
+  // summary slot. Keep the description in the README until these can coexist.
+  assert.ok(!pkg.description, 'a static package description masks the live workspace summary');
   assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml');
   assert.equal(pkg.repository.url, 'git+https://github.com/YueNing0327/dsh-yn-steno.git');
   assert.equal(pkg.repository.directory, 'integrations/dsh');
@@ -89,7 +93,7 @@ await runCheck('unified apply: registers 6 steno_ tools, mounts read-only memory
       },
       on() {},
     };
-    await suite.apply(ctx, { endpoint: 'http://127.0.0.1:3457' }, {
+    await suite.apply(ctx, { endpoint: 'http://127.0.0.1:26095' }, {
       homeDir: tempHome,
       env: {},
       defineTool: (d) => d,
@@ -116,10 +120,14 @@ await runCheck('legacy compatibility: opt-in enableLegacyRemeAlias forwards to S
   try {
     const registeredTools = new Map();
     const searchCalls = [];
+    const session = { id: 'registered', header: { cwd: tempHome } };
     const ctx = {
+      sessions: new Map([[session.id, session]]),
       baseDir: path.join(tempHome, 'profile'),
       logger: { info() {}, warn() {}, error() {} },
       tools: {
+        registered(name) { return registeredTools.get(name); },
+        get() { assert.fail('Native executor unavailable during registration'); },
         register(tool) {
           registeredTools.set(tool.name, tool);
           return () => registeredTools.delete(tool.name);
@@ -136,7 +144,7 @@ await runCheck('legacy compatibility: opt-in enableLegacyRemeAlias forwards to S
     };
     await suite.apply(
       ctx,
-      { endpoint: 'http://127.0.0.1:3457', enableLegacyRemeAlias: true },
+      { endpoint: 'http://127.0.0.1:26095', enableLegacyRemeAlias: true },
       {
         homeDir: tempHome,
         env: {},
@@ -149,8 +157,10 @@ await runCheck('legacy compatibility: opt-in enableLegacyRemeAlias forwards to S
         },
       },
     );
-    assert.equal(registeredTools.has('reme_search'), true);
-    const out = await registeredTools.get('reme_search').execute({ query: 'hello' }, {});
+    assert.deepEqual([...registeredTools.keys()].sort(), [
+      'reme_find', 'reme_hot', 'reme_list', 'reme_load', 'reme_search', 'reme_write',
+    ]);
+    const out = await registeredTools.get('reme_search').execute({ query: 'hello' }, { agent: { session } });
     assert.equal(out, 'steno-v3-recalled');
     assert.equal(searchCalls.length, 1);
 
@@ -175,11 +185,11 @@ await runCheck('legacy compatibility: opt-in enableLegacyRemeAlias forwards to S
       provide() {},
       on() {},
     };
-    await suite.apply(ctx2, { enableLegacyRemeAlias: true }, {
+    await assert.rejects(suite.apply(ctx2, { endpoint: 'http://127.0.0.1:26095', enableLegacyRemeAlias: true }, {
       homeDir: tempHome,
       env: {},
       defineTool: (d) => d,
-    });
+    }), /Duplicate Steno tool/);
     assert.equal(ctx2Tools.get('reme_search').marker, 'host-owned');
   } finally {
     rmSync(tempHome, { force: true, recursive: true });
@@ -213,6 +223,7 @@ await runCheck('lifecycle: autoStartBackend spawns managed backend and clean dis
     const fakeReme = path.join(wsDir, '.venv', isWin ? 'Scripts' : 'bin', isWin ? 'reme.exe' : 'reme');
     fs.mkdirSync(path.dirname(fakeReme), { recursive: true });
     fs.writeFileSync(fakeReme, 'stub', 'utf8');
+    fs.writeFileSync(path.join(path.dirname(fakeReme), isWin ? 'python.exe' : 'python'), 'stub', 'utf8');
     const userNote = path.join(wsDir, 'digest', 'keep_me.md');
     fs.mkdirSync(path.dirname(userNote), { recursive: true });
     fs.writeFileSync(userNote, 'important user memory', 'utf8');
@@ -234,25 +245,29 @@ await runCheck('lifecycle: autoStartBackend spawns managed backend and clean dis
 
     await suite.apply(
       ctx,
-      { endpoint: 'http://127.0.0.1:3457', autoStartBackend: true, workspaceDir: wsDir },
+      { autoStartBackend: true, workspaceDir: wsDir },
       {
         homeDir: tempHome,
         env: {},
         defineTool: (d) => d,
-        fetchImpl: async () => {
-          throw new Error('offline');
+        fetchImpl: async (url, init) => {
+          assert.match(url, /health_check$/);
+          assert.ok(init.headers['X-ReMe-API-Token'].length >= 32);
+          return Response.json({ success: true, metadata: { health: { healthy: true } } });
         },
         spawnImpl(exe, args) {
           spawned = { exe, args };
-          return {
-            pid: 999999,
-            killed: false,
-            kill() {
+          const worker = new EventEmitter();
+          worker.pid = 999999;
+          worker.stdout = new EventEmitter();
+          worker.stdin = { end() {
+            if (!killed) {
               killed = true;
-              this.killed = true;
-            },
-            once() {},
-          };
+              queueMicrotask(() => worker.emit('exit', 0));
+            }
+          } };
+          setImmediate(() => worker.stdout.emit('data', 'STENO_LISTENING\n'));
+          return worker;
         },
       },
     );
@@ -260,7 +275,7 @@ await runCheck('lifecycle: autoStartBackend spawns managed backend and clean dis
     assert.ok(spawned, 'expected managed backend to spawn');
     assert.equal(fs.existsSync(path.join(wsDir, 'steno-managed.pid')), true);
 
-    for (const fn of cleanups) fn();
+    for (const fn of cleanups) await fn();
     assert.equal(killed, true, 'expected dispose cleanup to stop managed backend');
     assert.equal(fs.existsSync(path.join(wsDir, 'steno-managed.pid')), false);
     assert.equal(fs.readFileSync(userNote, 'utf8'), 'important user memory');

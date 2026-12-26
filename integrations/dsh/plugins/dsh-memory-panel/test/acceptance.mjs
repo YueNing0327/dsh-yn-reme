@@ -1,10 +1,8 @@
-// Automated acceptance test suite for merged @local/dsh-memory-panel 0.3.0.
-// Usage:
-//   F:\ai\node\node.exe test\acceptance.mjs          (mock + static + client E2E; sandbox-safe)
-//   F:\ai\node\node.exe test\acceptance.mjs --live   (also tests live 5 ReMe spaces + live hot layer, strictly read-only)
+// Run with node test/acceptance.mjs; --live requires an explicit standalone test router.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -13,7 +11,6 @@ import {
   Config,
   READ_JOBS,
   REMOTE_METHODS,
-  SPACE_LABELS,
   createGatewayLogic,
   isRelativeTextPath,
   name as pluginName,
@@ -21,10 +18,12 @@ import {
   schema,
   version as pluginVersion,
 } from '../package/lib/index.js'
+import { verifyRegistryPanel } from './registry.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
 const PKG = join(ROOT, 'package')
+const testRoot = process.env.STENO_PANEL_TEST_TMPDIR || tmpdir()
 const LIVE = process.argv.includes('--live')
 
 async function detectRealSchemastery() {
@@ -94,6 +93,7 @@ function pass(label, detail = '') {
   assert.equal(pkgJson.main, './lib/index.js')
   assert.equal(pkgJson.exports['.'], './lib/index.js')
   assert.equal(pkgJson.exports['./client'], './lib/client.js')
+  assert.ok(Object.values(pkgJson.peerDependencies).every((version) => version === '*'))
   assert.equal(pluginName, 'dsh-memory-panel')
   assert.equal(pluginVersion, '0.3.2')
 
@@ -195,15 +195,14 @@ function pass(label, detail = '') {
   }
   const scanned = walkPkg(PKG)
   assert.deepEqual(hardcodedHits, [], `Hardcoded local paths found in package/:\n${hardcodedHits.join('\n')}`)
-  pass('Zero hardcoded absolute paths in package/', `${scanned} files scanned, 0 hits (F:/, C:/Users/, etc.)`)
+  pass('Zero hardcoded absolute paths in package/', `${scanned} files scanned, 0 hits`)
 }
 
 // ============================================================================
 // 2c. Three-tier Config / Env / Auto-discovery & unconfigured graceful degradation
 // ============================================================================
 {
-  const autoTmp = join(ROOT, '_tmp', 'auto-discovery')
-  rmSync(autoTmp, { recursive: true, force: true })
+  const autoTmp = mkdtempSync(join(testRoot, 'panel-discovery-'))
   const emptyBase = join(autoTmp, 'empty-profile')
   const emptyHome = join(autoTmp, 'empty-home')
   const profileBase = join(autoTmp, 'profile-with-steno')
@@ -282,15 +281,15 @@ function pass(label, detail = '') {
     assert.deepEqual(sp.spaces, [])
     assert.match(sp.error, /routerFile|STENO_ROUTER_FILE|<profile>\/steno\/router\.cjs/)
 
-    const lst = await unconfigured.list({ space: 'gemini' })
+    const lst = await unconfigured.list({ space: 'delta' })
     assert.equal(lst.ok, false)
     assert.equal(lst.status, 503)
     assert.match(lst.error, /routerFile|STENO_ROUTER_FILE/)
 
-    const hot = unconfigured.hot()
+    const hot = await unconfigured.hot({ space: 'missing' })
     assert.equal(hot.ok, false)
     assert.equal(hot.status, 503)
-    assert.match(hot.error, /hotDir|STENO_HOT_DIR/)
+    assert.match(hot.error, /routerFile|STENO_ROUTER_FILE/)
 
     assert.equal(leakedFetch, 0)
     pass(
@@ -303,22 +302,16 @@ function pass(label, detail = '') {
 }
 
 // ============================================================================
-// 3. Mock 5-space isolation, list/search/detail/diagnostics, cross-zone rejection,
+// 3. Legacy router: mock multi-space isolation, list/search/detail/diagnostics, cross-zone rejection,
 //    hot-layer read-only, and zero-write trigger verification
 // ============================================================================
-const tmpDir = join(ROOT, '_tmp', 'acceptance-mock')
-rmSync(tmpDir, { recursive: true, force: true })
+const tmpDir = mkdtempSync(join(testRoot, 'panel-acceptance-'))
 mkdirSync(join(tmpDir, 'tokens'), { recursive: true })
 mkdirSync(join(tmpDir, 'hot', 'pools'), { recursive: true })
 
 try {
-  const spaceDefs = [
-    { id: 'dragon', root: 'F:\\肥龙专用', endpoint: 'http://127.0.0.1:3461' },
-    { id: 'fish', root: 'F:\\肥鱼专用', endpoint: 'http://127.0.0.1:3462' },
-    { id: 'claude', root: 'F:\\克劳德专用', endpoint: 'http://127.0.0.1:3463' },
-    { id: 'gemini', root: 'F:\\哈吉米专用', endpoint: 'http://127.0.0.1:3464' },
-    { id: 'interlink', root: 'F:\\互联', endpoint: 'http://127.0.0.1:3465' },
-  ].map((s) => {
+  const spaceDefs = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'project-2'].map((id, index) => {
+    const s = { id, name: '工作区 ' + id, root: join(tmpDir, id), endpoint: 'http://127.0.0.1:' + (42070 + index) }
     const tokenFile = join(tmpDir, 'tokens', `${s.id}.token`)
     const token = `tok-${s.id}-secret-2026`
     writeFileSync(tokenFile, token + '\n', 'utf8')
@@ -335,7 +328,7 @@ try {
   writeFileSync(hotFiles.rules, JSON.stringify([{ id: 'R1', title: 'No BOM', text: 'Never write UTF-8 BOM' }]), 'utf8')
   writeFileSync(
     hotFiles.public,
-    JSON.stringify({ public: [{ id: 'PUB1', title: 'Five Spaces', text: 'Strict isolation', sources: ['daily/gemini-note.md'] }] }),
+    JSON.stringify({ public: [{ id: 'PUB1', title: 'Multiple Spaces', text: 'Strict isolation', sources: ['daily/delta-note.md'] }] }),
     'utf8'
   )
   writeFileSync(hotFiles.release, JSON.stringify({ version: '2026-12-25', tokens: 420 }), 'utf8')
@@ -390,7 +383,7 @@ try {
         status: 200,
         json: async () => ({
           success: true,
-          answer: `# ${SPACE_LABELS[space.id]}\n\nOnly belongs to ${space.id}. See [[topics/${space.id}-ref.yaml]].`,
+          answer: `# ${space.name}\n\nOnly belongs to ${space.id}. See [[topics/${space.id}-ref.yaml]].`,
           metadata: { path: body.path, mtime: '2026-12-25T07:00:00Z' },
         }),
       }
@@ -424,12 +417,9 @@ try {
   const sp = logic.spaces()
   assert.equal(sp.ok, true)
   assert.equal(sp.enabled, true)
-  assert.equal(sp.spaces.length, 5)
-  assert.deepEqual(
-    sp.spaces.map((s) => s.id),
-    ['dragon', 'fish', 'claude', 'gemini', 'interlink']
-  )
-  pass('Explicit 5-space discovery (mock)', sp.spaces.map((s) => `${s.id}=${s.label}`).join(', '))
+  assert.deepEqual(sp.spaces.map((s) => s.id), spaceDefs.map((s) => s.id))
+  assert.deepEqual(sp.spaces.map((s) => s.label), spaceDefs.map((s) => s.name))
+  pass('Explicit multi-space discovery (mock)', sp.spaces.map((s) => `${s.id}=${s.label}`).join(', '))
 
   // 3b. Per-zone list / search / detail / diagnostics
   for (const s of spaceDefs) {
@@ -458,7 +448,7 @@ try {
     assert.equal(crossNote.ok, false)
     assert.equal(crossNote.status, 404)
   }
-  pass('Per-zone list / search / detail / diagnostics (5/5 zones)', 'strict per-space routing & token isolation verified')
+  pass('Per-zone list / search / detail / diagnostics (arbitrary IDs + ports)', 'strict per-space routing & token isolation verified')
 
   // 3c. Cross-zone & security rejections (must NOT trigger any HTTP call)
   const logCountBeforeRejects = httpLog.length
@@ -466,14 +456,14 @@ try {
   assert.equal((await logic.list({})).ok, false)
   assert.equal((await logic.list({ space: '' })).ok, false)
   assert.equal((await logic.list({ space: 'nonexistent' })).ok, false)
-  assert.equal((await logic.search({ space: 'gemini', query: '   ' })).ok, false)
+  assert.equal((await logic.search({ space: 'delta', query: '   ' })).ok, false)
 
   // Path traversal & illegal paths
   for (const badPath of [
-    '../fish/note.md',
-    'a/../../dragon/secret.md',
-    'F:/肥龙专用/a.md',
-    'C:\\Users\\1\\a.md',
+    '../bravo/note.md',
+    'a/../../alpha/secret.md',
+    'X:/test/a.md',
+    'Y:\\directory\\a.md',
     '/etc/passwd.md',
     'a/b.jsonl',
     'a/b.js',
@@ -484,28 +474,40 @@ try {
     null,
   ]) {
     assert.equal(isRelativeTextPath(badPath), false, `Expected invalid path: ${String(badPath)}`)
-    const res = await logic.load({ space: 'gemini', path: badPath })
+    const res = await logic.load({ space: 'delta', path: badPath })
     assert.equal(res.ok, false, `Expected load rejection for path: ${String(badPath)}`)
   }
 
   // Redirected space root rejection
-  redirectedSpaceId = 'fish'
-  assert.equal((await logic.list({ space: 'fish' })).ok, false)
+  redirectedSpaceId = 'bravo'
+  assert.equal((await logic.list({ space: 'bravo' })).ok, false)
   redirectedSpaceId = null
 
   // Disabled reme-spaces rejection
   routerEnabled = false
-  assert.equal((await logic.list({ space: 'gemini' })).ok, false)
+  assert.equal((await logic.list({ space: 'delta' })).ok, false)
   routerEnabled = true
 
   // Out-of-whitelist endpoint rejection
   const rogueRouter = {
-    spaces: [Object.freeze({ id: 'rogue', root: 'F:\\rogue', endpoint: 'http://127.0.0.1:3466', tokenFile: spaceDefs[0].tokenFile })],
+    spaces: [Object.freeze({ id: 'rogue', root: join(tmpDir, 'rogue'), endpoint: 'http://192.0.2.1:42070', tokenFile: spaceDefs[0].tokenFile })],
     enabled: () => true,
     resolveSpace: (r) => rogueRouter.spaces.find((x) => x.root === r),
   }
   const rogueLogic = createGatewayLogic(rogueRouter, mockRequest, { hotDir: join(tmpDir, 'hot') })
-  assert.equal((await rogueLogic.list({ space: 'rogue' })).ok, false)
+  for (const endpoint of [
+    'http://192.0.2.1:42070',
+    'http://127.0.0.1:65536',
+    'http://127.0.0.1:0',
+    'http://127.0.0.1:50000/private',
+    'http://127.0.0.1:50000@host',
+    'http://127.0.0.1:50000#bad',
+  ]) {
+    rogueRouter.spaces[0] = { ...rogueRouter.spaces[0], endpoint }
+    assert.equal((await rogueLogic.list({ space: 'rogue' })).ok, false)
+  }
+  assert.equal((await logic.hot({})).ok, false)
+  assert.equal((await logic.hot({ space: 'unknown' })).ok, false)
 
   assert.equal(httpLog.length, logCountBeforeRejects, 'Rejected requests must NEVER emit HTTP traffic')
   pass('Cross-zone, traversal, redirect, disabled & endpoint rejections', '0 HTTP requests leaked')
@@ -513,6 +515,7 @@ try {
   // 3d. Zero-write trigger verification across all forbidden jobs
   const forbiddenJobs = [
     'write',
+    'write_create_only',
     'save',
     'delete',
     'remove',
@@ -526,7 +529,7 @@ try {
     'ingest',
   ]
   for (const job of forbiddenJobs) {
-    const res = await logic._call('gemini', job, { content: 'must not write' })
+    const res = await logic._call('delta', job, { content: 'must not write' })
     assert.equal(res.ok, false, `Forbidden job ${job} must fail`)
     assert.equal(res.status, 403)
   }
@@ -543,7 +546,7 @@ try {
   pass('Zero-write & token-isolation audit', `${forbiddenJobs.length} forbidden jobs blocked; ${httpLog.length} HTTP calls 100% read-only & isolated`)
 
   // 3e. Hot-layer read-only viewing
-  const hot = logic.hot()
+  const hot = await logic.hot({ space: 'delta' })
   assert.equal(hot.ok, true, hot.error)
   assert.equal(hot.persona.length, 1)
   assert.equal(hot.rules.length, 1)
@@ -617,11 +620,12 @@ try {
 
     const store = clientExports.__test.createStore()
     await store.loadSpaces()
-    assert.equal(store.getSnapshot().spaces.list.length, 5)
-    await store.setSpace('gemini')
-    assert.deepEqual(store.getSnapshot().paths, ['daily/gemini-note.md', 'topics/gemini-ref.yaml'])
-    await store.ensureNote('daily/gemini-note.md')
-    assert.match(store.peek('daily/gemini-note.md').text, /Only belongs to gemini/)
+    assert.equal(store.getSnapshot().spaces.list.length, spaceDefs.length)
+    assert.equal(store.getSnapshot().space, '')
+    await store.setSpace('delta')
+    assert.deepEqual(store.getSnapshot().paths, ['daily/delta-note.md', 'topics/delta-ref.yaml'])
+    await store.ensureNote('daily/delta-note.md')
+    assert.match(store.peek('daily/delta-note.md').text, /Only belongs to delta/)
     await store.runSearch('isolation')
     assert.equal(store.getSnapshot().search.results.length, 1)
     await store.loadHot()
@@ -632,6 +636,7 @@ try {
     globalThis.fetch = origFetch
   }
   pass('Client <-> Merged Gateway E2E integration', `${rpcLog.length} RPC calls strictly within remePanel/* read-only surface`)
+  await verifyRegistryPanel({ tmpDir, clientCode, pass })
 } finally {
   rmSync(tmpDir, { recursive: true, force: true })
 }
@@ -640,7 +645,7 @@ try {
 // 5. Optional Live Read-Only Verification (--live)
 // ============================================================================
 if (LIVE) {
-  const { routerFile, hotDir } = resolvePluginConfig({}, process.env)
+  const { STENO_ROUTER_FILE: routerFile, STENO_HOT_DIR: hotDir } = process.env
   assert.ok(routerFile, 'LIVE mode requires STENO_ROUTER_FILE env var')
   assert.ok(hotDir, 'LIVE mode requires STENO_HOT_DIR env var')
   const router = createRequire(import.meta.url)(routerFile)
@@ -648,7 +653,8 @@ if (LIVE) {
 
   const sp = liveLogic.spaces()
   assert.equal(sp.ok, true)
-  assert.equal(sp.spaces.length, 5)
+  assert.ok(sp.spaces.length > 0)
+  const selected = sp.spaces[0].id
 
   const summary = []
   for (const { id } of sp.spaces) {
@@ -663,17 +669,17 @@ if (LIVE) {
     assert.equal(diag.ok, true, `live ${id} diagnostics: ${diag.error}`)
     summary.push(`${id}(files=${list.files.length},firstBytes=${(load.content || '').length},hits=${(search.metadata?.results || []).length},health=${diag.health.ok})`)
   }
-  pass('LIVE 5-space list/load/search/diagnostics (read-only)', summary.join('; '))
+  pass('LIVE multi-space list/load/search/diagnostics (read-only)', summary.join('; '))
 
   assert.equal((await liveLogic.list({})).ok, false)
   assert.equal((await liveLogic.list({ space: 'nope' })).ok, false)
-  assert.equal((await liveLogic.load({ space: 'gemini', path: '../x.md' })).ok, false)
-  assert.equal((await liveLogic.load({ space: 'gemini', path: 'C:/x.md' })).ok, false)
-  assert.equal((await liveLogic._call('gemini', 'auto_dream', {})).ok, false)
-  assert.equal((await liveLogic._call('gemini', 'write', {})).ok, false)
+  assert.equal((await liveLogic.load({ space: selected, path: '../x.md' })).ok, false)
+  assert.equal((await liveLogic.load({ space: selected, path: 'C:/x.md' })).ok, false)
+  assert.equal((await liveLogic._call(selected, 'auto_dream', {})).ok, false)
+  assert.equal((await liveLogic._call(selected, 'write', {})).ok, false)
   pass('LIVE cross-zone & write-trigger rejections', 'all rejected with ok=false')
 
-  const hot = liveLogic.hot()
+  const hot = await liveLogic.hot({ space: selected })
   assert.equal(hot.ok, true, hot.error)
   pass('LIVE hot-layer read-only viewing', `persona=${hot.persona.length}, rules=${hot.rules.length}, public=${hot.public.length}, releaseTokens=${hot.release?.tokens}`)
 }

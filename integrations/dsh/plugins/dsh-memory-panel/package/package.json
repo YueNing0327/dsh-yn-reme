@@ -1,7 +1,7 @@
 {
   "name": "@local/dsh-memory-panel",
   "version": "0.3.2",
-  "description": "Merged sidebar memory panel and read-only five-space ReMe RPC gateway for DeepSeek Harness.",
+  "description": "Read-only Steno sidebar and dynamic memory-space RPC gateway for DeepSeek Harness.",
   "type": "module",
   "main": "./lib/index.js",
   "exports": {
@@ -26,6 +26,16 @@
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "*",
+    "@deepseek-ai/dsh-typert-protocol": "*",
+    "@deepseek-ai/schemastery": "*"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": { "optional": true },
+    "@deepseek-ai/dsh-typert-protocol": { "optional": true },
+    "@deepseek-ai/schemastery": { "optional": true }
   },
   "license": "MIT"
 }

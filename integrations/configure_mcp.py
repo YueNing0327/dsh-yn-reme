@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare a user-owned Codex or Claude Code plugin with HTTP or stdio MCP."""
+"""Prepare the legacy Python plugin only. Use the host's build.mjs for Steno."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import stat
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
@@ -54,8 +55,12 @@ def configure(host: str, transport: str = "http", mcp_url: str | None = None, ap
         config = adapter.validate_config({**values, **changes})
         if api_url:
             config["api_url"] = config["endpoint"]
-        if destination.is_symlink():
-            raise ValueError("The generated marketplace must not be a symlink")
+        if destination.is_symlink() or (
+            os.name == "nt"
+            and destination.exists()
+            and destination.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise ValueError("The generated marketplace must not be a symlink or junction")
         marker = destination / ".reme-generated"
         if destination.exists() and (not marker.is_file() or marker.read_text(encoding="utf-8") != host):
             raise ValueError(f"Refusing to replace an unmanaged directory: {destination}")
@@ -66,7 +71,7 @@ def configure(host: str, transport: str = "http", mcp_url: str | None = None, ap
             shutil.copytree(plugin, target, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             marketplace = stage / marketplace_path
             marketplace.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source / marketplace_path, marketplace)
+            shutil.copyfile(source / "legacy" / marketplace_path, marketplace)
             if transport == "stdio":
                 connection = json.loads((plugin / ".mcp.stdio.json").read_text(encoding="utf-8"))
             else:

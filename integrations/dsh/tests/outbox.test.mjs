@@ -18,7 +18,14 @@ import { MemoryOutbox } from "../dist/outbox.js";
 
 function directory(t) {
   const path = mkdtempSync(join(tmpdir(), "reme-outbox-"));
-  t.after(() => rmSync(path, { recursive: true, force: true }));
+  t.after(() =>
+    rmSync(path, {
+      recursive: true,
+      force: true,
+      maxRetries: 8,
+      retryDelay: 50,
+    }),
+  );
   return path;
 }
 

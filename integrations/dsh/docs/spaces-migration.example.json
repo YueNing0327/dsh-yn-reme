@@ -1,0 +1,89 @@
+{
+  "spaces": [
+    {
+      "id": "space-1",
+      "name": "项目 1",
+      "workspaceDirs": [
+        "${WORKSPACE_ROOT}/project-1"
+      ],
+      "dataDir": "${DATA_ROOT}/space-1",
+      "managed": false,
+      "endpoint": "http://127.0.0.1:23001",
+      "tokenFile": "${DATA_ROOT}/space-1/control/instance-token",
+      "hotDir": "${DATA_ROOT}/space-1/hot",
+      "autoMemoryEnabled": false,
+      "autoMemoryInterval": 1,
+      "autoDreamEnabled": false,
+      "dreamCron": "0 23 * * *",
+      "sharedReadSpaces": []
+    },
+    {
+      "id": "space-2",
+      "name": "项目 2",
+      "workspaceDirs": [
+        "${WORKSPACE_ROOT}/project-2"
+      ],
+      "dataDir": "${DATA_ROOT}/space-2",
+      "managed": false,
+      "endpoint": "http://127.0.0.1:23002",
+      "tokenFile": "${DATA_ROOT}/space-2/control/instance-token",
+      "hotDir": "${DATA_ROOT}/space-2/hot",
+      "autoMemoryEnabled": false,
+      "autoMemoryInterval": 1,
+      "autoDreamEnabled": false,
+      "dreamCron": "0 23 * * *",
+      "sharedReadSpaces": []
+    },
+    {
+      "id": "space-3",
+      "name": "项目 3",
+      "workspaceDirs": [
+        "${WORKSPACE_ROOT}/project-3"
+      ],
+      "dataDir": "${DATA_ROOT}/space-3",
+      "managed": false,
+      "endpoint": "http://127.0.0.1:23003",
+      "tokenFile": "${DATA_ROOT}/space-3/control/instance-token",
+      "hotDir": "${DATA_ROOT}/space-3/hot",
+      "autoMemoryEnabled": false,
+      "autoMemoryInterval": 1,
+      "autoDreamEnabled": false,
+      "dreamCron": "0 23 * * *",
+      "sharedReadSpaces": []
+    },
+    {
+      "id": "space-4",
+      "name": "项目 4",
+      "workspaceDirs": [
+        "${WORKSPACE_ROOT}/project-4"
+      ],
+      "dataDir": "${DATA_ROOT}/space-4",
+      "managed": false,
+      "endpoint": "http://127.0.0.1:23004",
+      "tokenFile": "${DATA_ROOT}/space-4/control/instance-token",
+      "hotDir": "${DATA_ROOT}/space-4/hot",
+      "autoMemoryEnabled": false,
+      "autoMemoryInterval": 1,
+      "autoDreamEnabled": false,
+      "dreamCron": "0 23 * * *",
+      "sharedReadSpaces": []
+    },
+    {
+      "id": "space-5",
+      "name": "项目 5",
+      "workspaceDirs": [
+        "${WORKSPACE_ROOT}/project-5"
+      ],
+      "dataDir": "${DATA_ROOT}/space-5",
+      "managed": false,
+      "endpoint": "http://127.0.0.1:23005",
+      "tokenFile": "${DATA_ROOT}/space-5/control/instance-token",
+      "hotDir": "${DATA_ROOT}/space-5/hot",
+      "autoMemoryEnabled": false,
+      "autoMemoryInterval": 1,
+      "autoDreamEnabled": false,
+      "dreamCron": "0 23 * * *",
+      "sharedReadSpaces": []
+    }
+  ]
+}

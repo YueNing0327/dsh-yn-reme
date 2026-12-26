@@ -7,8 +7,7 @@
  *
  * Reads through the host's merged remePanel RPC gateway (@local/dsh-memory-panel):
  * spaces / list / load / search / diagnostics / hot, scoped to the workspace
- * space the user picks in the header. 0.3.0 merges the read-only five-space
- * gateway into @local/dsh-memory-panel (strictly read-only, no auto-memory/dream).
+ * space the user picks in the header. No auto-memory or dream jobs.
  *
  * Hand-written wrapper: no bundler. The host loads this file through
  * window.__ModuleLoader__.load({ id, factory }) and re-reads it on change.
@@ -16,9 +15,8 @@
 window.__ModuleLoader__.load({
   id: "@local/dsh-memory-panel",
   factory: (require) => {
-    var module = { exports: {} };
-    var exports = module.exports;
     "use strict";
+    var module = { exports: {} };
 
     const React = require("react");
     const h = React.createElement;
@@ -28,17 +26,18 @@ window.__ModuleLoader__.load({
     const NS = "dsh-memory-panel";
 
     const T = {
-      nav: "记忆",
-      title: "记忆",
-      subtitle: "ReMe 长期记忆：热层、笔记、关联与整理状态",
+      nav: "Steno",
+      title: "Steno",
+      subtitle: "Steno 长期记忆：热层、笔记、关联与整理状态",
       tabOverview: "概览",
       tabHot: "热层",
-      spaceLabel: "专区",
-      spaceLoading: "读取专区…",
+      spaceLabel: "空间",
+      spaceLoading: "读取空间…",
+      spacePick: "选择记忆空间",
       spaceDisabled: "分区记忆未启用",
-      gatewayMissing: "面板网关 remePanel 未加载：请确认 @local/dsh-memory-panel 宿主插件已启用并重启桌面端。",
+      gatewayMissing: "面板网关 remePanel 未加载：请确认宿主已启用记忆侧栏。",
       hotTitle: "热层",
-      hotHint: "热层是每个会话都会被提醒的共享背景：人物画像、软规矩和公共记忆。所有专区共用同一份，由 publish-hot 发布，面板只读。",
+      hotHint: "这里只读展示所选空间的人物画像、软规矩和公共记忆。各空间默认使用独立热层。",
       hotPublic: "公共记忆",
       hotPersona: "人物画像",
       hotRules: "软规矩",
@@ -71,15 +70,15 @@ window.__ModuleLoader__.load({
       diagEndpoint: "服务地址",
       diagProcess: "进程内存",
       diagComponents: "组件",
-      diagHint: "自动记忆写入和梦境整理由各专区的 ReMe 服务自行调度；面板只读，不触发整理。",
+      diagHint: "自动记忆和梦境按空间独立配置；面板只读，不触发写入或整理。",
       tabNotes: "笔记",
       tabSearch: "检索",
       tabIndex: "索引",
       tabStatus: "状态",
       refresh: "刷新",
       refreshAll: "重新读取",
-      gatewayUnavailable: "ReMe 网关未连接。",
-      badResponse: "ReMe 网关返回了无效响应。",
+      gatewayUnavailable: "Steno 网关未连接。",
+      badResponse: "Steno 网关返回了无效响应。",
       loadingFiles: "正在读取记忆文件列表…",
       loadingIndex: "正在建立索引",
       noFiles: "还没有记忆文件。",
@@ -160,7 +159,7 @@ window.__ModuleLoader__.load({
       statusLastResult: "上次结果",
       statusSwitchOn: "开启",
       statusSwitchOff: "关闭",
-      statusSwitchHint: "开关写入 设置 › 记忆（reme-memory），与设置页同一个存储。",
+      statusSwitchHint: "开关写入 设置 › Steno，与设置页同一个存储。",
       statusWriteOk: "已写入设置",
       statusWriteFail: "写入设置失败：",
       statusReadOnly: "设置当前只读，无法从面板切换。",
@@ -184,16 +183,15 @@ window.__ModuleLoader__.load({
     };
 
     let hostCtx = null;
-    let currentSpace = "";
     const GATEWAY = "remePanel/";
     const SPACE_KEY = "dmp.space";
 
     function rememberSpace(id) {
-      try { if (typeof localStorage !== "undefined") localStorage.setItem(SPACE_KEY, id); } catch (cause) { /* ignore */ }
+      try { if (typeof localStorage !== "undefined") localStorage.setItem(SPACE_KEY, id); } catch { /* ignore */ }
     }
 
     function recallSpace() {
-      try { return typeof localStorage !== "undefined" ? String(localStorage.getItem(SPACE_KEY) || "") : ""; } catch (cause) { return ""; }
+      try { return typeof localStorage !== "undefined" ? String(localStorage.getItem(SPACE_KEY) || "") : ""; } catch { return ""; }
     }
 
     function gatewayError(response) {
@@ -207,27 +205,6 @@ window.__ModuleLoader__.load({
       const rpc = hostCtx && typeof hostCtx.get === "function" ? hostCtx.get("connection") ? hostCtx.get("connection").rpc : undefined : undefined;
       if (!rpc || typeof rpc.call !== "function") return Promise.reject(new Error(T.gatewayUnavailable));
       return rpc.call("/api", method, { args: args || {} }, signal);
-    }
-
-    function withSpace(args) {
-      const next = Object.assign({}, args || {});
-      next.input = Object.assign({}, next.input || {}, { space: currentSpace });
-      return next;
-    }
-
-    async function callEnvelope(method, input, signal) {
-      const response = await rpcCall(GATEWAY + method, withSpace(input), signal);
-      if (!response || !response.ok) throw new Error(gatewayError(response));
-      const result = response.value;
-      if (typeof result !== "object" || result === null) throw new Error(T.badResponse);
-      if (result.ok !== true) throw new Error(result.error || ("HTTP " + String(result.status || 0)));
-      return result;
-    }
-
-    async function callRaw(method, input, signal) {
-      const response = await rpcCall(GATEWAY + method, withSpace(input), signal);
-      if (!response || !response.ok) throw new Error(gatewayError(response));
-      return response.value;
     }
 
     function messageOf(cause) {
@@ -451,7 +428,7 @@ window.__ModuleLoader__.load({
       const text = String(description || "").replace(/\s+/g, " ").replace(/^['"]+|['"]+$/g, "").trim();
       if (!text) return slug;
       if (/^\d{4}-\d{2}-\d{2}$/.test(slug)) return slug;
-      const sluggy = /^codex-[0-9a-f]{12,}/i.test(slug) || (/^[\x00-\x7f]+$/.test(slug) && /[-_]/.test(slug) && slug.indexOf(" ") === -1);
+      const sluggy = /^codex-[0-9a-f]{12,}/i.test(slug) || (/^\p{ASCII}+$/u.test(slug) && /[-_]/.test(slug) && slug.indexOf(" ") === -1);
       if (!sluggy) return slug;
       let first = text.split(/——|。|；|; /)[0].trim();
       if (first.length < 6) first = text;
@@ -608,6 +585,7 @@ window.__ModuleLoader__.load({
         search: { status: "idle", query: "", error: "", results: [], counts: null, empty: null, answer: "" },
         spaces: { status: "idle", error: "", list: [], enabled: true },
         space: "",
+        selection: 0,
         hot: { status: "idle", error: "", data: null },
         diag: { status: "idle", error: "", data: null, space: "" },
         generation: 0,
@@ -616,6 +594,21 @@ window.__ModuleLoader__.load({
       let snapshot = null;
       const listeners = new Set();
       let listController = null;
+      let discovery = 0;
+
+      // A selection belongs to a panel instance. Ignore late replies even
+      // after an A -> B -> A switch, or a same-ID configuration refresh.
+      async function callEnvelope(method, input = {}, signal) {
+        const { space, selection } = state;
+        if (!space) throw new Error(T.spacePick);
+        const response = await rpcCall(GATEWAY + method, { input: { ...input, space } }, signal);
+        if (selection !== state.selection) throw new DOMException("Space changed", "AbortError");
+        if (!response || !response.ok) throw new Error(gatewayError(response));
+        const result = response.value;
+        if (typeof result !== "object" || result === null) throw new Error(T.badResponse);
+        if (result.ok !== true) throw new Error(result.error || ("HTTP " + String(result.status || 0)));
+        return result;
+      }
 
       function snapshotOf() {
         return {
@@ -631,6 +624,7 @@ window.__ModuleLoader__.load({
           search: state.search,
           spaces: state.spaces,
           space: state.space,
+          selection: state.selection,
           hot: state.hot,
           diag: state.diag,
           revision: state.revision,
@@ -674,7 +668,7 @@ window.__ModuleLoader__.load({
             if (generation !== state.generation) return;
             const path = missing[index];
             try {
-              const result = await callEnvelope("load", { input: { path } });
+              const result = await callEnvelope("load", { path });
               if (generation !== state.generation) return;
               state.notes.set(path, buildNote(path, result));
             } catch (cause) {
@@ -696,20 +690,29 @@ window.__ModuleLoader__.load({
         publish();
       }
 
-      async function loadSpaces() {
-        state.spaces = { status: "loading", error: "", list: state.spaces.list, enabled: state.spaces.enabled };
-        publish();
+      async function loadSpaces(onlyIfChanged = false) {
+        const sequence = ++discovery;
+        if (!onlyIfChanged) {
+          state.spaces = { status: "loading", error: "", list: state.spaces.list, enabled: state.spaces.enabled };
+          publish();
+        }
         try {
           const response = await rpcCall(GATEWAY + "spaces", {});
+          if (discovery !== sequence) return;
           if (!response || !response.ok) throw new Error(gatewayError(response));
           const value = response.value || {};
-          const list = Array.isArray(value.spaces) ? value.spaces.filter((item) => item && typeof item.id === "string") : [];
-          state.spaces = { status: "ready", error: "", list, enabled: value.enabled !== false };
-          const saved = recallSpace();
-          const pick = list.some((item) => item.id === saved) ? saved : (list.some((item) => item.id === "dragon") ? "dragon" : (list[0] ? list[0].id : ""));
-          publish();
-          if (pick) await setSpace(pick);
+          if (!value.ok || !Array.isArray(value.spaces)) throw new Error(value.error || T.badResponse);
+          const list = value.spaces.filter((item) => item && typeof item.id === "string" && item.id);
+          const spaces = { status: "ready", error: "", list, enabled: value.enabled !== false };
+          if (onlyIfChanged && JSON.stringify(state.spaces) === JSON.stringify(spaces)) return;
+          state.spaces = spaces;
+          const saved = state.space || recallSpace();
+          const pick = saved ? list.find((item) => item.id === saved) : list.length === 1 ? list[0] : null;
+          // Never replace a removed/unavailable choice with another space.
+          await setSpace(spaces.enabled && pick ? pick.id : "");
         } catch (cause) {
+          if (discovery !== sequence) return;
+          resetSpace("");
           state.spaces = { status: "error", error: messageOf(cause), list: [], enabled: true };
           state.listStatus = "error";
           state.listError = messageOf(cause);
@@ -717,56 +720,68 @@ window.__ModuleLoader__.load({
         }
       }
 
-      async function setSpace(id) {
-        if (!id) return;
-        rememberSpace(id);
-        currentSpace = id;
+      function resetSpace(id) {
+        if (listController) listController.abort();
         state.space = id;
+        state.selection += 1;
         state.generation += 1;
+        state.listStatus = "idle";
+        state.listError = "";
         state.paths = [];
         state.notes = new Map();
         state.limited = false;
         state.indexStatus = "idle";
+        state.indexError = "";
         state.indexLoaded = 0;
         state.indexTotal = 0;
         state.search = { status: "idle", query: "", error: "", results: [], counts: null, empty: null, answer: "" };
+        state.hot = { status: "idle", error: "", data: null };
         state.diag = { status: "idle", error: "", data: null, space: "" };
+      }
+
+      async function setSpace(id) {
+        if (id && (!state.spaces.enabled || !state.spaces.list.some((item) => item.id === id))) throw new Error(T.spacePick);
+        resetSpace(id);
+        if (id) rememberSpace(id);
         publish();
-        await loadList();
+        if (id) await Promise.all([loadList(), loadHot()]);
       }
 
       async function loadHot() {
-        state.hot = { status: "loading", error: "", data: state.hot.data };
+        if (!state.space) return;
+        const pending = { status: "loading", error: "", data: null };
+        state.hot = pending;
         publish();
         try {
-          const response = await rpcCall(GATEWAY + "hot", {});
-          if (!response || !response.ok) throw new Error(gatewayError(response));
-          const value = response.value;
-          if (!value || value.ok !== true) throw new Error((value && value.error) || T.badResponse);
+          const value = await callEnvelope("hot");
+          if (state.hot !== pending) return;
           state.hot = { status: "ready", error: "", data: value };
         } catch (cause) {
-          state.hot = { status: "error", error: messageOf(cause), data: state.hot.data };
+          if (state.hot !== pending) return;
+          state.hot = { status: "error", error: messageOf(cause), data: null };
         }
         publish();
       }
 
       async function loadDiagnostics() {
-        const space = currentSpace;
-        state.diag = { status: "loading", error: "", data: state.diag.space === space ? state.diag.data : null, space };
+        const space = state.space;
+        if (!space) return;
+        const pending = { status: "loading", error: "", data: null, space };
+        state.diag = pending;
         publish();
         try {
-          const value = await callRaw("diagnostics", {});
-          if (currentSpace !== space) return;
-          state.diag = { status: "ready", error: value && value.ok ? "" : String((value && value.error) || ""), data: value, space };
+          const value = await callEnvelope("diagnostics");
+          if (state.diag !== pending) return;
+          state.diag = { status: "ready", error: "", data: value, space };
         } catch (cause) {
-          if (currentSpace !== space) return;
+          if (state.diag !== pending) return;
           state.diag = { status: "error", error: messageOf(cause), data: null, space };
         }
         publish();
       }
 
       async function loadList() {
-        if (!currentSpace) return;
+        if (!state.space) return;
         if (listController) listController.abort();
         listController = new AbortController();
         const controller = listController;
@@ -797,10 +812,10 @@ window.__ModuleLoader__.load({
       async function ensureNote(path) {
         const existing = state.notes.get(path);
         if (existing) return existing;
-        const space = currentSpace;
-        const result = await callEnvelope("load", { input: { path } });
+        const selection = state.selection;
+        const result = await callEnvelope("load", { path });
+        if (selection !== state.selection) throw new DOMException("Space changed", "AbortError");
         const note = buildNote(path, result);
-        if (space !== currentSpace) return note;
         state.notes.set(path, note);
         publish();
         return note;
@@ -813,11 +828,12 @@ window.__ModuleLoader__.load({
           publish();
           return;
         }
-        state.search = { status: "loading", query: text, error: "", results: [], counts: null, empty: null, answer: "" };
+        const pending = { status: "loading", query: text, error: "", results: [], counts: null, empty: null, answer: "" };
+        state.search = pending;
         publish();
         try {
-          const result = await callEnvelope("search", { input: { query: text, limit: 30 } });
-          if (state.search.query !== text) return;
+          const result = await callEnvelope("search", { query: text, limit: 30 });
+          if (state.search !== pending) return;
           const metadata = result.metadata || {};
           const results = Array.isArray(metadata.results) ? metadata.results : [];
           state.search = {
@@ -832,7 +848,7 @@ window.__ModuleLoader__.load({
           publish();
         } catch (cause) {
           if (isAbort(cause)) return;
-          if (state.search.query !== text) return;
+          if (state.search !== pending) return;
           state.search = { status: "error", query: text, error: messageOf(cause), results: [], counts: null, empty: null, answer: "" };
           publish();
         }
@@ -1220,6 +1236,19 @@ window.__ModuleLoader__.load({
       const snapshot = React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
 
       const [tab, setTab] = React.useState(options.initialTab || "overview");
+      React.useEffect(() => {
+        if (store.getSnapshot().spaces.status === "idle") void store.loadSpaces();
+        const onFocus = () => void store.loadSpaces(true);
+        if (typeof window !== "undefined") window.addEventListener?.("focus", onFocus);
+        return () => { if (typeof window !== "undefined") window.removeEventListener?.("focus", onFocus); };
+      }, [store]);
+
+      // Reset view-local state (including a previously opened note and search
+      // text) synchronously with the selected space, not one paint later.
+      return h(SpacePanel, { key: snapshot.selection, options, store, snapshot, tab, setTab });
+    }
+
+    function SpacePanel({ options, store, snapshot, tab, setTab }) {
       const [filterText, setFilterText] = React.useState("");
       const [bucket, setBucket] = React.useState("");
       const [tag, setTag] = React.useState("");
@@ -1241,11 +1270,6 @@ window.__ModuleLoader__.load({
       const seqRef = React.useRef(0);
       const sourceRef = React.useRef(null);
 
-      React.useEffect(() => {
-        if (snapshot.spaces.status === "idle") void store.loadSpaces();
-        if (snapshot.hot.status === "idle") void store.loadHot();
-      }, []);
-
       const notes = React.useMemo(() => {
         const list = [];
         for (const path of snapshot.paths) {
@@ -1253,7 +1277,7 @@ window.__ModuleLoader__.load({
           if (note) list.push(note);
         }
         return list;
-      }, [snapshot.paths, snapshot.revision]);
+      }, [snapshot.paths, snapshot.notes]);
 
       const buckets = React.useMemo(() => {
         const map = new Map();
@@ -1270,12 +1294,6 @@ window.__ModuleLoader__.load({
         const map = new Map();
         for (const note of notes) for (const name of note.tags) map.set(name, (map.get(name) || 0) + 1);
         return Array.from(map.entries()).map((pair) => ({ name: pair[0], count: pair[1] })).sort((left, right) => right.count - left.count || (left.name < right.name ? -1 : 1));
-      }, [notes]);
-
-      const kinds = React.useMemo(() => {
-        const map = new Map();
-        for (const note of notes) if (note.kind) map.set(note.kind, (map.get(note.kind) || 0) + 1);
-        return Array.from(map.entries()).map((pair) => ({ name: pair[0], count: pair[1] })).sort((left, right) => right.count - left.count);
       }, [notes]);
 
       const graph = React.useMemo(() => buildLinkGraph(snapshot.paths, notes), [snapshot.paths, notes]);
@@ -1323,7 +1341,6 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         const path = selected;
         if (!path) { setDetailState({ status: "idle", path: "", error: "", note: null }); return; }
-        if (detailState.status === "ready" && detailState.path === path && detailState.note) return;
         const seq = seqRef.current + 1;
         seqRef.current = seq;
         const cached = store.peek(path);
@@ -1339,7 +1356,7 @@ window.__ModuleLoader__.load({
           if (seqRef.current !== seq) return;
           setDetailState({ status: "error", path, error: messageOf(cause), note: null });
         });
-      }, [selected, snapshot.revision]);
+      }, [selected, store]);
 
       React.useEffect(() => {
         if (!focus) return;
@@ -1381,7 +1398,7 @@ window.__ModuleLoader__.load({
         setTab("search");
         void store.runSearch(cleaned);
         setSavedQuery(cleaned);
-      }, [snapshot.notes, snapshot.paths, openNote]);
+      }, [snapshot.notes, snapshot.paths, openNote, setTab, store]);
 
       const submitSearch = React.useCallback((value) => {
         const text = String(value == null ? query : value).trim();
@@ -1390,45 +1407,25 @@ window.__ModuleLoader__.load({
         setSavedQuery(text);
         setTab("search");
         void store.runSearch(text);
-      }, [query]);
+      }, [query, setTab, store]);
 
       const refreshAll = React.useCallback(() => {
-        void store.loadList();
-        void store.loadHot();
-        if (tab === "status") void store.loadDiagnostics();
-      }, [tab]);
+        void store.loadSpaces();
+      }, [store]);
 
       React.useEffect(() => {
         if (tab === "status" && snapshot.space && (snapshot.diag.status === "idle" || snapshot.diag.space !== snapshot.space)) void store.loadDiagnostics();
-        if (tab === "hot" && snapshot.hot.status === "idle") void store.loadHot();
-      }, [tab, snapshot.space]);
+      }, [tab, snapshot.space, snapshot.diag.space, snapshot.diag.status, store]);
 
       const pickSpace = React.useCallback((id) => {
-        setSelected("");
-        setFocus(null);
-        setBucket("");
-        setTag("");
-        setFilterText("");
-        setExpanded({});
-        setGraphCenter("");
-        setGraphHistory([]);
         void store.setSpace(id);
-      }, []);
+      }, [store]);
 
       const centerOn = React.useCallback((path) => {
         if (!path) return;
         openNote(path, { mode: "links" });
         setTab("notes");
-      }, [openNote]);
-
-      const unusedCenterOn = React.useCallback((path) => {
-        if (!path) return;
-        setGraphCenter((current) => {
-          if (current && current !== path) setGraphHistory((list) => list.concat([current]).slice(-30));
-          return path;
-        });
-        setTab("graph");
-      }, []);
+      }, [openNote, setTab]);
 
       const graphBack = React.useCallback(() => {
         setGraphHistory((list) => {
@@ -1441,7 +1438,7 @@ window.__ModuleLoader__.load({
       const openHot = React.useCallback((id) => {
         setHotFocus(id);
         setTab("hot");
-      }, []);
+      }, [setTab]);
 
       const copyPath = React.useCallback((path) => {
         const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
@@ -1471,14 +1468,15 @@ window.__ModuleLoader__.load({
               h("select", {
                 className: "dmp-select dmp-space-select",
                 value: snapshot.space,
-                disabled: snapshot.spaces.status !== "ready" || snapshot.spaces.list.length === 0,
+                disabled: snapshot.spaces.status !== "ready" || !snapshot.spaces.enabled || snapshot.spaces.list.length === 0,
                 onChange: (event) => pickSpace(event.target.value),
                 "aria-label": T.spaceLabel,
               },
-                snapshot.spaces.list.length === 0 ? h("option", { value: "" }, snapshot.spaces.status === "loading" ? T.spaceLoading : "—") : null,
+                !snapshot.space ? h("option", { value: "" }, snapshot.spaces.status === "loading" ? T.spaceLoading : T.spacePick) : null,
                 snapshot.spaces.list.map((item) => h("option", { key: item.id, value: item.id, title: item.root + " · " + item.endpoint }, item.label)))),
             h("button", { type: "button", className: "dmp-btn", onClick: refreshAll }, T.refreshAll))),
         snapshot.spaces.status === "ready" && !snapshot.spaces.enabled ? h(Notice, { tone: "error", text: T.spaceDisabled }) : null,
+        snapshot.spaces.error ? h(Notice, { tone: "error", text: snapshot.spaces.error, onRetry: refreshAll }) : null,
         h(Tabs, {
           active: tab,
           onChange: (next) => setTab(next),
@@ -1503,7 +1501,7 @@ window.__ModuleLoader__.load({
           ? h("div", { className: "dmp-loading" }, h(Spinner, null), T.loadingFiles)
           : null,
         snapshot.listStatus === "ready" && snapshot.paths.length === 0
-          ? h(EmptyState, { title: T.noFiles, hint: "ReMe 工作区目录下没有 md / markdown / txt / yaml 文件。" })
+          ? h(EmptyState, { title: T.noFiles, hint: "Steno 工作区目录下没有 md / markdown / txt / yaml 文件。" })
           : null,
         snapshot.paths.length
           ? h("div", { className: "dmp-statrow" },
@@ -1559,7 +1557,7 @@ window.__ModuleLoader__.load({
             ? h("div", { className: "dmp-loading" }, h(Spinner, null), T.loadingFiles)
             : null,
           snapshot.listStatus === "ready" && notes.length === 0
-            ? h(EmptyState, { title: T.noFiles, hint: "ReMe 工作区目录下没有可显示的笔记。" })
+            ? h(EmptyState, { title: T.noFiles, hint: "Steno 工作区目录下没有可显示的笔记。" })
             : null,
           notes.length > 0 && visible.length === 0
             ? h(EmptyState, { title: "没有匹配的笔记", hint: "当前筛选条件下 0 条，清除筛选可看到全部 " + String(notes.length) + " 条。" })
@@ -1692,7 +1690,7 @@ window.__ModuleLoader__.load({
                     title: T.noMatch,
                     hint: searchState.empty && searchState.empty.message
                       ? String(searchState.empty.message)
-                      : "ReMe 没有返回任何片段；换一个关键词，或到「笔记」里按标签浏览。",
+                      : "Steno 没有返回任何片段；换一个关键词，或到「笔记」里按标签浏览。",
                   })
                 : searchState.results.map((item, index) => {
                     const parts = scoreParts(item.scores);
@@ -1834,7 +1832,8 @@ window.__ModuleLoader__.load({
         onHot: openHot,
       });
 
-      const body = tab === "overview" ? overviewView
+      const body = !snapshot.space ? h("div", { className: "dmp-empty-hint" }, snapshot.spaces.status === "loading" ? T.spaceLoading : T.spacePick)
+        : tab === "overview" ? overviewView
         : tab === "hot" ? hotView
           : tab === "graph" ? graphView
           : tab === "notes" ? notesView
@@ -1862,7 +1861,7 @@ window.__ModuleLoader__.load({
         const observer = new ResizeObserver(update);
         observer.observe(node);
         return () => observer.disconnect();
-      }, []);
+      }, [ref]);
       return size;
     }
 
@@ -1887,11 +1886,12 @@ window.__ModuleLoader__.load({
     }
 
     function GraphOverlay(props) {
+      const { onClose } = props;
       React.useEffect(() => {
-        const onKey = (event) => { if (event.key === "Escape") props.onClose(); };
+        const onKey = (event) => { if (event.key === "Escape") onClose(); };
         if (typeof window !== "undefined" && window.addEventListener) window.addEventListener("keydown", onKey);
         return () => { if (typeof window !== "undefined" && window.removeEventListener) window.removeEventListener("keydown", onKey); };
-      }, []);
+      }, [onClose]);
       return h("div", { className: "dmp-overlay", role: "dialog", "aria-label": props.title },
         h("div", { className: "dmp-overlay-head" },
           h("b", null, props.title),
@@ -2284,11 +2284,28 @@ window.__ModuleLoader__.load({
 
     /* --------------------------------------------------------- hot views */
 
+    // Older published pools duplicate public facts in rules.json. A new
+    // per-space public.json can hold those facts without that duplication.
+    function publicFacts(data) {
+      const facts = new Map();
+      for (const item of data.public || []) {
+        facts.set(item.id, {
+          id: item.id,
+          scene: item.title || item.scene || item.id,
+          constraint: item.text || item.constraint || item.content || "",
+          related: item.related || [].concat(item.people || [], item.rules || []),
+        });
+      }
+      for (const rule of data.rules || []) if (rule.related) facts.set(rule.id, rule);
+      return Array.from(facts.values());
+    }
+
     function hotIndex(data) {
       const map = new Map();
       if (!data) return map;
       for (const item of data.persona || []) map.set(item.id, { kind: "persona", item });
-      for (const item of data.rules || []) map.set(item.id, { kind: item.related ? "public" : "rule", item });
+      for (const item of data.rules || []) if (!item.related) map.set(item.id, { kind: "rule", item });
+      for (const item of publicFacts(data)) map.set(item.id, { kind: "public", item });
       return map;
     }
 
@@ -2319,7 +2336,7 @@ window.__ModuleLoader__.load({
       const big = Boolean(props.big);
       const data = props.data;
       const persona = data.persona || [];
-      const facts = (data.rules || []).filter((r) => r.related);
+      const facts = publicFacts(data);
       const rules = (data.rules || []).filter((r) => !r.related);
       const width = Math.max(520, size.width);
       const rows = Math.max(persona.length, facts.length, rules.length, 1);
@@ -2402,7 +2419,7 @@ window.__ModuleLoader__.load({
         return h("div", { className: "dmp-scroll" },
           hot.status === "error" ? h(Notice, { tone: "error", text: T.errorPrefix + hot.error, onRetry: props.onRetry }) : h("div", { className: "dmp-loading" }, h(Spinner, null), T.hotLoading));
       }
-      const facts = data.rules.filter((r) => r.related);
+      const facts = publicFacts(data);
       const rules = data.rules.filter((r) => !r.related);
       const catalog = new Map((data.public || []).map((p) => [p.id, p]));
       const relatedOf = (id) => {
@@ -3002,7 +3019,7 @@ window.__ModuleLoader__.load({
       );
     }
 
-    module.exports = { inject: ["slots", "connection"], apply, NS, __test: { createStore, buildLinkGraph, wikiTargetsOf, MemoryPanel, HotGraph, GraphOverlay, setHost: (ctx) => { hostCtx = ctx; } } };
+    module.exports = { inject: ["slots", "connection"], apply, NS, __test: { createStore, buildLinkGraph, wikiTargetsOf, MemoryPanel, HotGraph, GraphOverlay, LinkGraph, TimelineCard, setHost: (ctx) => { hostCtx = ctx; } } };
     return module.exports;
   },
 });
