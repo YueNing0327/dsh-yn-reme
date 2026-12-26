@@ -67,6 +67,13 @@ export class SpaceRegistry {
     return [...this.#spaces.values()];
   }
 
+  panelSpaces() {
+    // Refresh generated display names even with no main session. A panel
+    // lookup must not bind sessions or change their routes.
+    this.#catalog();
+    return this.list();
+  }
+
   get(id) {
     this.#assertReady();
     const space = this.#spaces.get(id);

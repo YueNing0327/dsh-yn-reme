@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { randomBytes, webcrypto } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -9,20 +9,31 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { apply, memoryPanel } from '../index.mjs';
 
-// Reproduce the old settings-check transport, not just a hand-written invalid
-// row: the pre-workspace client accepts a syntactically valid but missing path.
-async function legacySubmission(t, directory) {
-  let plugin, card, renderer, submitted;
+test('settings-check: a host directory disappearing after render is blocked before saving', async t => {
+  const { folder, hostRows, registry } = await fixture(t);
+  const directory = folder('mistyped-project');
+  hostRows.push({ id: 'host-project', path: directory, title: '次空间' });
+  const before = await registry.overview();
+  const calls = [];
+  const rpc = {
+    async call(base, method, payload) {
+      calls.push(structuredClone({ base, method, payload }));
+      const name = method.split('/')[1];
+      assert.ok(['overview', 'validateWorkspace', 'setIndependent'].includes(name));
+      return { ok: true, value: await registry[name](payload.args.input) };
+    },
+  };
+  let plugin, card, renderer;
   vm.runInNewContext(readFileSync(new URL('../client.js', import.meta.url), 'utf8'), {
-    crypto: webcrypto, window: { __ModuleLoader__: { load(entry) { plugin = entry; } } },
+    AbortController, window: { __ModuleLoader__: { load(entry) { plugin = entry; } } },
   });
   const snapshot = { status: 'ready', value: {}, user: {}, revision: 7, writable: true };
   const scope = {
     getSnapshot: () => snapshot,
     subscribe: () => () => {},
-    async mutate(ops) { submitted = structuredClone(ops[0].value); return true; },
   };
   plugin.factory(() => React).apply({
+    get: name => name === 'connection' ? { rpc } : undefined,
     configForms: { get: () => scope, whileServed: (_, show) => show() },
     slots: {
       inject: (_, render) => render(),
@@ -30,18 +41,28 @@ async function legacySubmission(t, directory) {
     },
     effect: fn => fn(),
   });
-  act(() => { renderer = create(React.createElement(card, { view: 'page' })); });
+  await act(async () => { renderer = create(React.createElement(card, { view: 'page' })); });
   t.after(() => act(() => renderer.unmount()));
-  const button = title => renderer.root.findAllByType('button').find(b => b.children.includes(title)).props;
-  const change = (name, value) => act(() => renderer.root.findByProps({ name }).props.onChange({ target: { value } }));
-  act(() => button('新增空间').onClick());
-  change('name', '次空间');
-  assert.equal(button('保存空间设置').disabled, false);
-  change('workspaceDirs', directory);
-  await act(async () => { await button('保存空间设置').onClick(); });
-  assert.deepEqual(submitted[1].workspaceDirs, [directory]);
-  return submitted[1].workspaceDirs;
-}
+  const toggle = () => renderer.root.findByProps({ role: 'switch', 'aria-label': '次空间 独立记忆' });
+  assert.equal(toggle().props.disabled, false);
+  rmdirSync(directory);
+  await act(async () => { toggle().props.onChange(); });
+  assert.deepEqual(calls, [
+    { base: '/api', method: 'stenoWorkspaces/overview', payload: { args: { input: {} } } },
+    { base: '/api', method: 'stenoWorkspaces/validateWorkspace', payload: { args: { input: { directory } } } },
+  ]);
+  const error = renderer.root.findByProps({ role: 'alert', 'data-testid': 'steno-workspace-error' });
+  assert.match(error.children.join(''), /目录无效/);
+  assert.equal(toggle().props.checked, false);
+  const after = await registry.overview();
+  assert.equal(after.revision, before.revision);
+  assert.deepEqual(after.spaces, before.spaces);
+  assert.equal(existsSync(directory), false);
+  const refresh = renderer.root.findByProps({ className: 'steno-ws-btn' });
+  await act(async () => { refresh.props.onClick(); });
+  assert.equal(toggle().props.disabled, true, 'the missing folder is also rejected on initial validation');
+  assert.equal(calls.at(-1).method, 'stenoWorkspaces/overview');
+});
 
 async function fixture(t, intercept) {
   const root = mkdtempSync(join(tmpdir(), 'steno-lifecycle-'));
@@ -138,7 +159,6 @@ function assertError(result) {
 test('settings-check: legacy typo is quarantined; old and fresh default/B sessions stay live', async t => {
   const { root, folder, registry, primary, project, update, session, execute, calls } = await fixture(t);
   const typo = join(root, 'mistyped-project');
-  const fromUI = await legacySubmission(t, typo);
   const duplicate = await registry.validateWorkspace({ directory: project.workspaceDirs[0], spaceId: primary.id });
   assertError(duplicate);
   assert.equal(duplicate.error.code, 'DUPLICATE_WORKSPACE');
@@ -156,7 +176,8 @@ test('settings-check: legacy typo is quarantined; old and fresh default/B sessio
     successes += 2;
   }
   await check(existing);
-  const pending = update(primary, { ...project, workspaceDirs: fromUI });
+  // Deliberately bypass the new UI preflight, as a malformed loader update still can.
+  const pending = update(primary, { ...project, workspaceDirs: [typo] });
   await Promise.all([pending, check(existing), check(pair('during'))]);
   const view = await registry.overview({ sessionId: existing[1].id });
   assert.equal(view.activeSessionSpace.id, project.id);

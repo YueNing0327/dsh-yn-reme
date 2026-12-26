@@ -49,7 +49,9 @@ For example, **only in a disposable DSH installation with a separate home and de
 dsh plugin --profile desktop add ./yuening0327-dsh-steno-plugin-3.1.1.tgz
 ```
 
-Use the Steno plugin settings row to rename the default, add a space, bind existing absolute working directories, and configure automatic memory and dreams. Only a live session registered in the host can use the tools. The workspace switch takes effect for new sessions. Existing sessions stay pinned to their original library; disabling a workspace pauses its queue without moving or deleting data. A registered child workspace has its own switch; unregistered subdirectories use the longest matching root. Invalid rows do not disable healthy libraries or trigger failover.
+Open an existing workspace in DSH, then open the Steno component under Plugins. Turn on independent memory for that workspace; use its path to tell identical names apart. Rename workspaces in DSH. Automatic memory is a separate switch per library; dream status is read-only. The memory panel shows the session's library separately from the one you are browsing.
+
+Only a live session registered in the host can use the tools. The workspace switch takes effect for new sessions. Existing sessions stay pinned to their original library; disabling a workspace pauses its queue without moving or deleting data. A registered child workspace has its own switch; unregistered subdirectories use the longest matching root. Invalid rows do not disable healthy libraries or trigger failover.
 
 ## 3. Configuration
 

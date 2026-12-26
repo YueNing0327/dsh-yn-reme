@@ -358,7 +358,7 @@ export function createGatewayLogic(source, request = fetch, options = {}) {
     spaces() {
       try {
         if (!registry && !Array.isArray(router?.spaces)) throw new Error(routerError)
-        const spaces = registry ? registry.list() : router.spaces
+        const spaces = registry ? (registry.panelSpaces?.() ?? registry.list()) : router.spaces
         return {
           ok: true,
           enabled: Boolean(registry || router.enabled()),

@@ -32,6 +32,9 @@ await runCheck('identity: package.json and cordis.patch.yml use @yuening0327/dsh
   assert.equal(pkg.main, './index.mjs');
   assert.equal(pkg.exports['.'].import, './index.mjs');
   assert.equal(pkg.exports['./client'].default, './client.js');
+  // Desktop rc.5 RowDetail renders metadata.description *instead of* the
+  // summary slot. Keep the description in the README until these can coexist.
+  assert.ok(!pkg.description, 'a static package description masks the live workspace summary');
   assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml');
   assert.equal(pkg.repository.url, 'git+https://github.com/YueNing0327/dsh-yn-steno.git');
   assert.equal(pkg.repository.directory, 'integrations/dsh');

@@ -1,7 +1,6 @@
 {
   "name": "@yuening0327/dsh-steno-plugin",
   "version": "3.1.1",
-  "description": "Steno v3 for DeepSeek Harness: independent memory spaces, six memory tools, automatic memory and a read-only browser.",
   "type": "module",
   "main": "./index.mjs",
   "exports": {
