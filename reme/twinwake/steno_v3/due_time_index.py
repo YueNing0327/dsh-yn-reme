@@ -14,6 +14,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time as dt_time, timedelta, timezone
+from functools import lru_cache
 from typing import Any
 
 
@@ -691,6 +692,173 @@ class DueEntry:
     confidence: float = 0.8
 
 
+@dataclass(frozen=True, slots=True)
+class _Invalidation:
+    status: str
+    epoch: float
+    tokens: frozenset[str]
+    dates: frozenset[str]
+
+
+@dataclass(frozen=True)
+class _Candidate:
+    """Immutable syntax only. ID, version and status are assigned on authorized replay."""
+
+    due_ts_epoch: float
+    granularity: str
+    action_summary: str
+    rec_ts_epoch: float
+    due_date_iso: str
+    due_iso: str
+    topic_tokens: tuple[str, ...]
+    confidence: float
+
+
+class DueRowParser:
+    """Store-local memo of single-row syntax; never stores visible IDs or applies changes."""
+
+    def __init__(self) -> None:
+        # ISO strings (not datetime equality) distinguish equal instants on different local days.
+        self._memo = lru_cache(maxsize=16384)(self._parse)
+
+    def prepare(
+        self, rec: Mapping[str, Any],
+    ) -> tuple[_Invalidation | None, _Candidate | None, tuple[str, ...]]:
+        """Prepare a row without consulting other rows, the request clock, or permissions."""
+        user = str(rec.get("user") or rec.get("user_text") or "").strip()
+        primary = user or str(rec.get("text") or rec.get("raw_text") or "").strip()
+        assistant = str(rec.get("assistant") or rec.get("assistant_text") or "").strip()
+        raw_time = rec.get("timestamp") or rec.get("time")
+        op = str(rec.get("five4_op") or "").strip().lower()
+        targets = rec.get("supersedes_ids") or rec.get("supersedes") or ()
+        explicit = (targets,) if isinstance(targets, str) else tuple(targets)
+        if target := str(rec.get("five4_target") or "").strip():
+            explicit += (target,)
+        # Which records are affected is determined on replay, not stored in the memo.
+        parse = self._memo if isinstance(raw_time, str) else self._parse
+        change, candidate = parse(primary, assistant, raw_time, bool(rec.get("date_only")), op, bool(explicit))
+        return change, candidate, explicit
+
+    @staticmethod
+    def _parse(
+        primary_txt: str, asst_txt: str, raw_time: Any, date_only: bool, op: str, has_targets: bool,
+    ) -> tuple[_Invalidation | None, _Candidate | None]:
+        if not primary_txt and not asst_txt:
+            return None, None
+        rec_dt = _parse_iso_dt(raw_time)
+        if rec_dt is None or not 1 < rec_dt.year < 9998:
+            return None, None
+        date_only = date_only or (isinstance(raw_time, str) and len(raw_time.strip()) == 10)
+        is_cancel = op in ("cancel", "delete", "retract", "done", "complete") or bool(
+            _CANCEL_CUE_RE.search(primary_txt)
+        )
+        is_resched = op in ("reschedule", "update", "replace") or bool(_RESCHEDULE_CUE_RE.search(primary_txt))
+        change = None
+        if is_cancel or is_resched or has_targets:
+            # Full-text dates only affect invalidation. Commitment dates are sentence-local.
+            change = _Invalidation(
+                "cancelled" if is_cancel else "superseded",
+                rec_dt.timestamp(),
+                frozenset(_extract_content_tokens(primary_txt)),
+                frozenset(d.isoformat() for d in _resolve_dates_extended(primary_txt, rec_dt)),
+            )
+            if is_cancel and not is_resched:
+                return change, None
+
+        # Extract at most 1 highest-confidence DueEntry across sentences
+        best_entry: _Candidate | None = None
+        sources: list[tuple[str, str]] = []
+        if primary_txt:
+            sources.append(("user", primary_txt))
+        if asst_txt:
+            sources.append(("assistant", asst_txt))
+
+        for role, full_txt in sources:
+            if best_entry is not None and best_entry.confidence >= 0.90:
+                break
+            sents = [s.strip() for s in _SENT_SPLIT_RE.split(full_txt) if s.strip()]
+            for s in sents:
+                # Assistant turns only count if explicitly confirming a commitment/reminder.
+                if role == "assistant" and not re.search(r"(?:答应|提醒你|记下来|帮你记|备忘|noted|remind\s+you)", s, re.I):
+                    continue
+                strict_cue = bool(_STRICT_SCHED_RE.search(s))
+                rescheduled = bool(_RESCHEDULE_CUE_RE.search(s))
+                has_strict = strict_cue or rescheduled
+                has_spec_date = bool(_SPECIFIC_CAL_DATE_RE.search(s))
+                # A day-only source cannot enter the intraday branch; reject impossible dates early.
+                if date_only and not (has_strict or has_spec_date):
+                    continue
+                if _CANCEL_CUE_RE.search(s) and not rescheduled:
+                    continue
+                if _PURE_DATE_PAST_RECAP_RE.search(s):
+                    continue
+                # Skip pure hypothetical wishes without reminder commitment
+                if _is_hypothetical_text(s) and not re.search(r"(?:提醒|remind)", s, re.I):
+                    continue
+                # Skip bare factual questions with no commitment cue
+                if (s.endswith("?") or s.endswith("？")) and not strict_cue:
+                    continue
+
+                # 1. Try intraday minute-level due time first
+                intraday_dt = None if date_only else _resolve_intraday_due(s, rec_dt)
+                if intraday_dt is not None:
+                    delta_h = (intraday_dt - rec_dt).total_seconds() / 3600.0
+                    # Intraday granularity if within 18 hours (covers same-day + overnight countdowns)
+                    if 0.08 <= delta_h <= 18.0:
+                        if _PROSPECTIVE_COMMITMENT_RE.search(s) or re.search(
+                            r"\b(?:exactly|unlocks?|opens?|appears?|ready|protocol|countdown|timer|pact)\b", s, re.I
+                        ):
+                            toks = tuple(_extract_content_tokens(s)[:12])
+                            cand_e = _Candidate(
+                                due_ts_epoch=intraday_dt.timestamp(),
+                                granularity="minute",
+                                action_summary=s[:80],
+                                rec_ts_epoch=rec_dt.timestamp(),
+                                due_date_iso=intraday_dt.date().isoformat(),
+                                due_iso=intraday_dt.strftime("%Y-%m-%dT%H:%M"),
+                                topic_tokens=toks,
+                                confidence=0.96,
+                            )
+                            if best_entry is None or cand_e.confidence > best_entry.confidence:
+                                best_entry = cand_e
+                            break
+
+                # 2. Try date-level commitment (up to 400 days ahead)
+                if _TENTATIVE_HEDGE_RE.search(s) and not strict_cue:
+                    continue
+                # Casual "明天/周末" without a specific date requires a strict scheduling cue.
+                if not has_strict and (not has_spec_date or not _PROSPECTIVE_COMMITMENT_RE.search(s)):
+                    continue
+                cand_dates = _resolve_dates_extended(s, rec_dt)
+                if cand_dates:
+                    min_delta = 1 if has_strict else 2
+                    future_dates = [
+                        d for d in cand_dates
+                        if rec_dt.date() + timedelta(days=min_delta) <= d <= rec_dt.date() + timedelta(days=400)
+                    ]
+                    if not future_dates:
+                        continue
+                    target_d = future_dates[-1] if rescheduled else future_dates[0]
+                    day_dt = datetime.combine(target_d, dt_time(0, 0), tzinfo=rec_dt.tzinfo or timezone.utc)
+                    toks = tuple(_extract_content_tokens(s)[:12])
+                    conf = 0.92 if (has_strict and has_spec_date) else (0.85 if has_strict else 0.78)
+                    if role == "assistant":
+                        conf -= 0.10
+                    cand_e = _Candidate(
+                        due_ts_epoch=day_dt.timestamp(),
+                        granularity="day",
+                        action_summary=s[:80],
+                        rec_ts_epoch=rec_dt.timestamp(),
+                        due_date_iso=target_d.isoformat(),
+                        due_iso=target_d.isoformat(),
+                        topic_tokens=toks,
+                        confidence=conf,
+                    )
+                    if best_entry is None or cand_e.confidence > best_entry.confidence:
+                        best_entry = cand_e
+        return change, best_entry
+
+
 class DueTimeIndex:
     """Index day-level and intraday reminders in a single visible snapshot.
 
@@ -733,12 +901,8 @@ class DueTimeIndex:
 
     def _invalidate_matching(
         self,
-        *,
-        text: str,
-        rec_dt: datetime,
-        new_status: str,
-        explicit_targets: Sequence[str] = (),
-        mentioned_dates: Sequence[date] = (),
+        change: _Invalidation,
+        explicit_targets: Sequence[str],
     ) -> int:
         """Synchronously invalidate prior active DueEntry items superseded/cancelled by a new record."""
         max_prev_ver = 0
@@ -746,195 +910,60 @@ class DueTimeIndex:
         for tgt in explicit_targets:
             e = self._entries_by_rid.get(tgt)
             if e is not None and e.status == "active":
-                e.status = new_status
+                e.status = change.status
                 max_prev_ver = max(max_prev_ver, e.version)
                 self._sorted_dirty = True
 
         # 2. Implicit topic/date match via inverted lookup
-        toks = set(_extract_content_tokens(text))
+        toks = change.tokens
         cand_rids: set[str] = set()
         for t in toks:
             cand_rids.update(self._topic_to_rids.get(t, ()))
-        for d in mentioned_dates:
-            cand_rids.update(self._date_to_rids.get(d.isoformat(), ()))
+        for d in change.dates:
+            cand_rids.update(self._date_to_rids.get(d, ()))
 
-        date_isos = {d.isoformat() for d in mentioned_dates}
-        now_ep = rec_dt.timestamp()
         for rid in cand_rids:
             e = self._entries_by_rid.get(rid)
             if e is None or e.status != "active":
                 continue
             # Ignore expired commitments when resolving implicit references.
-            if e.due_ts_epoch < now_ep - 86400.0:
+            if e.due_ts_epoch < change.epoch - 86400.0:
                 continue
             overlap = toks & set(e.topic_tokens)
-            date_match = e.due_date_iso in date_isos
+            date_match = e.due_date_iso in change.dates
             if len(overlap) >= 2 or (date_match and len(overlap) >= 1):
-                e.status = new_status
+                e.status = change.status
                 max_prev_ver = max(max_prev_ver, e.version)
                 self._sorted_dirty = True
         return max_prev_ver
 
-    def ingest_record(self, rec: Mapping[str, Any]) -> DueEntry | None:
-        """Inspect one primary record; sync-invalidate old entries if cancel/reschedule, and add <=1 DueEntry."""
+    def ingest_record(self, rec: Mapping[str, Any], *, parser: DueRowParser | None = None) -> DueEntry | None:
+        """Replay one visible row. Only this snapshot owns mutable versions, matches and status."""
         rid = str(rec.get("id") or rec.get("record_id") or "")
         if not rid or rec.get("revoked") or rec.get("_REVOKED") or rec.get("authorized") is False:
             return None
-        user_txt = str(rec.get("user") or rec.get("user_text") or "").strip()
-        asst_txt = str(rec.get("assistant") or rec.get("assistant_text") or "").strip()
-        raw_txt = str(rec.get("text") or rec.get("raw_text") or "").strip()
-        primary_txt = user_txt or raw_txt
-        if not primary_txt and not asst_txt:
+        change, candidate, targets = (parser or DueRowParser()).prepare(rec)
+        prev_ver = self._invalidate_matching(change, targets) if change is not None else 0
+
+        if candidate is None:
             return None
+        entry = DueEntry(**vars(candidate), record_id=rid, version=prev_ver + 1, status="active")
+        self._entries_by_rid[rid] = entry
+        for t in entry.topic_tokens:
+            self._topic_to_rids[t].add(rid)
+        self._date_to_rids[entry.due_date_iso].add(rid)
+        self._sorted_dirty = True
+        return entry
 
-        raw_time = rec.get("timestamp") or rec.get("time")
-        rec_dt = _parse_iso_dt(raw_time)
-        # A day-only diary entry has no reliable clock for relative reminders.
-        date_only = bool(rec.get("date_only")) or (
-            isinstance(raw_time, str) and len(raw_time.strip()) == 10
-        )
-        if rec_dt is None or not 1 < rec_dt.year < 9998:
-            return None
-
-        op = str(rec.get("five4_op") or "").strip().lower()
-        targets = rec.get("supersedes_ids") or rec.get("supersedes") or ()
-        explicit_targets = [targets] if isinstance(targets, str) else list(targets)
-        f4_tgt = str(rec.get("five4_target") or "").strip()
-        if f4_tgt:
-            explicit_targets.append(f4_tgt)
-
-        is_cancel = op in ("cancel", "delete", "retract", "done", "complete") or bool(
-            _CANCEL_CUE_RE.search(primary_txt)
-        )
-        is_resched = op in ("reschedule", "update", "replace") or bool(_RESCHEDULE_CUE_RE.search(primary_txt))
-        all_dates = _resolve_dates_extended(primary_txt, rec_dt)
-
-        prev_ver = 0
-        if is_cancel or is_resched or explicit_targets:
-            new_st = "cancelled" if is_cancel else "superseded"
-            prev_ver = self._invalidate_matching(
-                text=primary_txt,
-                rec_dt=rec_dt,
-                new_status=new_st,
-                explicit_targets=explicit_targets,
-                mentioned_dates=all_dates,
-            )
-            if is_cancel and not is_resched:
-                return None
-
-        # Extract at most 1 highest-confidence DueEntry across sentences
-        best_entry: DueEntry | None = None
-        sources: list[tuple[str, str]] = []
-        if primary_txt:
-            sources.append(("user", primary_txt))
-        if asst_txt:
-            sources.append(("assistant", asst_txt))
-
-        for role, full_txt in sources:
-            if best_entry is not None and best_entry.confidence >= 0.90:
-                break
-            sents = [s.strip() for s in _SENT_SPLIT_RE.split(full_txt) if s.strip()]
-            for s in sents:
-                if _CANCEL_CUE_RE.search(s) and not _RESCHEDULE_CUE_RE.search(s):
-                    continue
-                if _PURE_DATE_PAST_RECAP_RE.search(s):
-                    continue
-                # Skip pure hypothetical wishes without reminder commitment
-                if _is_hypothetical_text(s) and not re.search(r"(?:提醒|remind)", s, re.I):
-                    continue
-                # Assistant turns only accepted if explicitly confirming a commitment/reminder
-                if role == "assistant" and not re.search(r"(?:答应|提醒你|记下来|帮你记|备忘|noted|remind\s+you)", s, re.I):
-                    continue
-                # Skip bare factual questions with no commitment cue
-                if (s.endswith("?") or s.endswith("？")) and not _STRICT_SCHED_RE.search(s):
-                    continue
-
-                # 1. Try intraday minute-level due time first
-                intraday_dt = None if date_only else _resolve_intraday_due(s, rec_dt)
-                if intraday_dt is not None:
-                    delta_h = (intraday_dt - rec_dt).total_seconds() / 3600.0
-                    # Intraday granularity if within 18 hours (covers same-day + overnight countdowns)
-                    if 0.08 <= delta_h <= 18.0:
-                        if _PROSPECTIVE_COMMITMENT_RE.search(s) or re.search(
-                            r"\b(?:exactly|unlocks?|opens?|appears?|ready|protocol|countdown|timer|pact)\b", s, re.I
-                        ):
-                            toks = tuple(_extract_content_tokens(s)[:12])
-                            cand_e = DueEntry(
-                                due_ts_epoch=intraday_dt.timestamp(),
-                                granularity="minute",
-                                record_id=rid,
-                                version=prev_ver + 1,
-                                action_summary=s[:80],
-                                status="active",
-                                rec_ts_epoch=rec_dt.timestamp(),
-                                due_date_iso=intraday_dt.date().isoformat(),
-                                due_iso=intraday_dt.strftime("%Y-%m-%dT%H:%M"),
-                                topic_tokens=toks,
-                                confidence=0.96,
-                            )
-                            if best_entry is None or cand_e.confidence > best_entry.confidence:
-                                best_entry = cand_e
-                            break
-
-                # 2. Try date-level commitment (up to 400 days ahead)
-                if _TENTATIVE_HEDGE_RE.search(s) and not _STRICT_SCHED_RE.search(s):
-                    continue
-                has_spec_date = bool(_SPECIFIC_CAL_DATE_RE.search(s))
-                has_strict = bool(_STRICT_SCHED_RE.search(s) or _RESCHEDULE_CUE_RE.search(s))
-                has_broad = bool(_PROSPECTIVE_COMMITMENT_RE.search(s))
-                # Casual "明天/周末" without a specific date requires a strict scheduling cue.
-                if not has_spec_date and not has_strict:
-                    continue
-                if has_spec_date and not (has_strict or has_broad):
-                    continue
-                cand_dates = _resolve_dates_extended(s, rec_dt)
-                if cand_dates:
-                    min_delta = 1 if has_strict else 2
-                    future_dates = [
-                        d for d in cand_dates
-                        if rec_dt.date() + timedelta(days=min_delta) <= d <= rec_dt.date() + timedelta(days=400)
-                    ]
-                    if not future_dates:
-                        continue
-                    target_d = future_dates[-1] if _RESCHEDULE_CUE_RE.search(s) else future_dates[0]
-                    day_dt = datetime.combine(target_d, dt_time(0, 0), tzinfo=rec_dt.tzinfo or timezone.utc)
-                    toks = tuple(_extract_content_tokens(s)[:12])
-                    conf = 0.92 if (has_strict and has_spec_date) else (0.85 if has_strict else 0.78)
-                    if role == "assistant":
-                        conf -= 0.10
-                    cand_e = DueEntry(
-                        due_ts_epoch=day_dt.timestamp(),
-                        granularity="day",
-                        record_id=rid,
-                        version=prev_ver + 1,
-                        action_summary=s[:80],
-                        status="active",
-                        rec_ts_epoch=rec_dt.timestamp(),
-                        due_date_iso=target_d.isoformat(),
-                        due_iso=target_d.isoformat(),
-                        topic_tokens=toks,
-                        confidence=conf,
-                    )
-                    if best_entry is None or cand_e.confidence > best_entry.confidence:
-                        best_entry = cand_e
-
-        if best_entry is not None:
-            # Enforce strictly <= 1 entry per record_id
-            self._entries_by_rid[rid] = best_entry
-            for t in best_entry.topic_tokens:
-                self._topic_to_rids[t].add(rid)
-            self._date_to_rids[best_entry.due_date_iso].add(rid)
-            self._sorted_dirty = True
-        return best_entry
-
-    def ingest_records(self, records: Sequence[Mapping[str, Any]]) -> None:
+    def ingest_records(self, records: Sequence[Mapping[str, Any]], *, parser: DueRowParser | None = None) -> None:
         """Ingest one already-authorized prefix, in chronological order."""
         ordered = sorted(
             records,
             key=lambda r: (str(r.get("timestamp") or r.get("time") or ""), int(r.get("turn") or r.get("tid") or 0)),
         )
+        parser = parser or DueRowParser()
         for rec in ordered:
-            self.ingest_record(rec)
+            self.ingest_record(rec, parser=parser)
         self._rebuild_sorted_arrays()
 
     def query(
