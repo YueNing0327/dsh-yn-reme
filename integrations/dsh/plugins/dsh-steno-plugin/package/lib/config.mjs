@@ -14,7 +14,7 @@ export const DEFAULT_LOAD_MAX_CHARS = 65536;
 export const DEFAULT_FIND_MAX_FILES = 50;
 export const DEFAULT_FIND_MAX_MATCHES = 20;
 export const DEFAULT_FIND_MAX_MATCHES_PER_FILE = 5;
-export const DEFAULT_REQUEST_TIMEOUT_MS = 30000;
+export const DEFAULT_REQUEST_TIMEOUT_MS = 90000;
 
 export function validEndpoint(endpoint) {
   if (typeof endpoint !== 'string' || !endpoint.trim()) return false;
@@ -32,7 +32,7 @@ export function normalizeEndpoint(endpoint) {
   return String(endpoint || '').trim().replace(/\/+$/, '');
 }
 
-function unwrapVolatile(options = {}) {
+export function unwrapVolatile(options = {}) {
   const out = {};
   for (const [key, value] of Object.entries(options || {})) {
     if (value !== null && typeof value === 'object' && typeof value.get === 'function') {
@@ -193,7 +193,7 @@ export function resolveConfig(rawOptions = {}, env = process.env, runtime = {}) 
     enableQueryGuide: readBoolOption(options.enableQueryGuide, env.STENO_ENABLE_QUERY_GUIDE, false),
     queryGuideOrder: readIntOption(options.queryGuideOrder, 0, 100000, DEFAULT_QUERY_GUIDE_ORDER),
     customQueryGuide: readStringOption(options.customQueryGuide, env.STENO_CUSTOM_QUERY_GUIDE, ''),
-    rootAgentsOnly: readBoolOption(options.rootAgentsOnly, env.STENO_ROOT_AGENTS_ONLY, false),
+    rootAgentsOnly: readBoolOption(options.rootAgentsOnly, env.STENO_ROOT_AGENTS_ONLY, true),
   };
 }
 

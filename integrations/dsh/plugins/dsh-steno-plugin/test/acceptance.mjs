@@ -241,7 +241,8 @@ await runCase('prefix-redline: all 6 tools use steno_ prefix and zero reme_ tool
   const files = walkFiles(PACKAGE_DIR);
   for (const file of files) {
     const content = readFileSync(file, 'utf8');
-    assert.equal(/\breme_[a-z0-9_]+\b/i.test(content), false, `Found forbidden reme_ tool identifier in ${file}`);
+    // Backend environment names and wheel filenames are not tool registrations.
+    assert.doesNotMatch(content, /(?:name\s*:|TOOL_\w+\s*=)\s*['"`]reme_\w+/i, file);
   }
 
   const tempBase = mkdtempSync(join(tmpdir(), 'steno-v31-prefix-'));
