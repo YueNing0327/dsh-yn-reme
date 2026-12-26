@@ -243,6 +243,7 @@ def evidence_map_to_records(
         if not isinstance(meta, dict) and not isinstance(meta, Mapping):
             meta = {}
 
+        path = str(source.get("path") or getattr(chunk, "path", ""))
         first_time = getattr(ev, "first_time", None)
         last_time = getattr(ev, "last_time", None)
         ts = source.get("time")
@@ -271,6 +272,9 @@ def evidence_map_to_records(
             "is_neighbor": str(eid) in nbr_set,
             "is_recent": str(eid) in rec_set,
         }
+        # Unsigned notes are usable as evidence but are not attributed user quotes.
+        if path.lower().endswith(".md") and all(isinstance(u, Mapping) and u.get("speaker") is None for u in utts):
+            extra["_note_body"] = True
         if source.get("time") is None and first_time != last_time:
             # Unknown lines cannot inherit a neighbouring utterance's timestamp.
             extra["_uncertain_timestamp"] = True
@@ -296,7 +300,7 @@ def evidence_map_to_records(
 
         rec: dict[str, Any] = {
             "id": str(source.get("source_id") or eid),
-            "path": str(source.get("path") or (getattr(chunk, "path", "") if chunk is not None else "")),
+            "path": path,
             "start_line": int(source.get("start_line") or (getattr(chunk, "start_line", 0) if chunk is not None else 0)),
             "end_line": int(source.get("end_line") or (getattr(chunk, "end_line", 0) if chunk is not None else 0)),
             "session": source.get("session") or meta.get("session"),

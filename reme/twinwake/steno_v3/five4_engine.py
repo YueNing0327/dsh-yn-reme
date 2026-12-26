@@ -182,7 +182,7 @@ def is_distress_or_venting(question: str) -> bool:
 
 
 def match_user_interaction_rule(rec: AuthorizedRecord, question: str) -> bool:
-    u = rec.user_text or ""
+    u = rec.user_text or (rec.raw_text if rec.extra.get("_note_body") else "")
     q = (question or "").strip()
     if not u or not q or len(q) > 45:
         return False

@@ -87,7 +87,7 @@ def _format_item_block(item: EvidenceItem, text_overrides: Mapping[str, str]) ->
             parts.append(f"{tag} {item.assistant_text}")
         if parts:
             return "\n".join(parts)
-        tag = f"[{ts}{st_suffix}]" if ts else f"[{item.item_id}]"
+        tag = f"[{ts or item.item_id}{st_suffix}]"
         # Raw daily notes have no speaker. Keep their date hint with the same
         # authorized span, without presenting the note as a user quote.
         clue = f"{item.date_clue_text} " if item.date_clue_text else ""
@@ -105,7 +105,7 @@ def _format_item_block(item: EvidenceItem, text_overrides: Mapping[str, str]) ->
         meta_parts.append(_STATUS_LABELS[st_tag])
     header = f"[{' | '.join(meta_parts)}]" if meta_parts else f"[{item.item_id}]"
     body = text_overrides.get(item.item_id, item.text)
-    if item.channel.value == "verbatim" and not body.startswith("用户："):
+    if item.channel.value == "verbatim" and item.user_text and not body.startswith("用户："):
         body = f"用户：{body}"
     return f"{header}\n{body}"
 
@@ -159,7 +159,7 @@ def render_draft(
     if verbatim_all:
         sections.append(
             (
-                "【相关用户原话】",
+                "【相关用户原话】" if all(it.user_text for it in verbatim_all) else "【相关原文】",
                 [(it, _format_item_block(it, text_overrides)) for it in verbatim_all],
             )
         )
@@ -191,8 +191,8 @@ def render_draft(
         clines = []
         for a, b in contradiction_pairs:
             clines.append(
-                f"- EARLIER ({(a.timestamp or '')[:10]} | Turn #{a.turn}): \"{(a.user_text or '').strip()[:130]}\"\n"
-                f"- LATER   ({(b.timestamp or '')[:10]} | Turn #{b.turn}): \"{(b.user_text or '').strip()[:130]}\""
+                f"- EARLIER ({(a.timestamp or '')[:10]} | Turn #{a.turn}): \"{_claim_text(a)[:130]}\"\n"
+                f"- LATER   ({(b.timestamp or '')[:10]} | Turn #{b.turn}): \"{_claim_text(b)[:130]}\""
             )
         sections.append(
             (
@@ -303,6 +303,11 @@ def _is_salient_cr_token(tok: str) -> bool:
     return len(tok) == 2 and any("\u4e00" <= ch <= "\u9fff" for ch in tok)
 
 
+def _claim_text(item: EvidenceItem) -> str:
+    """Only explicit user speech or the literal body of an unattributed Markdown note."""
+    return (item.user_text or (item.text if item.metadata.get("_note_body") else "")).strip()
+
+
 def _detect_self_contradictions(items: Sequence[EvidenceItem], query: str) -> list[tuple[EvidenceItem, EvidenceItem]]:
     if not _POLAR_VERIFY_Q_RE.search(query or ""):
         return []
@@ -313,7 +318,7 @@ def _detect_self_contradictions(items: Sequence[EvidenceItem], query: str) -> li
         return []
     neg_items, pos_items = [], []
     for it in items:
-        ut = (it.user_text or "").strip()
+        ut = _claim_text(it)
         if not ut:
             continue
         toks = {t for t in bilingual_tokens(ut) if _is_salient_cr_token(t)}

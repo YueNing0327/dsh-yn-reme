@@ -437,7 +437,11 @@ def build_dialogue_channel(
                 allow_assistant_compress=bool(rec.assistant_text),
                 is_daily_index=rec.is_daily_index,
                 date_clue_text=rec.extra["date_clue_text"] if due_hit else "",
-                metadata={"two_hop_bonus": two_hop_bonus.get(idx, 0.0), "status_tag": st_tag},
+                metadata={
+                    "two_hop_bonus": two_hop_bonus.get(idx, 0.0),
+                    "status_tag": st_tag,
+                    "_note_body": rec.extra.get("_note_body", False),
+                },
             )
         )
 
@@ -480,7 +484,8 @@ def build_verbatim_channel(
 
     items: list[EvidenceItem] = []
     for rec, sc in zip(all_records, bm25_all):
-        if not (rec.user_text or rec.assistant_text):
+        note_text = rec.raw_text if rec.extra.get("_note_body") else ""
+        if not (rec.user_text or rec.assistant_text or note_text):
             continue
         st = (status_map or {}).get(rec.record_id)
         sup_ids = tuple(dict.fromkeys((*rec.supersedes_ids, *((supersedes_map or {}).get(rec.record_id, ())))))
@@ -493,7 +498,7 @@ def build_verbatim_channel(
             suppress_due_for_empathy=suppress_due,
         )
         rule_hit = match_user_interaction_rule(rec, view.query or "")
-        date_hit = bool(q_dates and any(d in (rec.user_text or "") or (rec.timestamp and d in rec.timestamp) for d in q_dates))
+        date_hit = any(d in (rec.user_text or note_text) or d in (rec.timestamp or "") for d in q_dates)
         is_update = bool(sup_ids or has_five4 or rec.record_id in head_targets)
 
         # Precision-only gate: Ch2 Verbatim fires ONLY on verified Five4/update/head-resolution,
@@ -516,7 +521,7 @@ def build_verbatim_channel(
 
         group_id = f"f4grp:{rec.record_id}" if (date_clue or anchors) else None
         vid = f"v54:{rec.record_id}"
-        vtext = rec.user_text if rec.user_text else f"助手：{rec.assistant_text}"
+        vtext = rec.user_text or note_text or f"助手：{rec.assistant_text}"
         items.append(
             EvidenceItem(
                 item_id=vid,
