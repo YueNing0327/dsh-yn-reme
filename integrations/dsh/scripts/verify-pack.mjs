@@ -61,7 +61,7 @@ try {
 
   const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
   assert.equal(pkg.name, '@yuening0327/dsh-steno-plugin');
-  assert.equal(pkg.version, '3.1.0');
+  assert.equal(pkg.version, '3.1.1');
   assert.equal(pkg.repository.url, 'git+https://github.com/YueNing0327/dsh-yn-steno.git');
 
   const tarballPath = path.join(destDir, packed.filename);

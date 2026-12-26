@@ -2,13 +2,19 @@
 
 [中文说明](./README_ZH.md)
 
-**Steno v3** (`@yuening0327/dsh-steno-plugin` v3.1.0) is an independent, local-first long-term memory suite for **DeepSeek Harness (DSH)**, developed in [YueNing0327/dsh-yn-steno](https://github.com/YueNing0327/dsh-yn-steno) on top of [AgentScope ReMe](https://github.com/agentscope-ai/ReMe).
+**Steno v3** (`@yuening0327/dsh-steno-plugin` v3.1.1) is an independent, local-first long-term memory suite for **DeepSeek Harness (DSH)**, developed in [YueNing0327/dsh-yn-steno](https://github.com/YueNing0327/dsh-yn-steno) on top of [AgentScope ReMe](https://github.com/agentscope-ai/ReMe).
 
 A single installation from `integrations/dsh` (source checkout or prebuilt `.tgz` release tarball) delivers:
 - **6 unified `steno_*` agent tools**: `steno_search`, `steno_find`, `steno_list`, `steno_load`, `steno_write` (atomic create-only), and `steno_hot`.
 - **Hot-layer system prompt attachment** (`order: 10300`, `interpolate: false`, `WeakMap` session snapshot, `lastGood` fallback).
 - **Merged read-only 5-space memory sidebar panel** (`remePanel/*` RPC gateway with strict read-only boundary — zero write, `auto_memory`, or `auto_dream` triggers from the panel).
 - **Zero-env out-of-the-box auto-discovery** and deterministic first-run bootstrap scripts (`scripts/bootstrap.ps1` and `scripts/bootstrap.sh`).
+
+### 3.1.1 source changes
+
+- On the primary `steno_search` query, Steno prioritizes up to three visible, dated records that are due or conflict with a date in the question. These are candidates, not guaranteed answers. No background alarm or notification is created. Set `STENO_DUE_INDEX_ENABLED=0` in the backend environment and restart to restore the previous search behavior. Dated daily notes such as `daily/YYYY-MM-DD.md` use the local calendar day; future daily files are excluded. Undated notes remain searchable without inventing a due date.
+- Warm searches reuse indexes and tokenization work. Packing checks rendered token costs while retaining the 4,500-token hard limit and revocation checks.
+- To upgrade an existing installation, stop its workspace backend before running the new bundle's bootstrap script. This refreshes the bundled Python code even when its upstream version is unchanged. Replacing the frontend alone does not upgrade a running backend. The 3.1.0 download examples below refer to the earlier release.
 
 ---
 
@@ -66,6 +72,12 @@ Download `yuening0327-dsh-steno-plugin-3.1.0.tgz` from [GitHub Releases](https:/
 
 ```bash
 dsh plugin --profile desktop add ./yuening0327-dsh-steno-plugin-3.1.0.tgz
+```
+
+If you built the current source bundle locally, install it from its output directory:
+
+```sh
+dsh plugin --profile desktop add ./yuening0327-dsh-steno-plugin-3.1.1.tgz
 ```
 
 The package declares `cordis.patch.yml` via `package.json#dsh.bundle.patch` (mounting `@yuening0327/dsh-steno-plugin` in an isolated `stenoMemory` scope) and exposes its web sidebar via `package.json#dsh.client` (`./client.js`).

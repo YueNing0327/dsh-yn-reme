@@ -21,6 +21,7 @@ from .contracts import (
     RenderReceipt,
     StageTrace,
 )
+from .due_runtime import DueRequest
 from .five4_engine import build_links_and_status
 from .l0_auth import build_authorized_view
 from .l1_channels import (
@@ -247,7 +248,8 @@ def _empty_render_receipt(
 class StenoV3Pipeline:
     """Stateless, thread-safe Steno v3 memory read pipeline."""
 
-    def __init__(self, profile: PipelineProfile | None = None) -> None:
+    def __init__(self, profile: PipelineProfile | None = None, *, due_request: DueRequest | None = None) -> None:
+        self.due_request = due_request
         self.profile = profile or PipelineProfile()
 
     def run_view(
@@ -273,6 +275,9 @@ class StenoV3Pipeline:
                 for r in view.records
             ]
         supersedes_map, head_map, status_map = build_links_and_status(view.records)
+
+        if self.due_request is not None:
+            view, external_rank_scores = self.due_request.apply(view, view.query, external_rank_scores, status_map)
 
         # L1: Four orthogonal channels consuming only L0 AuthorizedView
         # Track A3: Optional Missing-Only bilingual temporal/sub-event score enhancement
@@ -491,6 +496,8 @@ class StenoV3Pipeline:
                 else None
             )
 
+            if idx == active_indices[0] and self.due_request is not None:
+                sub_view, ext_map_i = self.due_request.apply(sub_view, q_i, ext_map_i, status_map)
             bm25_i = _bm25f_scores(q_i, view.records)
             if vec_map_i is not None:
                 vec_i = [float(vec_map_i.get(r.record_id, 0.0)) for r in view.records]

@@ -15,7 +15,7 @@ import {
 import { resolveDefineTool } from './lib/host.mjs';
 
 export const name = 'steno-memory';
-export const PLUGIN_VERSION = '3.1.0';
+export const PLUGIN_VERSION = '3.1.1';
 export const inject = {
   tools: { required: true },
   systemPrompt: { required: false },

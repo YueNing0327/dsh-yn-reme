@@ -412,7 +412,9 @@ def build_dialogue_channel(
             continue
 
         sup_ids = tuple(dict.fromkeys((*rec.supersedes_ids, *((supersedes_map or {}).get(rec.record_id, ())))))
-        if final_scores[idx] <= 0.0 and not sup_ids:
+        # A due note may have no lexical overlap with the current message.
+        due_hit = rec.extra.get("_due_hit")
+        if final_scores[idx] <= 0.0 and not sup_ids and not due_hit:
             continue
 
         st_tag = (status_map or {}).get(rec.record_id)
@@ -434,6 +436,7 @@ def build_dialogue_channel(
                 embedding=rec.embedding,
                 allow_assistant_compress=bool(rec.assistant_text),
                 is_daily_index=rec.is_daily_index,
+                date_clue_text=rec.extra["date_clue_text"] if due_hit else "",
                 metadata={"two_hop_bonus": two_hop_bonus.get(idx, 0.0), "status_tag": st_tag},
             )
         )

@@ -1,6 +1,6 @@
 {
   "name": "@yuening0327/dsh-steno-plugin",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "description": "Steno v3 long-term memory suite for DeepSeek Harness — unified steno_ 6-tool recall/content/write/hot-layer engine and read-only 5-space memory sidebar panel.",
   "type": "module",
   "main": "./index.mjs",

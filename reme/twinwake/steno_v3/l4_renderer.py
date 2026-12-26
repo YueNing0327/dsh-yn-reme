@@ -88,7 +88,10 @@ def _format_item_block(item: EvidenceItem, text_overrides: Mapping[str, str]) ->
         if parts:
             return "\n".join(parts)
         tag = f"[{ts}{st_suffix}]" if ts else f"[{item.item_id}]"
-        return f"{tag} {item.text}"
+        # Raw daily notes have no speaker. Keep their date hint with the same
+        # authorized span, without presenting the note as a user quote.
+        clue = f"{item.date_clue_text} " if item.date_clue_text else ""
+        return f"{tag} {clue}{item.text}"
 
     meta_parts: list[str] = []
     if ts:

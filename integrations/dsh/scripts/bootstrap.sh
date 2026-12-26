@@ -96,10 +96,16 @@ if [[ "$SKIP_PYTHON_INSTALL" -eq 0 ]]; then
     "$PY_BIN" -m venv "$VENV_DIR"
   fi
   if [[ -n "$BUNDLED_WHEEL" ]]; then
+    refresh_bundle=0
+    if [[ -x "$VENV_DIR/bin/reme" ]]; then refresh_bundle=1; fi
     if [[ -n "$EXTRAS" ]]; then
       "$VENV_PYTHON" -m pip install --disable-pip-version-check --no-input "${BUNDLED_WHEEL}[${EXTRAS}]"
     else
       "$VENV_PYTHON" -m pip install --disable-pip-version-check --no-input "$BUNDLED_WHEEL"
+    fi
+    # Refresh only the bundled backend when its upstream version has not changed.
+    if [[ "$refresh_bundle" -eq 1 ]]; then
+      "$VENV_PYTHON" -m pip install --disable-pip-version-check --no-input --no-index --no-deps --force-reinstall "$BUNDLED_WHEEL"
     fi
   elif [[ "$HAS_LOCAL_REPO" -eq 1 ]]; then
     "$VENV_PYTHON" -m pip install --disable-pip-version-check --no-input -e "${CANDIDATE_REPO_ROOT}[${EXTRAS}]"
@@ -156,7 +162,7 @@ if model_id == DEFAULT_MODEL_ID or archive_url:
         sys.exit(0)
     url = archive_url or DEFAULT_ARCHIVE_URL
     zip_path = cache_dir / (DEFAULT_SUBDIR + ".zip.part")
-    req = urllib.request.Request(url, headers={"User-Agent": "steno-bootstrap/3.1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "steno-bootstrap/3.1.1"})
     with urllib.request.urlopen(req, timeout=600, context=build_ssl_context()) as resp, zip_path.open("wb") as out:
         while True:
             buf = resp.read(1 << 20)

@@ -1,5 +1,5 @@
 /**
- * Unified Host entry for @yuening0327/dsh-steno-plugin (Steno v3.1.0).
+ * Unified Host entry for @yuening0327/dsh-steno-plugin (Steno v3.1.1).
  *
  * Delivers the complete Steno v3 DeepSeek Harness suite from a single installable package:
  *   1. Steno v3 memory tools (steno_search, steno_find, steno_list, steno_load,
@@ -20,7 +20,7 @@ import * as memoryPanel from './plugins/dsh-memory-panel/package/lib/index.js';
 import { resolveDefineTool } from './plugins/dsh-steno-plugin/package/lib/host.mjs';
 
 export const name = 'steno-memory';
-export const PLUGIN_VERSION = '3.1.0';
+export const PLUGIN_VERSION = '3.1.1';
 export const PACKAGE_NAME = '@yuening0327/dsh-steno-plugin';
 export const inject = {
   tools: { required: true },

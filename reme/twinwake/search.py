@@ -20,6 +20,7 @@ from .nextgen_v12.v12_bridge import (
     run_v12_retrieval_bridge,
 )
 from .steno_v3 import PipelineProfile, TOTAL_BUDGET
+from .steno_v3.due_runtime import DueRequest, DueSnapshotCache, daily_date, due_enabled
 from .steno_v3.reme_adapter import (
     describe_fusion_strategy,
     is_steno_v3_enabled,
@@ -337,6 +338,10 @@ async def _scoped_retrieval(step, query, search_filter, settings, now):
     session_dir = step.config_value("session_dir")
     filter_key = _filter_cache_key(search_filter)
     vis = settings.visibility
+    calendar_key = None
+    if is_steno_v3_enabled() and due_enabled():
+        today = (now if vis is not None else now.astimezone()).date()
+        calendar_key = (str(step.config_value("daily_dir") or "daily"), today)
     vis_key = (vis.now.isoformat(), vis.cutoff_turn, vis.paths, vis.profile) if vis is not None else None
 
     r1_opt = os.getenv("REME_TWINWAKE_R1_OPT", "1") != "0"
@@ -347,7 +352,10 @@ async def _scoped_retrieval(step, query, search_filter, settings, now):
         store._require_readable_index()  # pylint: disable=protected-access
         store_sig = _fast_store_snapshot_signature(store)
         cache = _snapshot_cache_for(store)
-        cache_key = (store_sig, session_dir, filter_key, vis_key, r1_opt) if filter_key is not _UNHASHABLE else None
+        cache_key = (
+            (store_sig, session_dir, filter_key, vis_key, r1_opt, calendar_key)
+            if filter_key is not _UNHASHABLE else None
+        )
         cached = cache.get(cache_key) if cache_key is not None else None
         # For live (visibility is None) queries, reuse cached snapshot ONLY if:
         # 1) no future-dated chunk was hidden when building the snapshot,
@@ -377,6 +385,13 @@ async def _scoped_retrieval(step, query, search_filter, settings, now):
                 visibility=vis,
                 now=now,
             )
+            missing_chunks = len(evidence) < len(matched_chunks)
+            if calendar_key:
+                daily_dir, today = calendar_key
+                for cid, ev in list(evidence.items()):
+                    journal_day = daily_date(ev.source["path"], daily_dir)
+                    if journal_day and journal_day > today:
+                        del evidence[cid]
             bm25_rebuilt = False
             if r1_opt:
                 all_visible_unfiltered = len(evidence) == len(matched_chunks) and len(matched_chunks) == len(
@@ -417,7 +432,7 @@ async def _scoped_retrieval(step, query, search_filter, settings, now):
                     "native_filter": native_filter,
                     "ordered_sources": ordered_sources,
                     "ordered_hashes": ordered_hashes,
-                    "has_future_chunks": len(evidence) < len(matched_chunks),
+                    "has_future_chunks": missing_chunks,
                     "built_now": now,
                     "max_evidence_time": max_ev_time,
                 }
@@ -561,6 +576,13 @@ async def _run_steno_v3_branch(
     live_auth_checker = getattr(settings, "live_auth_checker", None) or _context_get(step.context, "live_auth_checker")
     scoped_filter_active = bool(search_filter or min_score > 0 or tool_context_id)
     r4_enabled = is_steno_v3_r4_enabled()
+    due_request = None
+    if due_enabled():
+        cache = getattr(step.file_store, "__steno_due_cache", None)
+        if cache is None:
+            cache = DueSnapshotCache()
+            setattr(step.file_store, "__steno_due_cache", cache)
+        due_request = DueRequest(cache, now if vis is not None else now.astimezone(), daily_dir)
 
     raw_queries = _context_get(step.context, "queries")
     active_queries = (
@@ -712,6 +734,7 @@ async def _run_steno_v3_branch(
             run_reme_multi_with_steno_v3,
             queries=active_queries,
             evidence_map=union_evidence,
+            due_request=due_request,
             original_query=query,
             now=now,
             cutoff_turn=cutoff_turn,
@@ -772,6 +795,7 @@ async def _run_steno_v3_branch(
             run_reme_with_steno_v3,
             query=single_q,
             evidence_map=union_evidence,
+            due_request=due_request,
             now=now,
             cutoff_turn=cutoff_turn,
             allowed_paths=allowed_paths,
@@ -843,6 +867,12 @@ async def _run_steno_v3_branch(
         "r4_reranker_active": r4_reranker_active,
         "r4_model_version": r4_model_version,
         "r4_scored_count": r4_scored_count,
+        "due_index_enabled": due_request is not None,
+        "due_hits": len(due_request.hits) if due_request else 0,
+        "due_delivered": (
+            len(due_request.hits.intersection(span.root_id for span in receipt.trace.delivered_spans))
+            if due_request and commit_ok else 0
+        ),
         "fusion_strategy": fusion_strategy,
         "commit_ok": commit_ok,
         "commit_reject_reason": reject_reason,

@@ -2,13 +2,19 @@
 
 [English Guide](./README.md)
 
-**Steno v3**（`@yuening0327/dsh-steno-plugin` v3.1.0）是面向 **DeepSeek Harness（DSH）** 的独立、本地优先长期记忆套件，托管于 [YueNing0327/dsh-yn-steno](https://github.com/YueNing0327/dsh-yn-steno)，基于上游 [AgentScope ReMe](https://github.com/agentscope-ai/ReMe) 深度扩展。
+**Steno v3**（`@yuening0327/dsh-steno-plugin` v3.1.1）是面向 **DeepSeek Harness（DSH）** 的独立、本地优先长期记忆套件，托管于 [YueNing0327/dsh-yn-steno](https://github.com/YueNing0327/dsh-yn-steno)，基于上游 [AgentScope ReMe](https://github.com/agentscope-ai/ReMe) 深度扩展。
 
 从 `integrations/dsh`（源码目录或预构建 `.tgz` 发布包）一次安装，即可获得完整的 Steno v3 套件：
 - **6 个统一 `steno_*` 工具**：`steno_search`、`steno_find`、`steno_list`、`steno_load`、`steno_write`（原子只新建）、`steno_hot`。
 - **热层系统提示注入**（`order: 10300`、`interpolate: false`、`WeakMap` 会话快照、`lastGood` 降级兜底）。
 - **合并版只读五专区记忆侧栏**（`remePanel/*` 只读 RPC 网关，严格白名单隔离，零写入、零自动记忆/梦境触发）。
 - **零环境变量自动发现**与确定性首次引导脚本（`scripts/bootstrap.ps1` / `scripts/bootstrap.sh`），适配干净的 Windows Sandbox 环境。
+
+### 3.1.1 源码变更
+
+- `steno_search` 首查时，默认从当前可见且有可靠日期的记忆里找最多三条到期或与问题中的日期冲突的记录，提升排名并带上时间线索。它不是后台闹钟，不主动发通知，也不保证每条候选都能进入最终回答。要恢复原检索行为，在后端进程中设置 `STENO_DUE_INDEX_ENABLED=0` 并重启。 带日期的日记（如 `daily/YYYY-MM-DD.md`）按本地日历处理，未来日期的日记不参与当下检索。无日期笔记仍可普通检索，不推定到期日。
+- 缓存热查所需的索引和分词结果，合并重复计算；装箱按实际渲染长度核算，保留 4,500 token 硬上限和撤回检查。
+- 从旧包升级时，请先停止对应工作区的后端，再运行新包的引导脚本。即使内置 Python 包的版本号未变，脚本也会刷新该包；只替换前端不会更新运行中的后端。下方 3.1.0 下载示例指向旧版。
 
 ---
 
@@ -66,6 +72,12 @@ dsh plugin --profile desktop add /path/to/dsh-yn-steno/integrations/dsh
 
 ```bash
 dsh plugin --profile desktop add ./yuening0327-dsh-steno-plugin-3.1.0.tgz
+```
+
+如果从当前源码在本地构建了安装包，请在产物目录执行：
+
+```sh
+dsh plugin --profile desktop add ./yuening0327-dsh-steno-plugin-3.1.1.tgz
 ```
 
 插件包通过 `package.json#dsh.bundle.patch` 声明 `cordis.patch.yml`（在独立 `stenoMemory` 作用域内挂载 `@yuening0327/dsh-steno-plugin`），并通过 `package.json#dsh.client`（`./client.js`）自动注册只读记忆侧栏。

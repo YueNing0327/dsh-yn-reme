@@ -11,6 +11,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from .contracts import LiveAuthChecker, PipelineProfile, RenderReceipt
 from .pipeline import StenoV3Pipeline
+from .due_runtime import DueRequest
 
 ENV_STENO_V3: str = "REME_STENO_V3"
 ENV_STENO_V3_R4: str = "REME_STENO_V3_R4"
@@ -270,6 +271,9 @@ def evidence_map_to_records(
             "is_neighbor": str(eid) in nbr_set,
             "is_recent": str(eid) in rec_set,
         }
+        if source.get("time") is None and first_time != last_time:
+            # Unknown lines cannot inherit a neighbouring utterance's timestamp.
+            extra["_uncertain_timestamp"] = True
         five4_op = _first_present(meta, source, "five4_op", "op")
         five4_item = _first_present(meta, source, "five4_item", "item")
         five4_target = _first_present(meta, source, "five4_target", "target")
@@ -385,6 +389,7 @@ def run_reme_with_steno_v3(
     precomputed_vec_scores: Mapping[str, float] | None = None,
     external_rank_scores: Mapping[str, float] | None = None,
     request_id: str | None = None,
+    due_request: DueRequest | None = None,
 ) -> RenderReceipt:
     """One-call drop-in entry point to run Steno v3 over ReMe + Five4 payloads."""
     raw = evidence_map_to_records(
@@ -393,7 +398,7 @@ def run_reme_with_steno_v3(
         neighbor_ids=neighbor_ids,
         recent_ids=recent_ids,
     )
-    return StenoV3Pipeline(profile=profile).run(
+    return StenoV3Pipeline(profile=profile, due_request=due_request).run(
         query=query,
         raw_records=raw,
         now=now,
@@ -432,6 +437,7 @@ def run_reme_multi_with_steno_v3(
     precomputed_vec_scores_list: Sequence[Mapping[str, float] | None] | None = None,
     external_rank_scores_list: Sequence[Mapping[str, float] | None] | None = None,
     request_id: str | None = None,
+    due_request: DueRequest | None = None,
 ) -> RenderReceipt:
     """One-call multi-query drop-in entry point to run Steno v3 over ReMe + Five4 payloads."""
     raw = evidence_map_to_records(
@@ -448,7 +454,7 @@ def run_reme_multi_with_steno_v3(
                 multi_query_primary_weight=pw,
                 multi_query_primary_top_k_floor=pf,
             )
-    return StenoV3Pipeline(profile=eff_profile).run_multi_query(
+    return StenoV3Pipeline(profile=eff_profile, due_request=due_request).run_multi_query(
         queries=queries,
         raw_records=raw,
         original_query=original_query,
