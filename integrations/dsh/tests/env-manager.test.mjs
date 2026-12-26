@@ -45,7 +45,8 @@ function fakeServiceIO() {
 
 function managerIn(t) {
   const directory = mkdtempSync(join(tmpdir(), "reme-manager-"));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  // On Windows a just-closed service record may still have an outstanding file handle.
+  t.after(() => rmSync(directory, { recursive: true, force: true, maxRetries: 8 }));
   const { io, calls } = fakeServiceIO();
   const manager = new ReMeEnvManager({ DSH_HOME: directory }, io);
   // Both probes are Host process work; the test replaces them with facts.

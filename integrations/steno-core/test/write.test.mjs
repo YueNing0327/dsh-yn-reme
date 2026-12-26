@@ -115,7 +115,8 @@ test('server-style quoted strings, wrapped scalars and arrays verify without a Y
 test('scan credentials before dispatch, including metadata keys, arrays, names and paths', async t => {
   const ctx = fixture(t);
   for (const value of [
-    '密码：example', 'Bearer 01234567890', 'api_key=test', 'access_token : test', '-----BEGIN RSA PRIVATE KEY-----',
+    '密码：example', 'Bearer 01234567890', 'api_key=test', 'access_token : test',
+    ...['RSA PRIVATE KEY', 'EC PRIVATE KEY'].map(label => `-----BEGIN ${label}-----`),
     'sk-0123456789', 'ghp_01234567890', 'github_pat_01234567890', 'https://example:password@invalid.test',
   ]) {
     assert.ok(containsCredential(value));
