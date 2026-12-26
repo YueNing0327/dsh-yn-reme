@@ -15,6 +15,7 @@ Explicitly tests every historical failure mode from legacy ReMe, Seat2, RouteA, 
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import math
 import os
 from pathlib import Path
@@ -42,13 +43,18 @@ except ModuleNotFoundError:
 
 from reme.twinwake.steno_v3 import (
     TOTAL_BUDGET,
+    AdjudicationPlan,
+    ChannelKind,
+    EvidenceItem,
     PipelineProfile,
+    SpanRef,
     StenoV3Pipeline,
     run_steno_v3,
     run_steno_v3_multi,
 )
-from reme.twinwake.steno_v3.l0_auth import resolve_reliable_session
-from reme.twinwake.steno_v3.l4_renderer import count_tokens
+from reme.twinwake.steno_v3.l0_auth import build_authorized_view, resolve_reliable_session
+from reme.twinwake.steno_v3.l3_arbiter import arbitrate_and_pack
+from reme.twinwake.steno_v3.l4_renderer import commit_and_render, count_tokens
 
 
 NOW = datetime(2026, 12, 24, 12, 0, 0, tzinfo=timezone.utc)
@@ -213,6 +219,113 @@ def test_route_b_fix_unbiased_rank_and_correction_exempt_adagres():
     # New correction MUST rank #1 and both correction & context stay unkilled
     assert res.trace.l2_primary_ids[0] == "new_corr"
     assert "东京居酒屋" in res.text
+
+
+def _pack_notes(items, budget=TOTAL_BUDGET, *, contract=True):
+    profile = PipelineProfile(total_budget=budget, include_contract=contract, max_primary=48)
+    view = build_authorized_view(query="Project Alpha", raw_records=[], now=NOW, profile=profile)
+    adj = AdjudicationPlan(tuple(items), (), (), (), False, False)
+    plan = arbitrate_and_pack(view, adj)
+    result = commit_and_render(
+        view, plan, l1_counts={}, l2_primary_ids=tuple(it.item_id for it in items), l2_dropped={}
+    )
+    assert result.commit_ok and result.commit_reject_reason is None
+    assert count_tokens(result.text) == result.final_tokens == plan.ledger.final_tokens <= budget
+    return result
+
+
+def test_undated_chunk_ids_do_not_overflow_or_discard_the_whole_packet():
+    items = []
+    for i in range(48):
+        cid = hashlib.sha256(f"note-{i}".encode()).hexdigest()
+        items.append(
+            EvidenceItem(
+                item_id=cid,
+                channel=ChannelKind.DIALOGUE,
+                span=SpanRef(cid, f"notes/project_alpha/design_doc_{i:04d}.md", 1, 5),
+                text=(
+                    f"Project Alpha milestone {i}: latency budget 45ms, retry limit 3, owner team backend_core, "
+                    "shard capacity 2500 qps, failover region east-2, alert threshold p99 120ms, owner Alice Chen, "
+                    f"deployment window Tuesdays 02:00 UTC, rollback SLA 5 minutes, schema version v{i}."
+                ),
+            )
+        )
+    result = _pack_notes(items)
+    packed = result.plan.p1_primary
+    assert result.text and 0 < len(packed) < len(items)
+    assert packed == tuple(items[: len(packed)])
+    assert result.plan.ledger.p2_floor_requested == 0
+    assert result.plan.ledger.p1_tokens == result.final_tokens
+    assert result.plan.ledger.dry_run_calls < len(items)
+    assert [span.item_id for span in result.trace.delivered_spans] == sorted(it.item_id for it in packed)
+    assert _pack_notes(items[:12]).plan.p1_primary == tuple(items[:12])
+
+
+def test_rendered_cost_exact_boundary_long_path_and_smaller_recovery():
+    path = "档案/ملاحظات/会議🗓️/" * 25 + "résumé.md"
+    note = EvidenceItem(
+        item_id="long",
+        channel=ChannelKind.VERBATIM,
+        span=SpanRef("long", path, 12345, 12346),
+        text="北区の予算は €125 — تم التأكيد",
+        metadata={"status_tag": "latest_update"},
+    )
+    small = EvidenceItem("small", ChannelKind.DIALOGUE, SpanRef("small", "b.md"), "ok")
+    for contract in (False, True):
+        full = _pack_notes([note], contract=contract)
+        assert path in full.text and note.text in full.text
+        limit = full.final_tokens
+        assert _pack_notes([note], limit, contract=contract).text == full.text
+        empty = _pack_notes([note], limit - 1, contract=contract)
+        assert not empty.text and empty.plan.dropped_reasons["long"] == "p1_exceeded_cap"
+        assert _pack_notes([note, small], limit - 1, contract=contract).plan.p1_primary == (small,)
+
+        # A stale oversized plan must still fail closed at L4, not be silently truncated.
+        view = build_authorized_view(
+            query="test",
+            raw_records=[],
+            now=NOW,
+            profile=PipelineProfile(total_budget=limit - 1, include_contract=contract),
+        )
+        rejected = commit_and_render(view, full.plan, l1_counts={}, l2_primary_ids=("long",), l2_dropped={})
+        assert not rejected.commit_ok and not rejected.text
+        assert rejected.commit_reject_reason == f"hard_budget_exceeded:{limit}>{limit - 1}"
+
+
+def test_structured_dialogue_cost_reserves_supplements_and_preserves_live_gate():
+    primary = EvidenceItem("base", ChannelKind.DIALOGUE, SpanRef("base", "a.md"), "Project Alpha")
+    large = EvidenceItem(
+        "large",
+        ChannelKind.DIALOGUE,
+        SpanRef("large", "b.md"),
+        "short index text",
+        user_text="不要截断用户原话。" * 120,
+        assistant_text="Not delivered.",
+    )
+    update = EvidenceItem(
+        "head",
+        ChannelKind.VERBATIM,
+        SpanRef("head", "c.md"),
+        "新的截止日期",
+        anchor_ids=("base",),
+        date_clue_text="周三交付",
+    )
+    event = EvidenceItem("event", ChannelKind.EVENT, SpanRef("event", "d.md"), "Project Alpha status")
+    view = build_authorized_view(
+        query="Project Alpha",
+        raw_records=[],
+        now=NOW,
+        profile=PipelineProfile(total_budget=600, supplement_floor=150),
+        live_auth_checker=lambda root, path, version: root != "head",
+    )
+    plan = arbitrate_and_pack(view, AdjudicationPlan((primary, large), (update,), (event,), (), False, False))
+    assert plan.p1_primary == (primary,) and plan.p1_anchored == (update,)
+    assert plan.p2_events == (event,) and plan.p2_date_clues == ((update.date_clue_text, ("head",)),)
+    assert plan.ledger.p2_floor_requested == 150 and plan.ledger.final_tokens <= 600
+    result = commit_and_render(view, plan, l1_counts={}, l2_primary_ids=("base", "large"), l2_dropped={})
+    assert result.commit_ok and result.commit_reject_reason == "revoked_stripped:head"
+    assert update.text not in result.text and update.date_clue_text not in result.text
+    assert primary.text in result.text and event.text in result.text
 
 
 def test_route_d_elastic_budget_no_starvation_no_orphan_date_and_surplus_refill():

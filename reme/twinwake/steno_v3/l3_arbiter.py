@@ -40,7 +40,7 @@ from .contracts import (
     PackingPlan,
 )
 from .l1_channels import bilingual_tokens
-from .l4_renderer import count_tokens, dry_run_tokens, strip_inline_dates
+from .l4_renderer import ANTI_FABRICATION_CONTRACT, _format_item_block, count_tokens, dry_run_tokens, strip_inline_dates
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？.!?\n])\s*")
 _CODE_BLOCK_RE = re.compile(r"```[\s\S]*?```")
@@ -430,10 +430,21 @@ def arbitrate_and_pack(view: AuthorizedView, adj: AdjudicationPlan) -> PackingPl
     saved_by_compression = 0
     eviction_refill_recovered = 0
 
+    # Refill can retry the very same rejected draft. Cache only plain primary drafts
+    # within this request; adj retains every primary, so object identities stay valid.
+    primary_costs: dict[tuple[int, ...], int] = {}
+
     def measure() -> int:
         nonlocal dry_runs
+        key = None
+        if not any(
+            (text_overrides, p1_anchored, p2_verbatim, p2_date_clues, p2_events, p2_broad, p3_neighbors, p3_recent)
+        ):
+            key = tuple(map(id, p1_primary))
+            if key in primary_costs:
+                return primary_costs[key]
         dry_runs += 1
-        return dry_run_tokens(
+        tokens = dry_run_tokens(
             p1_primary=p1_primary,
             p1_anchored=p1_anchored,
             p2_verbatim=p2_verbatim,
@@ -446,39 +457,46 @@ def arbitrate_and_pack(view: AuthorizedView, adj: AdjudicationPlan) -> PackingPl
             include_contract=include_contract,
         )
 
-    p0_tokens = count_tokens(
-        "【作答契约】\n1. 若用户提问中的数字、日期或前提与上述记忆冲突，先明确指出并纠偏，不顺着错误前提推算。\n"
-        "2. 作答时自然带出与问题紧邻的关键数字、金额、规格、对象关系及动作/未落地状态。\n"
-        "3. 若记忆未记载相关细节，或已过计划/约定日期但无后续结果记录，如实说明未知或暂无后续，严禁编造。"
-    ) if include_contract else 0
+        if key is not None:
+            primary_costs[key] = tokens
+        return tokens
 
-    # --- Phase 1: Pack P1 Primary DialogueUnits under p1_cap (with V11-style cross-turn quota pass) ---
-    # Fast per-item token estimator; exact dry_run_tokens is called whenever approaching cap.
-    est_tokens = p0_tokens + 24
+    p0_tokens = count_tokens(ANTI_FABRICATION_CONTRACT) if include_contract else 0
 
-    def item_est_tok(it: EvidenceItem) -> int:
-        txt = text_overrides.get(it.item_id, it.text)
-        return count_tokens(txt) + 18
+    # Phase 1: batch the easy prefix to avoid retokenizing a growing draft for every primary.
+    # Block costs only predict the batch boundary: section titles, separators and BPE joins
+    # are accounted for by the exact renderer before admitting the prefix.
+    estimated = p0_tokens
+    for item in adj.primary_items:
+        if _is_duplicate_of_packed(item, packed_roots, packed_coords, packed_user_texts):
+            break
+        estimated += count_tokens(_format_item_block(item, text_overrides) + "\n\n")
+        if estimated > p1_cap:
+            break
+        p1_primary.append(item)
+        _register_packed(item, packed_roots, packed_coords, packed_user_texts)
 
-    def fits(cap: int, delta_est: int = 0) -> bool:
-        nonlocal est_tokens
-        if est_tokens + delta_est <= cap - 80:
-            est_tokens += delta_est
-            return True
-        actual = measure()
-        est_tokens = actual
-        return actual <= cap
+    if p1_primary and measure() > p1_cap:
+        # Replay from the first unconfirmed rank through normal compression/skip logic.
+        # Only the speculative prefix exists here: no dependencies or clues to unwind.
+        p1_primary.pop()
+        while p1_primary and measure() > p1_cap:
+            p1_primary.pop()
+        packed_roots.clear()
+        packed_coords.clear()
+        packed_user_texts.clear()
+        for item in p1_primary:
+            _register_packed(item, packed_roots, packed_coords, packed_user_texts)
 
     skipped_primary_for_space: list[EvidenceItem] = []
     stage1b_compressed: set[str] = set()
-    for item in adj.primary_items:
+    for item in adj.primary_items[len(p1_primary) :]:
         if _is_duplicate_of_packed(item, packed_roots, packed_coords, packed_user_texts):
             dedup_skipped += 1
             dropped[item.item_id] = "dedup_primary_duplicate"
             continue
         p1_primary.append(item)
-        dt = item_est_tok(item)
-        if fits(p1_cap, dt):
+        if measure() <= p1_cap:
             _register_packed(item, packed_roots, packed_coords, packed_user_texts)
             continue
 
@@ -490,7 +508,6 @@ def arbitrate_and_pack(view: AuthorizedView, adj: AdjudicationPlan) -> PackingPl
                 new_t = count_tokens(folded)
                 text_overrides[item.item_id] = folded
                 if measure() <= p1_cap:
-                    est_tokens = measure()
                     compressed_items += 1
                     saved_by_compression += max(0, orig_t - new_t)
                     _register_packed(item, packed_roots, packed_coords, packed_user_texts)
@@ -534,7 +551,6 @@ def arbitrate_and_pack(view: AuthorizedView, adj: AdjudicationPlan) -> PackingPl
                             compressed_items += 1
                             saved_by_compression += max(0, orig_t - new_t)
                             actual = measure()
-                            est_tokens = actual
                             if actual <= p1_cap:
                                 fit_after_1b = True
                                 break
@@ -569,7 +585,6 @@ def arbitrate_and_pack(view: AuthorizedView, adj: AdjudicationPlan) -> PackingPl
             packed_user_texts.clear()
             for it in p1_primary:
                 _register_packed(it, packed_roots, packed_coords, packed_user_texts)
-            est_tokens = measure()
             retry_skipped = list(skipped_primary_for_space)
             skipped_primary_for_space = []
             for item in retry_skipped:
@@ -578,8 +593,7 @@ def arbitrate_and_pack(view: AuthorizedView, adj: AdjudicationPlan) -> PackingPl
                     dropped[item.item_id] = "dedup_primary_duplicate"
                     continue
                 p1_primary.append(item)
-                dt = item_est_tok(item)
-                if fits(p1_cap, dt):
+                if measure() <= p1_cap:
                     _register_packed(item, packed_roots, packed_coords, packed_user_texts)
                     dropped.pop(item.item_id, None)
                     continue
@@ -590,7 +604,6 @@ def arbitrate_and_pack(view: AuthorizedView, adj: AdjudicationPlan) -> PackingPl
                         new_t = count_tokens(folded)
                         text_overrides[item.item_id] = folded
                         if measure() <= p1_cap:
-                            est_tokens = measure()
                             compressed_items += 1
                             saved_by_compression += max(0, orig_t - new_t)
                             _register_packed(item, packed_roots, packed_coords, packed_user_texts)
@@ -631,7 +644,6 @@ def arbitrate_and_pack(view: AuthorizedView, adj: AdjudicationPlan) -> PackingPl
                                     compressed_items += 1
                                     saved_by_compression += max(0, orig_t - new_t)
                                     actual = measure()
-                                    est_tokens = actual
                                     if actual <= p1_cap:
                                         fit_after_1b = True
                                         break
