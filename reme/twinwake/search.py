@@ -21,8 +21,10 @@ from .nextgen_v12.v12_bridge import (
 )
 from .steno_v3 import PipelineProfile, TOTAL_BUDGET
 from .steno_v3.due_runtime import DueRequest, DueSnapshotCache, daily_date, due_enabled
+from .steno_v3.l0_auth import build_authorized_view
 from .steno_v3.reme_adapter import (
     describe_fusion_strategy,
+    evidence_map_to_records,
     is_steno_v3_enabled,
     is_steno_v3_r4_enabled,
     resolve_steno_v3_fusion_params,
@@ -41,6 +43,7 @@ from .projection import (
 from .selector import SelectorCancelledError, SelectorTimeoutError, build_selector
 from ..components.file_store.local_file_store import LocalFileStore
 from ..components.keyword_index.bm25_index import BM25Index
+from ..steps.file_io._daily_index import _NOTES_CLOSE, _NOTES_OPEN
 from ..steps.index._ranking import (
     HYBRID_CANDIDATES,
     demote_daily_index_hits,
@@ -333,6 +336,38 @@ def _snapshot_cache_for(store):
     return cache
 
 
+def _without_daily_auto_rows(chunks, matched, daily_dir):
+    """Remove generated descriptions; only the original notes carry their L0 restrictions.
+
+    Inspect whole day pages before applying a section filter: generated rows can
+    span chunks, and neither delimiter necessarily belongs to the matched section.
+    Preserve handwritten text in mixed chunks without mutating the store.
+    """
+    pages = {c.path: [] for c in matched if is_daily_index_path(c.path, daily_dir)}
+    if not pages:
+        return matched
+    for chunk in chunks:
+        if chunk.path in pages:
+            pages[chunk.path].append(chunk)
+    cleaned = {}
+    for page in pages.values():
+        inside = False
+        for chunk in sorted(page, key=lambda c: (c.start_line, c.end_line)):
+            if not inside and _NOTES_OPEN not in chunk.text:
+                continue
+            lines = []
+            for line in _raw(chunk).splitlines(keepends=True):
+                if line.strip() == _NOTES_OPEN:
+                    inside = True
+                elif line.strip() == _NOTES_CLOSE:
+                    inside = False
+                elif not inside:
+                    lines.append(line)
+            text = "".join(lines)
+            cleaned[chunk.id] = chunk.model_copy(update={"text": text, "embedding": None}) if text.strip() else None
+    return [row for c in matched if (row := cleaned.get(c.id, c)) is not None]
+
+
 def _physical_neighbor_ids(sources):
     """Index +/-1 within each file before L0, so a revoked row leaves a hole instead of a new edge."""
     paths = {}
@@ -344,7 +379,7 @@ def _physical_neighbor_ids(sources):
     for rows in paths.values():
         if len(rows) < 2:
             continue
-        rows.sort()
+        rows.sort(key=lambda row: row[:2])
         for i, (_, _, key) in enumerate(rows):
             neighbors[key] = tuple(rows[j][2] for j in (i - 1, i + 1) if 0 <= j < len(rows))
     return neighbors
@@ -356,9 +391,10 @@ async def _scoped_retrieval(step, query, search_filter, settings, now):
     filter_key = _filter_cache_key(search_filter)
     vis = settings.visibility
     calendar_key = None
-    if is_steno_v3_enabled() and due_enabled():
+    v3_daily_dir = str(step.config_value("daily_dir") or "daily") if is_steno_v3_enabled() else None
+    if v3_daily_dir and due_enabled():
         today = (now if vis is not None else now.astimezone()).date()
-        calendar_key = (str(step.config_value("daily_dir") or "daily"), today)
+        calendar_key = (v3_daily_dir, today)
     vis_key = (vis.now.isoformat(), vis.cutoff_turn, vis.paths, vis.profile) if vis is not None else None
 
     r1_opt = os.getenv("REME_TWINWAKE_R1_OPT", "1") != "0"
@@ -370,7 +406,7 @@ async def _scoped_retrieval(step, query, search_filter, settings, now):
         store_sig = _fast_store_snapshot_signature(store)
         cache = _snapshot_cache_for(store)
         cache_key = (
-            (store_sig, session_dir, filter_key, vis_key, r1_opt, calendar_key)
+            (store_sig, session_dir, filter_key, vis_key, r1_opt, calendar_key, v3_daily_dir)
             if filter_key is not _UNHASHABLE else None
         )
         cached = cache.get(cache_key) if cache_key is not None else None
@@ -397,6 +433,8 @@ async def _scoped_retrieval(step, query, search_filter, settings, now):
         else:
             matches = store._prepare_search_filter(search_filter)  # pylint: disable=protected-access
             matched_chunks = [chunk for chunk in store.file_chunks.values() if matches(chunk)]
+            if v3_daily_dir:
+                matched_chunks = _without_daily_auto_rows(store.file_chunks.values(), matched_chunks, v3_daily_dir)
             evidence, hash_by_id = _project_chunks_cached(
                 matched_chunks,
                 session_dir=session_dir,
@@ -437,7 +475,9 @@ async def _scoped_retrieval(step, query, search_filter, settings, now):
                     search_store, native_filter = _HistoricalPrefix(store, evidence), {}
                     bm25_rebuilt = True
             ordered_sources = chronological(evidence)
-            neighbor_ids = _physical_neighbor_ids(ordered_sources) if not search_filter else {}
+            neighbor_ids = (
+                _physical_neighbor_ids(entry.source for entry in evidence.values()) if not search_filter else {}
+            )
             ordered_hashes = [hash_by_id[src["source_id"]] for src in ordered_sources]
             snapshot_cache_hit = False
             max_ev_time = max(
@@ -548,6 +588,44 @@ def _context_get(ctx, key, default=None):
     return getattr(ctx, key, default)
 
 
+def _projected_result(entry, scored):
+    row = entry.chunk.model_dump(exclude_none=True, exclude={"embedding"})
+    if scored is not None:
+        row["scores"] = dict(scored.scores)
+    return row
+
+
+def _revocations(settings, context):
+    ids = set()
+    for values in (getattr(settings, "revoked_ids", None), _context_get(context, "revoked_ids")):
+        if values:
+            ids.update((values,) if isinstance(values, str) else values)
+    return ids
+
+
+def _authorized_fallback(step, settings, query, now, evidence, selected):
+    """The legacy packer has no L0 or live commit gate. Never give it raw candidates."""
+    if getattr(settings, "live_auth_checker", None) or _context_get(step.context, "live_auth_checker"):
+        return {}
+    vis = settings.visibility
+    try:
+        records = evidence_map_to_records(
+            {key: evidence[key] for key in selected},
+            calendar_zone=now.tzinfo if vis else now.astimezone().tzinfo,
+        )
+        view = build_authorized_view(
+            query=query,
+            raw_records=records,
+            now=now,
+            allowed_paths=vis.paths if vis else None,
+            cutoff_turn=vis.cutoff_turn if vis else None,
+            revoked_ids=_revocations(settings, step.context),
+        )
+        return {rec.record_id: evidence[rec.record_id] for rec in view.records}
+    except Exception:
+        return {}
+
+
 async def _run_steno_v3_branch(
     *,
     step,
@@ -599,7 +677,7 @@ async def _run_steno_v3_branch(
     vis = settings.visibility
     allowed_paths = vis.paths if vis is not None else None
     cutoff_turn = vis.cutoff_turn if vis is not None else None
-    revoked_ids = getattr(settings, "revoked_ids", None) or _context_get(step.context, "revoked_ids")
+    revoked_ids = _revocations(settings, step.context)
     live_auth_checker = getattr(settings, "live_auth_checker", None) or _context_get(step.context, "live_auth_checker")
     r4_enabled = is_steno_v3_r4_enabled()
     due_request = None
@@ -980,14 +1058,16 @@ async def _run_steno_v3_branch(
             "returned": len(delivered_ids),
             "hybrid": hybrid,
         },
-        results=[
-            union_scored.get(key, union_evidence[key].chunk).model_dump(exclude_none=True, exclude={"embedding"})
-            for key in primary_ids
-        ],
+        # Scores may be from raw index rows; never substitute their text or metadata for the authorized projection.
+        results=[_projected_result(union_evidence[key], union_scored.get(key)) for key in primary_ids],
         twinwake={
             "request_id": request_id,
             "candidate_capacity": max(cap, len(union_evidence)),
-            "candidate_source_ids": list(dict.fromkeys([*candidate_ids, *primary_ids])),
+            "candidate_source_ids": list(dict.fromkeys(
+                key for key in (*candidate_ids, *primary_ids)
+                if commit_ok and key in union_evidence and key not in receipt.trace.l0_rejected
+                and (live_auth_checker is None or key in primary_ids)
+            )),
             "appended_source_ids": [],
             "selected_source_ids": primary_ids,
             "card": card,
@@ -1086,11 +1166,14 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
             )
         except Exception as exc:
             steno_v3_fallback = True
+            evidence = _authorized_fallback(step, settings, query, now, evidence, selected)
+            selected = candidate_ids = list(evidence)
+            scored = {key: scored[key] for key in selected}
+            eligible = selected
             step.logger.warning(
-                "Steno v3 fallback request_id=%s error_type=%s err=%s",
+                "Steno v3 fallback request_id=%s error_type=%s",
                 request_id,
                 type(exc).__name__,
-                exc,
             )
             trace = {
                 "selection_path": "fallback",
@@ -1351,7 +1434,9 @@ async def _run(step, query, search_filter, limit, min_score, tool_context_id, se
             "hybrid": hybrid,
         },
         results=[
-            scored.get(key, evidence[key].chunk).model_dump(exclude_none=True, exclude={"embedding"})
+            _projected_result(evidence[key], scored.get(key))
+            if steno_v3_fallback
+            else scored.get(key, evidence[key].chunk).model_dump(exclude_none=True, exclude={"embedding"})
             for key in selected
         ],
         twinwake={

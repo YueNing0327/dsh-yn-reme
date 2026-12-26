@@ -931,6 +931,24 @@ class TestSearchPyAdapter(unittest.TestCase):
         self.assertTrue(tw_trace["steno_v3"]["fallback"])
         self.assertIn("东京节点", resp.answer)
 
+    def test_runtime_error_never_bypasses_l0_or_live_gate(self):
+        for flags in ({"secret": True}, {"revoked": True}, {"known_at": "2999-01-01T00:00:00Z"}, {}):
+            with self.subTest(flags=flags):
+                store, evidence, chunks = self._build_fixture()
+                chunks[0].metadata.update(flags)
+                step = _FakeStep(store, context_extra={"revoked_ids": ["c2"]})
+                settings = SimpleNamespace(visibility=None, live_auth_checker=None if flags else lambda *_: True)
+                with (
+                    patch.dict(os.environ, {ENV_STENO_V3: "1", ENV_STENO_V3_R4: "0"}),
+                    patch.object(tw_search, "settings_for", return_value=settings),
+                    _patch_scoped_retrieval(evidence, chunks),
+                    patch.object(tw_search, "run_reme_with_steno_v3", side_effect=RuntimeError("boom")),
+                ):
+                    resp = asyncio.run(tw_search.run_search(step, "网关部署在哪里？", {}, 5, 0.0, None))
+                self.assertFalse(resp.answer)
+                self.assertFalse(resp.metadata["results"])
+                self.assertFalse(resp.metadata["twinwake"]["candidate_source_ids"])
+
 
 class TestD12PDesktopServiceAdapter(unittest.TestCase):
     def setUp(self) -> None:
