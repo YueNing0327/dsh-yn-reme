@@ -10,7 +10,7 @@ Hard invariants:
 from __future__ import annotations
 
 from collections import OrderedDict, defaultdict
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 import re
 import threading
@@ -258,6 +258,44 @@ def _text_has_cancel_cue(source_version: str, txt: str) -> bool:
     return bool(_CANCEL_RE.search(txt))
 
 
+def _utc_instant(timestamp: str | None) -> datetime | None:
+    # Follow L0's UTC convention for naive timestamps; don't guess a time from a malformed date prefix.
+    stamp = parse_iso_timestamp(timestamp, strict=True)
+    try:
+        return stamp.astimezone(timezone.utc) if stamp is not None else None
+    except OverflowError:  # Offset crosses the representable year boundary.
+        return None
+
+
+def chronology_key(timestamp: str | None, turn: int | None, identifier: str) -> tuple[bool, datetime | None, int, str]:
+    instant = _utc_instant(timestamp)
+    return instant is not None, instant, turn or 0, identifier
+
+
+def _is_later(new: AuthorizedRecord, old: AuthorizedRecord) -> bool:
+    before, after = _utc_instant(old.timestamp), _utc_instant(new.timestamp)
+    if before is not None and after is not None and before != after:
+        return before < after
+    # IDs stabilize display order but are not evidence of an update.
+    return old.turn is not None and new.turn is not None and old.turn < new.turn
+
+
+def _already_superseded(old_id: str, new_id: str, superseded_by: Mapping[str, list[str]]) -> bool:
+    """Check for a reverse path, including indirect explicit corrections."""
+    if old_id not in superseded_by:
+        return False
+    stack = list(superseded_by[old_id])
+    seen: set[str] = set()
+    while stack:
+        current = stack.pop()
+        if current == new_id:
+            return True
+        if current not in seen:
+            seen.add(current)
+            stack.extend(superseded_by.get(current, ()))
+    return False
+
+
 def build_links_and_status(
     records: Sequence[AuthorizedRecord],
 ) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]], dict[str, str]]:
@@ -268,10 +306,7 @@ def build_links_and_status(
       - head_map: old_rid -> tuple of newer head_rids (for Head Resolution)
       - status_map: rid -> 'superseded' | 'latest_update' | 'cancelled'
     """
-    ordered = sorted(
-        records,
-        key=lambda r: (r.timestamp or "", r.turn if r.turn is not None else 0, r.record_id),
-    )
+    ordered = sorted(records, key=lambda r: chronology_key(r.timestamp, r.turn, r.record_id))
     explicit = [r for r in ordered if r.supersedes_ids or r.extra.get("five4_target")]
     by_id = set()
     by_path: dict[str, list[str]] = defaultdict(list)
@@ -306,7 +341,7 @@ def build_links_and_status(
                         superseded_by[old_id].append(rec.record_id)
 
     # 2. Implicit same-topic update/cancel chain (chronological order, same five4_item or entity_key)
-    last_by_topic: dict[str, str] = {}
+    last_by_topic: dict[str, AuthorizedRecord] = {}
     for rec in ordered:
         topic = _item_topic_key(rec)
         txt = rec.user_text or rec.raw_text
@@ -314,21 +349,24 @@ def build_links_and_status(
         is_cancel = op in ("cancel", "delete", "retract", "done", "complete") or _text_has_cancel_cue(
             rec.source_version, txt
         )
-        if topic and topic in last_by_topic:
-            is_update = op in ("update", "replace", "reschedule", "correct", "correction") or bool(
-                _RESCHEDULE_RE.search(txt)
-            )
-            if is_update or is_cancel:
-                prev_id = last_by_topic[topic]
-                if prev_id != rec.record_id:
-                    if prev_id not in supersedes_map[rec.record_id]:
-                        supersedes_map[rec.record_id].append(prev_id)
-                    if rec.record_id not in superseded_by[prev_id]:
-                        superseded_by[prev_id].append(rec.record_id)
         if is_cancel:
             status_map[rec.record_id] = "cancelled"
-        if topic:
-            last_by_topic[topic] = rec.record_id
+        if not topic:
+            continue
+        previous = last_by_topic.get(topic)
+        if not previous or previous.record_id in supersedes_map.get(rec.record_id, ()):
+            last_by_topic[topic] = rec
+            continue
+        if _already_superseded(rec.record_id, previous.record_id, superseded_by):
+            # The explicit head must remain the predecessor for the next update, even on a timestamp tie.
+            continue
+        last_by_topic[topic] = rec
+        is_update = op in ("update", "replace", "reschedule", "correct", "correction") or bool(
+            _RESCHEDULE_RE.search(txt)
+        )
+        if (is_update or is_cancel) and previous.record_id != rec.record_id and _is_later(rec, previous):
+            supersedes_map[rec.record_id].append(previous.record_id)
+            superseded_by[previous.record_id].append(rec.record_id)
 
     # 3. Resolve transitive heads (Head Resolution: old -> latest active/cancelled head)
     head_map: dict[str, tuple[str, ...]] = {}

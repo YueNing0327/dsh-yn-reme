@@ -13,7 +13,7 @@ Core guarantees:
    - Only folds long assistant replies (> 120 tokens, > 3 sentences) when budget pressure is real,
      locking first/last sentences, temporal cues, and query-matched sentences (100% verbatim substring fidelity).
 4. Three-layer deduplication:
-   - (1) inline-date-stripped user text match, (2) `(path, start_line, end_line)` coordinate overlap,
+   - (1) inline-date-stripped user text match, (2) same-path span and content coverage,
      (3) root_id dedup across P1/P2/P3.
 5. Fixes Seat2 BackPack space-waste bug: skipping an oversized item NEVER aborts smaller subsequent items,
    and post-eviction slack triggers a priority-order retry pass.
@@ -355,18 +355,40 @@ def _compress_long_assistant(
     return f"助手：{folded_asst}"
 
 
+def _covers_fragment(packed: EvidenceItem, cand: EvidenceItem) -> bool:
+    outer, inner = packed.span, cand.span
+    if outer.path != inner.path or inner.start_line < outer.start_line:
+        return False
+    last = max(inner.start_line, inner.end_line)
+    if last > max(outer.start_line, outer.end_line):
+        return False
+    if (
+        outer.char_start is not None and outer.char_end is not None
+        and inner.char_start is not None and inner.char_end is not None
+    ):
+        return outer.char_start <= inner.char_start <= inner.char_end <= outer.char_end and cand.text in packed.text
+
+    # Markdown can split one physical line into several chunks without column offsets.
+    # In that case compare whole lines, not arbitrary substrings ("ALPHA" vs "not ALPHA").
+    if cand.text == packed.text:
+        return True
+    start = inner.start_line - outer.start_line
+    stop = last - outer.start_line + 1
+    return "\n" in packed.text and packed.text.split("\n")[start:stop] == cand.text.split("\n")
+
+
 def _is_duplicate_of_packed(
     cand: EvidenceItem,
     packed_roots: set[str],
-    packed_coords: list[tuple[str, int, int]],
+    packed_coords: list[EvidenceItem],
     packed_user_texts: set[str],
 ) -> bool:
-    """Three-layer deduplication: root_id -> (path, start_line, end_line) -> stripped user verbatim."""
+    """Three-layer deduplication: root_id -> covered fragment -> stripped user verbatim."""
     if cand.span.root_id in packed_roots:
         return True
     if cand.span.path and cand.span.start_line > 0:
-        for p, s, e in packed_coords:
-            if p == cand.span.path and s > 0 and s <= cand.span.start_line <= max(s, e):
+        for packed in packed_coords:
+            if _covers_fragment(packed, cand):
                 return True
     if cand.user_text:
         u_clean = strip_inline_dates(cand.user_text).strip()
@@ -382,12 +404,12 @@ def _is_duplicate_of_packed(
 def _register_packed(
     item: EvidenceItem,
     packed_roots: set[str],
-    packed_coords: list[tuple[str, int, int]],
+    packed_coords: list[EvidenceItem],
     packed_user_texts: set[str],
 ) -> None:
     packed_roots.add(item.span.root_id)
     if item.span.path and item.span.start_line > 0:
-        packed_coords.append((item.span.path, item.span.start_line, max(item.span.start_line, item.span.end_line)))
+        packed_coords.append(item)
     if item.user_text:
         u_clean = strip_inline_dates(item.user_text).strip()
         if u_clean:
@@ -421,7 +443,7 @@ def arbitrate_and_pack(view: AuthorizedView, adj: AdjudicationPlan) -> PackingPl
     dropped: dict[str, str] = {}
 
     packed_roots: set[str] = set()
-    packed_coords: list[tuple[str, int, int]] = []
+    packed_coords: list[EvidenceItem] = []
     packed_user_texts: set[str] = set()
 
     dry_runs = 0

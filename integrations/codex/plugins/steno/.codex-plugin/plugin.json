@@ -1,6 +1,6 @@
 {
   "name": "steno",
-  "version": "3.2.0",
+  "version": "3.2.1",
   "description": "Workspace memory, protected notes, published rules and local Codex transcripts.",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",

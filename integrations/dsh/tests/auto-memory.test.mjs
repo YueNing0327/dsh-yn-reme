@@ -10,6 +10,8 @@ import { Context } from '@deepseek-ai/cordis';
 import { SessionStore } from '@deepseek-ai/dsh-session';
 import { createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm';
 import { createAutoMemory } from '../plugins/dsh-steno-plugin/package/lib/auto-memory.mjs';
+import { createHostModel } from '../plugins/dsh-steno-plugin/package/lib/host-model-bridge.mjs';
+import { publicStatus } from '../plugins/dsh-steno-plugin/package/lib/workspace-view.mjs';
 
 const moment = Date.parse('2026-10-20T14:00:00Z');
 function deferred() {
@@ -228,6 +230,171 @@ test('a rejected payload blocks only that session, while another session drains'
   assert.deepEqual(f.requests.map(item => item.payload.messages[0].content[0].text), ['bad', 'good']);
   assert.equal(writer.status().queuedTurns, 2);
   assert.equal(writer.status().delivered, 1);
+});
+
+test('an unbindable host turn is quarantined without blocking this session or replaying on restart', async t => {
+  const f = fixture(t, { managed: true });
+  const route = { provider: 'other', model: 'example' };
+  const sessions = ['PRIVATE-one', 'PRIVATE-two'].map(id => ({
+    id, header: { cwd: f.space.dataDir }, requestHeader: () => ({ config: route }), requestContext: () => route,
+  }));
+  const services = {
+    llm: {
+      listProviders: () => [{ id: 'deepseek-account', name: 'DeepSeek Account' }],
+      prepareCall: () => assert.fail('No model calls'),
+    },
+    deepseekAccount: {
+      getState: async () => ({ status: 'credential-stored', links: { usageUrl: 'https://fixture.invalid/' } }),
+      getDeviceIdentity: async () => ({ userId: 'PRIVATE-account' }),
+    },
+  };
+  const hostModel = createHostModel({
+    on: () => () => {}, get: key => services[key],
+    sessions: { list: () => sessions, get: id => sessions.find(item => item.id === id) },
+  }, f.space);
+  await hostModel.ready;
+  t.after(() => hostModel.dispose());
+  f.space.backend = { hostModel, llmConfigured: true };
+  const first = f.start();
+  const bad = await turn(first, sessions[0], 'PRIVATE-unsupported');
+  route.provider = 'deepseek-account';
+  await turn(first, sessions[0], 'now-valid', { n: 2 });
+  await turn(first, sessions[1], 'other-session-control');
+  const before = first.status();
+  await first.dispose();
+  const restored = f.start();
+  await restored.flush();
+  await turn(restored, sessions[0], 'valid-after-reopen', { n: 3 });
+  const after = restored.status();
+  assert.deepEqual({
+    pending: [before.pendingCount, after.pendingCount],
+    sent: f.requests.map(r => [r.target.id, r.payload.messages[0].content[0].text]),
+  }, {
+    pending: [0, 0],
+    sent: [['project', 'now-valid'], ['project', 'other-session-control'], ['project', 'valid-after-reopen']],
+  });
+  assert.equal(bad.ok, false);
+  assert.equal(before.delivered, 2);
+  assert.equal(after.delivered, 1);
+  assert.equal(after.quarantinedBatches, 1);
+  assert.equal(publicStatus({ ...f.space, writer: restored }).quarantinedCount, 1);
+  assert.equal((await turn(restored, sessions[0], 'PRIVATE-unsupported')).duplicate, true);
+  assert.equal(f.requests.length, 3);
+  assert.equal(readFileSync(join(f.directory, 'accepted.turns'), 'utf8').trim().split('\n').length, 3);
+  const [record] = f.files();
+  assert.match(record, /dead-unbound-/);
+  assert.equal(JSON.parse(readFileSync(record, 'utf8')).modelBinding, '0'.repeat(64));
+  assert.match(f.errors.join('\n'), /quarantined.*unbound/);
+  assert.doesNotMatch(JSON.stringify([f.errors, before, after, bad]), /PRIVATE|0{64}/);
+  await restored.dispose();
+  f.space.autoMemoryEnabled = false;
+  const disabled = f.start();
+  assert.equal(disabled.status().quarantinedTurns, 1);
+  assert.equal(disabled.status().pendingCount, 0);
+});
+
+test('a retained all-zero v2 batch never falls back to an external model at startup', async t => {
+  const f = fixture(t, { paused: true });
+  const session = { id: 'same' };
+  const first = f.start();
+  await turn(first, session, 'denied');
+  const [path] = f.files();
+  await turn(first, session, 'valid', { n: 2 });
+  await first.dispose();
+  const batch = JSON.parse(readFileSync(path, 'utf8'));
+  writeFileSync(path, JSON.stringify({ ...batch, version: 2, modelBinding: '0'.repeat(64) }));
+  f.space.paused = false;
+  const restored = f.start();
+  await restored.flush();
+  assert.deepEqual(f.requests.map(r => r.payload.messages[0].content[0].text), ['valid']);
+  assert.equal(restored.status().quarantinedTurns, 1);
+  assert.equal(restored.status().pendingCount, 0);
+  restored.setPaused(true);
+  await turn(restored, session, 'queued', { n: 3 });
+  await restored.dispose();
+  const dead = f.files().find(file => file.includes('dead-unbound-'));
+  writeFileSync(dead, 'PRIVATE');
+  const reopened = f.start();
+  await reopened.flush();
+  assert.equal(reopened.status().unreadableDeadLetters, 1);
+  assert.deepEqual(f.requests.map(r => r.payload.messages[0].content[0].text), ['valid', 'queued']);
+  assert.equal(readFileSync(dead, 'utf8'), 'PRIVATE');
+  assert.match(f.errors.join('\n'), /unreadable dead letter/);
+  assert.doesNotMatch(f.errors.join('\n'), /PRIVATE/);
+});
+
+test('only repeated payload rejections release the FIFO, even across restarts', async t => {
+  for (const status of [400, 413, 415, 422]) {
+    const f = fixture(t);
+    f.onSend(async payload => payload.messages[0].content[0].text === 'bad'
+      ? { ok: false, status: f.requests.length === 1 ? 400 : status, error: 'PRIVATE' } : { ok: true });
+    const session = { id: 'same' };
+    const first = f.start();
+    await turn(first, session, 'bad');
+    await turn(first, session, 'good', { n: 2 });
+    assert.equal(first.status().pendingCount, 2);
+    await first.dispose();
+    const second = f.start();
+    await second.flush();
+    assert.equal(second.status().pendingCount, 0);
+    assert.equal(second.status().quarantinedBatches, 1);
+    await second.dispose();
+    await f.start().flush();
+    assert.deepEqual(f.requests.map(r => r.payload.messages[0].content[0].text), ['bad', 'bad', 'good']);
+    assert.deepEqual(f.requests[0].payload, f.requests[1].payload);
+    assert.match(f.files()[0], new RegExp('dead-http-' + status + '-'));
+    assert.doesNotMatch(JSON.stringify(f.errors), /PRIVATE/);
+  }
+});
+
+test('repeated backend, auth or temporary route failures keep the original FIFO intact', async t => {
+  const f = fixture(t);
+  const session = { id: 'same' };
+  const writer = f.start();
+  f.onSend(async () => { throw new Error('timeout'); });
+  await turn(writer, session, 'first');
+  await turn(writer, session, 'later', { n: 2 });
+  for (const status of [401, 408, 409, 429, 503]) {
+    f.onSend(async () => ({ ok: false, status, modelUnconfigured: status === 409, rejection: 'PRIVATE' }));
+    for (let count = 0; count < 2; count++) {
+      writer.setPaused(true);
+      assert.equal((await writer.setPaused(false)).ok, false);
+      assert.equal(writer.status().pendingCount, 2);
+    }
+  }
+  f.onSend(async () => ({ ok: true }));
+  writer.setPaused(true);
+  await writer.setPaused(false);
+  for (const item of f.requests.slice(0, -1)) assert.deepEqual(item.payload, f.requests[0].payload);
+  assert.equal(f.requests.at(-1).payload.messages[0].content[0].text, 'later');
+  assert.equal(writer.status().delivered, 2);
+  assert.equal(writer.status().quarantinedBatches, 0);
+  assert.doesNotMatch(f.errors.join('\n'), /PRIVATE/);
+});
+
+test('a synthetic model error or a rejected continuation cannot condemn the original payload', async t => {
+  let mode = 'exception';
+  const hostModel = {
+    begin: () => 'bound',
+    finish: () => 'a'.repeat(64),
+    async deliver(binding, payload, signal, send) {
+      if (mode === 'exception') return { ok: false, status: 422, rejection: 'unbound' };
+      const response = await send(payload);
+      if (mode === 'resume') return send({ request_id: payload.request_id, stenoResume: 'resume' });
+      return response;
+    },
+  };
+  const f = fixture(t, { backend: { hostModel, llmConfigured: true } });
+  f.onSend(async payload => payload.stenoResume ? { ok: false, status: 422 } : { ok: true });
+  const writer = f.start();
+  await turn(writer, { id: 'same' }, 'first');
+  for (mode of ['exception', 'resume', 'resume', 'normal']) {
+    writer.setPaused(true);
+    await writer.setPaused(false);
+  }
+  assert.equal(writer.status().delivered, 1);
+  assert.equal(writer.status().quarantinedBatches, 0);
+  assert.equal(new Set(f.requests.map(item => item.payload.request_id)).size, 1);
 });
 
 test('single writer lock, in-flight cancellation, safe replay and idempotent dispose', async t => {

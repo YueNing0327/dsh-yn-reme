@@ -4,7 +4,7 @@ import * as memoryPanel from './plugins/dsh-memory-panel/package/lib/index.js';
 import { unwrapVolatile } from './plugins/dsh-steno-plugin/package/lib/config.mjs';
 
 export const name = 'steno-memory';
-export const PLUGIN_VERSION = '3.2.0';
+export const PLUGIN_VERSION = '3.2.1';
 export const PACKAGE_NAME = '@yuening0327/dsh-steno-plugin';
 export const inject = ['tools', 'sessions'];
 

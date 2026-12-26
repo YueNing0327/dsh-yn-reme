@@ -157,12 +157,16 @@ class DueRequest:
         self.now = now
         self.daily_dir = daily_dir
         self.hits: set[str] = set()
+        self.invalidated_ids: frozenset[str] = frozenset()
 
     def apply(self, view: AuthorizedView, query: str, scores: Mapping[str, float] | None, statuses):
         self.hits.clear()
+        self.invalidated_ids = frozenset()
         if not view.records or self.now.year in (1, 9999):
             return view, scores
         index = self.cache.get(view, self.now, self.daily_dir)
+        # Clockwork must respect the same snapshot even if no positive due hits remain.
+        self.invalidated_ids = index.invalidated_ids
         ranked, clues = apply_due_time_boost(index, query, self.now, scores or {})
         for rid in list(clues):
             if statuses.get(rid) in ("cancelled", "superseded"):

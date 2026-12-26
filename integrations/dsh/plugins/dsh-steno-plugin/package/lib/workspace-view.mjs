@@ -16,6 +16,7 @@ export function publicStatus(space) {
     id: space.id, name: space.name, spaceStatus, autoMemoryEnabled,
     autoMemoryState: writer?.autoMemoryState ?? (autoMemoryEnabled ? 'delivery_failed' : 'disabled'),
     pendingCount: writer?.pendingCount ?? 0,
+    quarantinedCount: writer?.quarantinedTurns ?? 0,
     lastError: space.validationError?.message ?? writer?.lastError ?? (offline ? '记忆库暂时不可用。' : null),
     dreamEnabled: space.managed ? Boolean(space.backend?.dreamEnabled) : Boolean(space.autoDreamEnabled),
     validationError: space.validationError ?? null,

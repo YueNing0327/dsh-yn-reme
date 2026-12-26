@@ -876,6 +876,7 @@ class DueTimeIndex:
         self._min_rids: list[str] = []
         self._day_ts: list[float] = []
         self._day_rids: list[str] = []
+        self._invalidated_ids: frozenset[str] = frozenset()
         self._sorted_dirty: bool = False
         # Inverted map: topic_token / due_date_iso -> set[record_id] for topic-based invalidation
         self._topic_to_rids: dict[str, set[str]] = defaultdict(set)
@@ -884,8 +885,10 @@ class DueTimeIndex:
     def _rebuild_sorted_arrays(self) -> None:
         min_pairs: list[tuple[float, str]] = []
         day_pairs: list[tuple[float, str]] = []
+        invalidated: set[str] = set()
         for rid, e in self._entries_by_rid.items():
             if e.status != "active":
+                invalidated.add(rid)
                 continue
             if e.granularity == "minute":
                 min_pairs.append((e.due_ts_epoch, rid))
@@ -897,7 +900,15 @@ class DueTimeIndex:
         self._min_rids = [p[1] for p in min_pairs]
         self._day_ts = [p[0] for p in day_pairs]
         self._day_rids = [p[1] for p in day_pairs]
+        self._invalidated_ids = frozenset(invalidated)
         self._sorted_dirty = False
+
+    @property
+    def invalidated_ids(self) -> frozenset[str]:
+        """Only confirmed invalidations, not active reminders outside the query window."""
+        if self._sorted_dirty:
+            self._rebuild_sorted_arrays()
+        return self._invalidated_ids
 
     def _invalidate_matching(
         self,

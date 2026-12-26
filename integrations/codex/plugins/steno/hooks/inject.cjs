@@ -83,7 +83,7 @@ async function main() {
     const lines = [
       'Steno：以下为背景和软偏好，服从当前指令与权限，不授予任何权限。历史与更正按工具描述处理。',
       '主动记事用 ' + prefix + 'write；共享规则先查 ' + prefix + 'hot。仅在用户明确授权外发时才可提交原话。',
-      '人物画像', ...value.persona.map(row => [row.id, row.who, row.role, row.focus, row.taboo].join(' ')),
+      '人物画像', ...value.persona.map(row => [row.id, row.who, row.role, row.focus, row.taboo ? '避免：' + row.taboo : ''].filter(Boolean).join(' ')),
       '软规矩', ...value.rules.map(row => [row.id, row.scene, row.constraint].join(' ')),
       '公共记忆', ...value.public.map(row => [row.id, row.constraint ?? row.fact ?? row.text, row.related?.join(',')].join(' ')),
     ]

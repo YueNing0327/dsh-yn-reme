@@ -3,6 +3,7 @@ import { callHostModel } from './host-model.mjs';
 
 const provider = 'deepseek-account';
 const denied = '0'.repeat(64);
+export { denied as unboundModel };
 const digest = value => createHash('sha256').update(value).digest('hex');
 const unavailable = Object.freeze({ ok: false, status: 409, modelUnconfigured: true });
 

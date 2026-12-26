@@ -34,7 +34,7 @@
 | `id`、`name` | ID 为 1–64 位字母、数字、连字符、下划线，字母开头，排除系统保留名；ID 和显示名均不区分大小写去重。显示名省略时取 ID，默认空间显示「默认空间」。 |
 | `workspaceDirs` | 默认空列表。仅信宿主当前登记的同一会话对象及其不可变 `header.cwd`，不读工具参数、消息或代理自报路径。独立登记的嵌套工作区有自己的开关；普通子目录按目录边界选最长真实路径；拒绝重复绑定、重定向、失效路径。未绑定目录才可用默认空间。全外接且没有 default 时不额外建库，未绑定即拒绝。 |
 | `autoMemoryEnabled` | 新空间默认开。按会话采集正常完整轮次中的用户与助手文本，不取工具输出、推理或插件注入。关闭停止采集、投递与重试，既有待发保留。旧外接单库缺省关。 |
-| `autoMemoryInterval`、`autoMemoryRetryMs` | 每会话每 5 个有效轮次投递一次，范围 1–1000。每轮先持久化；跨日或重启恢复时可提前结批。失败按原批次 ID 指数重试，起始 1000 毫秒，最高 60000 毫秒。 |
+| `autoMemoryInterval`、`autoMemoryRetryMs` | 每会话每 5 个有效轮次投递一次，范围 1–1000。每轮先持久化；跨日或重启恢复时可提前结批。临时失败按原批次 ID 指数重试，起始 1000 毫秒，最高 60000 毫秒。 |
 | `autoDreamEnabled`、`dreamCron` | 默认关，五段 cron，默认 `0 23 * * *`，按后端时区静默整理。托管时变更计划会重启相应实例；外接时由原服务管理。 |
 | `sharedReadSpaces` | 默认空。A 中填写 B 的 ID 后，仅 A 的检索、找字、列目录和加载工具可显式传 `readSpace: "B"`，不做跨库合并、自动补查或反向授权。先核验 A 的服务；写入、自动记忆、热层和梦境不接受该授权。 |
 | `hotDir`、`sharedHotDir` | 默认独立；需共享时，参与者都要显式设 `sharedHotDir:true` 并指定同一外部目录，不得指向其他空间的数据树。热层故障不注入旧库快照。 |
@@ -42,6 +42,7 @@
 
 ## 执行与数据边界
 
+- 采集时无法绑定原模型的轮次，以及原始请求累计两次被 HTTP 400、413、415 或 422 拒绝的批次，会隔离到原库 `queue/dead-原因-批次ID.json`。文件保留私有原文供本机核查，不自动清除、重投、改道或记作签收。`overview` 的 `quarantinedCount` 单列可读隔离轮数，不计入 `pendingCount`；隔离文件损坏时保留文件并记日志。已绑定但原会话暂不可用、鉴权或网络故障仍按原顺序等待恢复。
 - 默认根目录是 `~/.steno`，可用 `workspaceDir` 或 `STENO_WORKSPACE_DIR` 指定独立根。DSH 保存用户设置；插件原子维护 `control/spaces.json`，保存端口、路径及绑定元数据，不保存令牌。工作区开关及自动记忆覆盖项存于 `control/workspaces.json`，会话首次绑定写入 `control/sessions/` 的散列文件名（不含对话、原始会话 ID 或凭据）。重启时用相同设置和同一根。移除项不删任何数据，状态记录本身不授予访问权。
 - 各空间默认位于 `spaces/<id>/`。其中 `memory/daily/`、`memory/digest/` 是可读写笔记；`memory/metadata/` 等为后端索引与任务状态；`hot/{rules,persona,public}.json` 为本区热层；`queue/` 为私有自动记忆队列；`control/instance-token` 为 32 随机字节的十六进制，HTTP 使用 `X-ReMe-API-Token`。保护数据根及队列的本机访问权限。不要把令牌放到记忆目录、设置或日志。
 - 托管进程共享根下的 `.venv` 与只读模型缓存（默认 `~/.cache/steno/models`）。可用 `STENO_PYTHON` 复用已安装正确 wheel 的解释器，`STENO_MODEL_CACHE_DIR` 指定缓存。每个空间单独占用运行内存。旧手工引导的环境不被后台强制升级。新包发版前要核对内置 wheel 内容，而非只看 Python 版本号。

@@ -143,6 +143,38 @@ async def test_l0_rejects_markdown_flags_and_future_knowledge(desktop):
     assert "forbidden" not in result.model_dump_json()
 
 
+@pytest.mark.parametrize(("topic", "separator"), [("quartz", ""), ("cobalt", "\n")])
+async def test_markdown_line_parts_survive_packing(desktop, topic, separator):
+    first = (topic + " ALPHA " + "gallery " * 30)[:249] + "。"
+    second = topic + " BETA"
+    await _write(desktop, f"digest/{topic}.md", first + separator + second)
+    chunks = list(desktop.store.file_chunks.values())
+    assert sorted((c.start_line, c.end_line) for c in chunks) == [(6, 6), (7, 7) if separator else (6, 6)]
+
+    result = await _search(desktop, topic, limit=18)
+    trace = result.metadata["runtime_trace"]
+    counts = result.metadata["counts"]
+    assert trace["r4_reranker_active"] and trace["l1_channel_counts"]["dialogue"] == counts["keyword"] == 2
+    assert counts["returned"] == counts["delivered"] == 2, (trace["final_tokens"], result.answer)
+    assert counts["supplemental"] == 0
+    assert result.answer.count(first) == result.answer.count(second) == 1
+
+    # The same deduplication guard also runs on neighbor refill after the primary limit.
+    limited = await _search(desktop, topic, limit=1)
+    assert limited.metadata["counts"]["supplemental"] == 1
+    assert limited.answer.count(first) == limited.answer.count(second) == 1
+
+
+async def test_duplicate_markdown_line_parts_are_still_deduplicated(desktop):
+    part = ("quartz ALPHA " + "gallery " * 30)[:249] + "。"
+    await _write(desktop, "digest/quartz.md", part * 2)
+    assert len({c.id for c in desktop.store.file_chunks.values()}) == 2
+    result = await _search(desktop, "quartz")
+    assert result.metadata["runtime_trace"]["l1_channel_counts"]["dialogue"] == 2
+    assert result.metadata["counts"]["returned"] == result.answer.count(part) == 1
+    assert result.metadata["counts"]["supplemental"] == 0
+
+
 @pytest.mark.parametrize("queries", [[], ["quartz", "mineral"]])
 async def test_same_file_refill_respects_visibility_revocation_and_scope(desktop, queries):
     path = "digest/rock.md"

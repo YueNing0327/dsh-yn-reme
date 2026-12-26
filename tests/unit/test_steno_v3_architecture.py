@@ -542,6 +542,28 @@ def test_l4_pre_commit_live_revocation_strips_revoked_and_orphan_date_clue():
         assert sp.user_verbatim_intact is True
 
 
+def test_l3_dedup_requires_coverage_not_just_overlapping_lines():
+    from reme.twinwake.steno_v3.l3_arbiter import _is_duplicate_of_packed, _register_packed
+
+    def item(root, text, start, end, **offsets):
+        span = SpanRef(root_id=root, path="digest/notes.md", start_line=start, end_line=end, **offsets)
+        return EvidenceItem(item_id=root, channel=ChannelKind.DIALOGUE, span=span, text=text)
+
+    roots, coords, users = set(), [], set()
+    _register_packed(item("note", "ALPHA\nBETA", 6, 7), roots, coords, users)
+    assert _is_duplicate_of_packed(item("note", "other projection", 6, 7), roots, coords, users)
+    assert _is_duplicate_of_packed(item("covered", "BETA", 7, 7), roots, coords, users)
+    assert not _is_duplicate_of_packed(item("partial", "BETA\nGAMMA", 7, 8), roots, coords, users)
+    assert not _is_duplicate_of_packed(item("different", "GAMMA", 7, 7), roots, coords, users)
+
+    _register_packed(item("prefix", "not ALPHA", 9, 9, char_start=0, char_end=9), roots, coords, users)
+    assert not _is_duplicate_of_packed(item("no_offset", "ALPHA", 9, 9), roots, coords, users)
+    covered = item("inside", "ALPHA", 9, 9, char_start=4, char_end=9)
+    separate = item("outside", "ALPHA", 9, 9, char_start=10, char_end=15)
+    assert _is_duplicate_of_packed(covered, roots, coords, users)
+    assert not _is_duplicate_of_packed(separate, roots, coords, users)
+
+
 def test_three_layer_dedup_and_latency_guardrail():
     """Verify inline-date/coordinate dedup avoids duplicate verbatim output and latency stays well under 50ms."""
     records = [

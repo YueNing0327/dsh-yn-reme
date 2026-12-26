@@ -173,12 +173,18 @@ test('publish and read back; original rules, conflicts, changed bindings and fai
 });
 
 test('actual hook command injects only on a verified main thread; no Stop collector', async t => {
-  const { cwd, home, file, requests } = await fixture(t);
+  const { cwd, home, file, requests, pool } = await fixture(t);
+  json(join(pool, 'pools/persona.json'), [
+    { id: 'U1', who: 'User', role: '作者', focus: '写作', taboo: '代发邮件' },
+    { id: 'A1', who: 'Assistant', taboo: '擅自发布' },
+    { id: 'A2', who: 'Reviewer', taboo: '' },
+    { id: 'A3', who: 'Editor' },
+  ]);
   const dir = join(import.meta.dirname, '../plugins/steno/hooks');
   const hooks = JSON.parse(readFileSync(join(dir, 'hooks.json'))).hooks;
   assert.deepEqual(Object.keys(hooks), ['SessionStart', 'UserPromptSubmit']);
-  async function fire(turn, extra) {
-    const child = spawn(process.execPath, [join(dir, 'inject.cjs')], {
+  async function fire(turn, extra, hookDir = dir) {
+    const child = spawn(process.execPath, [join(hookDir, 'inject.cjs')], {
       cwd, windowsHide: true, env: { ...process.env, CODEX_HOME: home, CODEX_THREAD_ID: id,
         STENO_REGISTRY: file, STENO_ENABLE_LEGACY_REME_ALIAS: '0' },
     });
@@ -191,10 +197,20 @@ test('actual hook command injects only on a verified main thread; no Stop collec
   }
   assert.equal(await fire('one', { agent_id: 'child' }), undefined);
   assert.equal(await fire('one', { cwd: home }), undefined);
-  assert.match(await fire('one', { hook_event_name: 'SessionStart', source: 'startup' }), /R01/);
+  const startup = await fire('one', { hook_event_name: 'SessionStart', source: 'startup' });
+  assert.match(startup, /R01/);
+  assert.deepEqual(startup.split('人物画像\n')[1].split('\n软规矩')[0].split('\n'), [
+    'U1 User 作者 写作 避免：代发邮件',
+    'A1 Assistant 避免：擅自发布',
+    'A2 Reviewer',
+    'A3 Editor',
+  ]);
   assert.equal(await fire('one'), undefined);
   assert.equal(await fire('one'), undefined);
-  assert.match(await fire('two', { hook_event_name: 'SessionStart', source: 'compact' }), /steno_write/);
+  const built = buildMarketplace('codex', join(temp(t), 'marketplace'));
+  const compact = await fire('two', { hook_event_name: 'SessionStart', source: 'compact' }, join(built, 'hooks'));
+  assert.match(compact, /steno_write/);
+  assert.equal(compact, startup);
   assert.deepEqual(requests.map(row => row.job), ['/health_check', '/health_check']);
 });
 

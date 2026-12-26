@@ -1,4 +1,8 @@
 import { digest, openMemoryQueue } from './auto-memory-queue.mjs';
+import { unboundModel } from './host-model-bridge.mjs';
+
+// Never treat a field supplied by a client or bridge as a local rejection reason.
+const batchRejection = Symbol('batchRejection');
 
 // DSH publishes synchronous session/event notifications. Keep only visible
 // text, never tool calls/results, reasoning, instructions or plugin injections.
@@ -54,7 +58,9 @@ export function createAutoMemory(space, { logger = console, env = process.env } 
   const attempts = new Map();
   const success = Object.freeze({ ok: true, spaceId });
   let queue;
-  let retained = { queuedTurns: 0, pendingBatches: 0 };
+  let retained = {
+    queuedTurns: 0, pendingBatches: 0, quarantinedBatches: 0, quarantinedTurns: 0, unreadableDeadLetters: 0,
+  };
   let running;
   let probe;
   let closing;
@@ -93,6 +99,7 @@ export function createAutoMemory(space, { logger = console, env = process.env } 
   }
 
   async function send(record) {
+    if (record.modelBinding === unboundModel) return { ok: false, [batchRejection]: 'unbound' };
     const payload = {
       request_id: record.id, session_id: record.sessionId,
       messages: record.turns.flat(), date: record.date,
@@ -107,7 +114,12 @@ export function createAutoMemory(space, { logger = console, env = process.env } 
       if (body?.request_id !== record.id || resume !== dispatched) throw new Error('Invalid model continuation');
       if (signal.aborted || (!resume && !canDeliver())) return { suspended: true };
       dispatched = true;
-      return space.client.request('auto_memory', body, space, space.requestTimeoutMs, signal);
+      const request = space.client.request('auto_memory', body, space, space.requestTimeoutMs, signal);
+      // Only the original HTTP request can establish a payload rejection.
+      // Bridge exceptions (including a synthetic 422) and resumes cannot.
+      return resume ? request : Promise.resolve(request).then(response =>
+        !response?.ok && !response?.modelUnconfigured && [400, 413, 415, 422].includes(response?.status)
+          ? { ...response, [batchRejection]: `http-${response.status}` } : response);
     };
     const hostModel = space.backend?.hostModel;
     if (hostModel) return hostModel.deliver(record.modelBinding, payload, signal, deliver);
@@ -116,6 +128,7 @@ export function createAutoMemory(space, { logger = console, env = process.env } 
   }
 
   async function run() {
+    let quarantined;
     try {
       while (canDeliver() && !retries.has('*')) {
         const record = queue.next(retries);
@@ -136,6 +149,12 @@ export function createAutoMemory(space, { logger = console, env = process.env } 
           missingRoutes.delete(record.sessionId);
         }
         if (!response?.ok) {
+          const rejection = response?.[batchRejection];
+          if (rejection && queue.reject(record.id, rejection)) {
+            attempts.delete(record.sessionId);
+            quarantined = failure(`batch quarantined (${rejection})`);
+            continue;
+          }
           const status = response?.status;
           const reason = response?.modelUnconfigured ? 'original session model unavailable' : transportError(status);
           const receipt = retry(sessionFailure(status) ? record.sessionId : '*', reason);
@@ -152,7 +171,7 @@ export function createAutoMemory(space, { logger = console, env = process.env } 
       }
       if (signal.aborted) return failure('stopped; pending batches retained');
       if (!canDeliver()) return suspended();
-      return retries.size ? errorReceipt() : success;
+      return retries.size ? errorReceipt() : quarantined ?? success;
     } catch {
       return retry('*', 'queue read, ownership or acknowledgement failure');
     } finally {
@@ -215,9 +234,9 @@ export function createAutoMemory(space, { logger = console, env = process.env } 
       const date = ['year', 'month', 'day'].map(unit => parts.find(part => part.type === unit).value).join('-');
       const hostModel = space.backend?.hostModel;
       const modelBinding = current.hostModel || hostModel
-        ? hostModel?.finish(current.hostModel === hostModel ? current.modelTurn : undefined, session) ?? '0'.repeat(64)
+        ? hostModel?.finish(current.hostModel === hostModel ? current.modelTurn : undefined, session) ?? unboundModel
         : undefined;
-      const sealed = queue.append(sessionId, date, messages, interval, modelBinding);
+      const sealed = queue.append(sessionId, date, messages, modelBinding === unboundModel ? 1 : interval, modelBinding);
       if (sealed === 'duplicate') return { ...success, duplicate: true };
       if (paused) return suspended();
       const delivery = drain();
@@ -256,10 +275,20 @@ export function createAutoMemory(space, { logger = console, env = process.env } 
     attempts.clear();
   }
 
+  function reportDeadLetters({ unreadableDeadLetters }) {
+    if (unreadableDeadLetters) {
+      logger?.error?.(`Steno [${spaceId}] auto_memory: ${unreadableDeadLetters} unreadable dead letter(s) retained`);
+    }
+  }
+
   function open() {
+    if (queue) return;
     try {
-      queue ??= openMemoryQueue(space);
+      queue = openMemoryQueue(space);
+      reportDeadLetters(queue.stats());
     } catch {
+      queue?.close();
+      queue = undefined;
       throw new Error(failure('cannot open queue (busy, invalid or foreign binding)').error);
     }
   }
@@ -307,8 +336,10 @@ export function createAutoMemory(space, { logger = console, env = process.env } 
       throw new Error(failure('cannot open queue (busy, invalid or foreign binding)').error);
     }
   } else if (space.dataDir) {
-    try { retained = openMemoryQueue(space, { inspectOnly: true }); }
-    catch { failure('cannot inspect retained queue'); }
+    try {
+      retained = openMemoryQueue(space, { inspectOnly: true });
+      reportDeadLetters(retained);
+    } catch { failure('cannot inspect retained queue'); }
   }
 
   return { capture, status, flush, setPaused, setEnabled, dispose: () => closing ??= stop() };

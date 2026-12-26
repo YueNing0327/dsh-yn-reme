@@ -323,6 +323,7 @@ class StenoV3Pipeline:
             supersedes_map=supersedes_map,
             head_map=head_map,
             status_map=status_map,
+            invalidated_due_ids=self.due_request.invalidated_ids if self.due_request else frozenset(),
         )
         event_items = build_enhanced_event_channel(
             view,
@@ -553,6 +554,8 @@ class StenoV3Pipeline:
                 supersedes_map=supersedes_map,
                 head_map=head_map,
                 status_map=status_map,
+                # The boost belongs to q0, but all queries share the same visible cancellations.
+                invalidated_due_ids=self.due_request.invalidated_ids if self.due_request else frozenset(),
             )
             e_i = build_enhanced_event_channel(
                 sub_view,

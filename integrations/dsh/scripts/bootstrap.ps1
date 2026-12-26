@@ -354,7 +354,7 @@ if model_id == DEFAULT_MODEL_ID or archive_url:
     url = archive_url or DEFAULT_ARCHIVE_URL
     zip_path = cache_dir / (DEFAULT_SUBDIR + ".zip.part")
     print(f"[steno-bootstrap] Downloading distilled 0.6B v2 weights anonymously from {url} ...")
-    req = urllib.request.Request(url, headers={"User-Agent": "steno-bootstrap/3.2.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "steno-bootstrap/3.2.1"})
     with urllib.request.urlopen(req, timeout=600, context=build_ssl_context()) as resp, zip_path.open("wb") as out:
         while True:
             buf = resp.read(1 << 20)

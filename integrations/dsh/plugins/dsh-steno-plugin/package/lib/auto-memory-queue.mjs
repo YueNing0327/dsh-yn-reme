@@ -34,9 +34,10 @@ export function openMemoryQueue(space, { inspectOnly = false } = {}) {
   const key = binding(space);
   let entries = new Map();
   const partials = new Map();
+  const isolated = { quarantinedBatches: 0, quarantinedTurns: 0, unreadableDeadLetters: 0 };
   let latest = 0;
 
-  // Keep no text beyond pending batches. Include stable host event IDs so
+  // Keep no text in the journal. Include stable host event IDs so
   // identical sentences in distinct turns remain distinct memories.
   const receipts = join(directory, 'accepted.turns');
   const known = new Set();
@@ -61,7 +62,7 @@ export function openMemoryQueue(space, { inspectOnly = false } = {}) {
   }
 
   if (inspectOnly) {
-    if (!existsSync(directory)) return { queuedTurns: 0, pendingBatches: 0 };
+    if (!existsSync(directory)) return { queuedTurns: 0, pendingBatches: 0, ...isolated };
   } else {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
   }
@@ -90,13 +91,16 @@ export function openMemoryQueue(space, { inspectOnly = false } = {}) {
     return join(directory, `autobatch-${id}.json`);
   }
 
-  function read(id) {
+  function read(id, deadName) {
     assertOwner();
     try {
       if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error();
-      const info = lstatSync(file(id));
+      const path = deadName ? join(directory, deadName) : file(id);
+      const info = lstatSync(path);
       if (!info.isFile() || info.nlink !== 1) throw new Error();
-      const record = JSON.parse(readFileSync(file(id), 'utf8'));
+      const record = JSON.parse(readFileSync(path, 'utf8'));
+      // Dead letters from a retired binding are neither pending nor ours to deduplicate.
+      if (deadName && /^[a-f0-9]{64}$/.test(record.binding) && record.binding !== key) return;
       const supported = record.version === 1 ? record.modelBinding === undefined :
         record.version === 2 && validModelBinding(record.modelBinding);
       if (!supported || record.id !== id || record.binding !== key ||
@@ -110,6 +114,12 @@ export function openMemoryQueue(space, { inspectOnly = false } = {}) {
       return record;
     } catch {
       // Never log JSON parser snippets: they may contain user messages.
+      // A damaged archive is not an active batch. Leave it untouched; live
+      // records, lease checks and queue binding checks still fail closed.
+      if (deadName) {
+        isolated.unreadableDeadLetters++;
+        return;
+      }
       throw new Error('invalid or foreign auto-memory batch');
     }
   }
@@ -149,6 +159,16 @@ export function openMemoryQueue(space, { inspectOnly = false } = {}) {
     });
     const pending = [];
     for (const name of readdirSync(directory)) {
+      const dead = /^dead-(?:unbound|http-\d{3})-([0-9a-f-]{36})\.json$/.exec(name);
+      if (dead) {
+        const record = read(dead[1], name);
+        if (record) {
+          isolated.quarantinedBatches++;
+          isolated.quarantinedTurns += record.turns.length;
+          for (const turn of record.turns) pending.push(fingerprint(record.sessionId, turn));
+        }
+        continue;
+      }
       if (!name.startsWith('autobatch-') || !name.endsWith('.json')) continue;
       const record = read(name.slice('autobatch-'.length, -5));
       const hashes = record.turns.map(turn => fingerprint(record.sessionId, turn));
@@ -215,6 +235,26 @@ export function openMemoryQueue(space, { inspectOnly = false } = {}) {
     entries.delete(id);
   }
 
+  function reject(id, reason) {
+    const record = read(id);
+    if (!record.sealed || !/^(?:unbound|http-\d{3})$/.test(reason)) throw new Error('invalid batch rejection');
+    // One retry for an explicit payload rejection, even across restarts.
+    // A turn captured without a binding can never acquire one retroactively.
+    if (reason !== 'unbound' && record.payloadRejected !== true) {
+      write({ ...record, payloadRejected: true });
+      return false;
+    }
+    // A single rename retains the original private batch, outside the replay
+    // namespace (including older writers). Never forge an acceptance receipt.
+    const path = join(directory, `dead-${reason}-${id}.json`);
+    if (existsSync(path)) throw new Error('duplicate dead letter');
+    renameSync(file(id), path);
+    entries.delete(id);
+    isolated.quarantinedBatches++;
+    isolated.quarantinedTurns += record.turns.length;
+    return true;
+  }
+
   function flush() {
     for (const id of partials.values()) seal(id);
   }
@@ -222,10 +262,10 @@ export function openMemoryQueue(space, { inspectOnly = false } = {}) {
   function stats() {
     let queuedTurns = 0;
     for (const info of entries.values()) queuedTurns += info.count;
-    return { queuedTurns, pendingBatches: entries.size };
+    return { queuedTurns, pendingBatches: entries.size, ...isolated };
   }
 
   // Disabled writers report retained work without creating a directory,
   // taking a lease, sealing batches or retaining any dialogue in memory.
-  return inspectOnly ? stats() : { append, next, acknowledge, flush, stats, close };
+  return inspectOnly ? stats() : { append, next, acknowledge, reject, flush, stats, close };
 }

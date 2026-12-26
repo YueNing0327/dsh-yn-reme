@@ -18,8 +18,8 @@ NOW = datetime.fromisoformat("2026-04-20T00:01:00+08:00")
 MEMO = "提醒我明天交房租。"
 
 
-def _note(path="daily/2026-04-19.md", text=MEMO, rid="rent"):
-    chunk = SimpleNamespace(id=rid, path=path, metadata={})
+def _note(path="daily/2026-04-19.md", text=MEMO, rid="rent", **metadata):
+    chunk = SimpleNamespace(id=rid, path=path, metadata=metadata)
     src = {"source_id": rid, "path": path, "utterances": [{"speaker": None, "text": text}]}
     return Evidence(chunk, src, text, None, None)
 
@@ -52,6 +52,51 @@ def test_due_no_lexical_overlap_without_dense_and_q0_only(multi):
     assert "今日事项" in result.text and MEMO in result.text
     assert result.trace.delivered_spans[0].root_id == "rent"
     assert "date_clue_text" not in evidence["rent"].source
+
+
+@pytest.mark.parametrize("multi", [False, True])
+def test_unlinked_topic_cancellation_mutes_only_the_cancelled_clue(multi):
+    now = datetime.fromisoformat("2026-04-20T12:00:00Z")
+    req = DueRequest(DueSnapshotCache(), now, "daily")
+    old = _note("digest/old.md", "提醒我2026-04-20去医院复查。", "old", timestamp="2026-04-19T11:00:00Z")
+    edit = _note("digest/new.md", "医院复查安排已经取消。", "new", timestamp="2026-04-19T14:00:00Z")
+    notes = {"old": old, "new": edit}
+
+    def search(**kwargs):
+        options = dict(evidence_map=notes, now=now, due_request=req, **kwargs)
+        if multi:
+            result = run_reme_multi_with_steno_v3(queries=["hello", "医院复查"], **options)
+        else:
+            result = run_reme_with_steno_v3(query="医院复查", **options)
+        assert result.commit_ok
+        return result.text
+
+    history = search()
+    assert not req.hits
+    assert old.body in history and edit.body in history and "已取消" in history
+    assert "今日事项" not in history
+
+    # A different valid reminder must survive, without reviving the old one.
+    notes["call"] = _note(
+        "digest/call.md", "Remind me to call in 45 minutes.", "call", timestamp="2026-04-20T11:25:00Z"
+    )
+    clues = search().split("【今日事项线索】", 1)[1]
+    assert req.hits == {"call"}
+    assert "约10分钟后到期" in clues and "医院复查" not in clues
+
+    # Invalidation is scoped to the authorized snapshot, never cached on the source.
+    del notes["call"]
+    active = search(revoked_ids=["new"])
+    assert req.hits == {"old"}
+    assert "【今日事项线索】" in active and "[2026-04-20 (今日事项)]" in active
+
+
+def test_clockwork_can_still_annotate_tomorrow_without_a_due_hit():
+    note = _note("digest/next.md", "提醒我2026-04-21去医院复查。", "next", timestamp="2026-04-19T11:00:00Z")
+    req = _request()
+    result = run_reme_with_steno_v3(query="医院复查", evidence_map={"next": note}, now=NOW, due_request=req)
+    assert not req.hits
+    assert result.commit_ok and "[2026-04-21 (明日事项)]" in result.text
 
 
 def test_undated_note_keeps_original_retrieval_and_unknown_transcript_is_not_dated():

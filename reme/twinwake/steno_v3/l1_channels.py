@@ -493,6 +493,7 @@ def build_verbatim_channel(
     supersedes_map: Mapping[str, tuple[str, ...]] | None = None,
     head_map: Mapping[str, tuple[str, ...]] | None = None,
     status_map: Mapping[str, str] | None = None,
+    invalidated_due_ids: frozenset[str] = frozenset(),
 ) -> list[EvidenceItem]:
     """L1-Ch2: Five4 authorized user verbatim, Clockwork (due/cancel-mute), and Links head resolution.
 
@@ -529,7 +530,7 @@ def build_verbatim_channel(
         linked = supersedes_map.get(rec.record_id, ()) if supersedes_map else ()
         has_five4 = bool(rec.extra.get("five4_op") or rec.extra.get("five4_item") or rec.extra.get("five4_target"))
         date_clue = ""
-        if rec.timestamp or rec.extra.get("date_clue_text"):
+        if rec.record_id not in invalidated_due_ids and (rec.timestamp or rec.extra.get("date_clue_text")):
             date_clue = evaluate_clockwork_clue(
                 rec,
                 now_dt=view.now,

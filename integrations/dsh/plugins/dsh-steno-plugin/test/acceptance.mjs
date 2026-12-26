@@ -209,7 +209,7 @@ await runCase('syntax: node --check on all .mjs files', () => {
   for (const file of mjsFiles) {
     execFileSync(process.execPath, ['--check', file], { stdio: 'pipe' });
   }
-  assert.equal(PLUGIN_VERSION, '3.2.0');
+  assert.equal(PLUGIN_VERSION, '3.2.1');
 });
 
 // 2. Zero UTF-8 BOM across entire deliverable

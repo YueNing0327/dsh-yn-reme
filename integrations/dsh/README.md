@@ -2,13 +2,17 @@
 
 [中文说明](./README_ZH.md)
 
-**Steno** (`@yuening0327/dsh-steno-plugin` v3.2.0) is an independent, local-first long-term memory suite for **DeepSeek Harness (DSH)**, developed in [YueNing0327/dsh-yn-steno](https://github.com/YueNing0327/dsh-yn-steno) on top of [AgentScope ReMe](https://github.com/agentscope-ai/ReMe).
+**Steno** (`@yuening0327/dsh-steno-plugin` v3.2.1) is an independent, local-first long-term memory suite for **DeepSeek Harness (DSH)**, developed in [YueNing0327/dsh-yn-steno](https://github.com/YueNing0327/dsh-yn-steno) on top of [AgentScope ReMe](https://github.com/agentscope-ai/ReMe).
 
 A single installation from `integrations/dsh` (source checkout or prebuilt `.tgz` release tarball) delivers:
 - **6 unified `steno_*` agent tools**: `steno_search`, `steno_find`, `steno_list`, `steno_load`, `steno_write` (atomic create-only), and `steno_hot`.
 - **Hot-layer system prompt attachment** (`order: 10300`, `interpolate: false`, `WeakMap` session snapshot, no fallback on failure).
 - **Merged read-only multi-space memory sidebar panel** (`remePanel/*` RPC gateway with strict read-only boundary — zero write, `auto_memory`, or `auto_dream` triggers from the panel).
 - **Zero-env out-of-the-box auto-discovery** and deterministic first-run bootstrap scripts (`scripts/bootstrap.ps1` and `scripts/bootstrap.sh`).
+
+### 3.2.1 fixes
+
+Preserve distinct fragments on the same line, order corrections across time zones, suppress cancelled reminders, label Codex persona constraints and isolate invalid DSH queue batches.
 
 ### 3.2.0 client changes
 
@@ -53,10 +57,10 @@ By default, Steno v3 prepares local indexes in the background after the HTTP lis
 
 Install a multi-space plugin tarball including the Python wheel into DSH. Earlier single-library builds do not include this feature. The plugin provisions one `default` space. No port, router script or manual bootstrap is required. First use needs Python 3.11+ with venv and pip and access to dependency and weight sources or suitable local caches.
 
-For a fresh install, download the [release tarball](https://github.com/YueNing0327/dsh-yn-steno/releases/download/v3.2.0/yuening0327-dsh-steno-plugin-3.2.0.tgz), verify it against [SHA256SUMS.txt](https://github.com/YueNing0327/dsh-yn-steno/releases/download/v3.2.0/SHA256SUMS.txt) and run the command below from the download directory. Before upgrading existing libraries, back them up and review [migration and rollback](docs/spaces-migration.md).
+For a fresh install, download the [release tarball](https://github.com/YueNing0327/dsh-yn-steno/releases/download/v3.2.1/yuening0327-dsh-steno-plugin-3.2.1.tgz), verify it against [SHA256SUMS.txt](https://github.com/YueNing0327/dsh-yn-steno/releases/download/v3.2.1/SHA256SUMS.txt) and run the command below from the download directory. Before upgrading existing libraries, back them up and review [migration and rollback](docs/spaces-migration.md).
 
 ```sh
-dsh plugin --profile desktop add ./yuening0327-dsh-steno-plugin-3.2.0.tgz
+dsh plugin --profile desktop add ./yuening0327-dsh-steno-plugin-3.2.1.tgz
 ```
 
 Open an existing workspace in DSH, then open the Steno component under Plugins. Turn on independent memory for that workspace; use its path to tell identical names apart. Rename workspaces in DSH. Automatic memory is a separate switch per library; dream status is read-only. The Steno sidebar panel shows the session's library separately from the one you are browsing.

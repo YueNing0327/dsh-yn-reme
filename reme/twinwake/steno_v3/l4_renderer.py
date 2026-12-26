@@ -21,6 +21,7 @@ from .contracts import (
     RenderReceipt,
     StageTrace,
 )
+from .five4_engine import chronology_key
 from .l0_auth import verify_commit_authorization
 
 ANTI_FABRICATION_CONTRACT = (
@@ -139,7 +140,7 @@ def render_draft(
     # primaries + P3 neighbors together in strict chronological/turn order so causal chains stay contiguous.
     ordered_mem = sorted(
         (*p1_primary, *p3_neighbors),
-        key=lambda it: (it.timestamp or "", it.turn if it.turn is not None else 0, it.item_id),
+        key=lambda it: chronology_key(it.timestamp, it.turn, it.item_id),
     )
     mem_entries: list[tuple[EvidenceItem | None, str]] = [
         (it, _format_item_block(it, text_overrides)) for it in ordered_mem
