@@ -7,6 +7,7 @@ import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { verifyToken } from './space-plan.mjs';
+import { createHostModel } from './host-model-bridge.mjs';
 
 const packageDir = fileURLToPath(new URL('../../../../', import.meta.url));
 const worker = fileURLToPath(new URL('managed_backend.py', import.meta.url));
@@ -191,7 +192,7 @@ function recordPid(file, pid) {
 
 /** Only an explicitly managed space can own this handle. External endpoints are never adopted. */
 export async function startBackend(space, {
-  rootDir, homeDir, env = process.env, logger, signal, spawnImpl = spawn, fetchImpl = globalThis.fetch,
+  rootDir, homeDir, env = process.env, logger, signal, ctx, spawnImpl = spawn, fetchImpl = globalThis.fetch,
 }) {
   const endpoint = new URL(space.endpoint);
   if (!space.managed || endpoint.protocol !== 'http:' || endpoint.hostname !== '127.0.0.1'
@@ -215,9 +216,6 @@ export async function startBackend(space, {
     dreamCron: space.dreamCron || '0 23 * * *',
     llmConfigured: Boolean(env.LLM_API_KEY?.trim() || env.LLM_BASE_URL?.trim() || env.LLM_BACKEND === 'ollama'),
   };
-  if (!settings.llmConfigured && (space.autoMemoryEnabled || space.autoDreamEnabled)) {
-    logger?.warn?.(`Steno [${space.id}] auto memory will remain queued and dreaming paused: configure LLM_BASE_URL or LLM_API_KEY`);
-  }
   const childEnv = {
     ...shared,
     REME_API_TOKEN: token, REME_DESKTOP_HOME: space.dataDir,
@@ -226,7 +224,6 @@ export async function startBackend(space, {
     HF_HOME: shared.STENO_MODEL_CACHE_DIR, HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1',
     NO_PROXY: [env.NO_PROXY, 'localhost,127.0.0.1,::1'].filter(Boolean).join(','),
   };
-  const args = ['-I', '-B', '-X', 'utf8', worker, JSON.stringify(settings)];
   const control = privatePath(join(space.dataDir, 'control'), true);
   mkdirSync(control, { recursive: true });
   const log = join(control, 'backend.log');
@@ -235,12 +232,33 @@ export async function startBackend(space, {
   for (const name of ['daily', 'digest', 'metadata', 'session', 'mem_session', 'resource']) {
     privatePath(join(settings.workspace, name), true);
   }
-  const handle = launch(python, args, space.dataDir, childEnv, log, spawnImpl);
+  const hostModel = settings.llmConfigured ? undefined : createHostModel(ctx, space);
+  if (hostModel) {
+    // The worker has no account, no host API key and no provider URL. Only
+    // the original auto_memory request can drive a model exchange.
+    settings.hostModel = true;
+    settings.autoDreamEnabled = false;
+    Object.assign(childEnv, {
+      LLM_BACKEND: 'openai', LLM_MODEL_NAME: 'steno-host', LLM_API_KEY: 'in-process',
+      LLM_BASE_URL: 'http://steno.invalid/v1', STENO_LLM_STREAM: '0',
+    });
+  } else if (!settings.llmConfigured && (space.autoMemoryEnabled || space.autoDreamEnabled)) {
+    logger?.warn?.(`Steno [${space.id}] auto memory will remain queued and dreaming paused: configure LLM_BASE_URL or LLM_API_KEY`);
+  }
+  const args = ['-I', '-B', '-X', 'utf8', worker, JSON.stringify(settings)];
+  let handle;
+  try {
+    handle = launch(python, args, space.dataDir, childEnv, log, spawnImpl);
+  } catch (error) {
+    hostModel?.dispose();
+    throw error;
+  }
   const pid = handle.child.pid;
   const pidFile = join(space.dataDir, 'steno-managed.pid');
   const lifetime = new AbortController();
   let ownsPidFile = false;
   handle.exited.then(code => {
+    hostModel?.dispose();
     lifetime.abort(new Error(`Backend exited (${code}); see ${log}`));
     try {
       if (ownsPidFile && readFileSync(pidFile, 'utf8').trim() === String(pid)) unlinkSync(pidFile);
@@ -250,11 +268,16 @@ export async function startBackend(space, {
   if (signal) signals.push(signal);
   try {
     await waitReady(handle, space, token, fetchImpl, AbortSignal.any(signals));
+    await hostModel?.ready;
     handle.assertRunning();
     recordPid(pidFile, pid);
     ownsPidFile = true;
     logger?.info?.(`Steno [${space.id}] managed backend ready (pid=${pid})`);
-    return { pid, dispose: handle.stop, assertRunning: handle.assertRunning };
+    return {
+      pid, dispose: handle.stop, assertRunning: handle.assertRunning, hostModel,
+      dreamEnabled: settings.autoDreamEnabled && settings.llmConfigured,
+      get llmConfigured() { return hostModel?.configured ?? settings.llmConfigured; },
+    };
   } catch (error) {
     await handle.stop();
     throw error.name === 'AbortError' && error.cause ? error.cause : error;

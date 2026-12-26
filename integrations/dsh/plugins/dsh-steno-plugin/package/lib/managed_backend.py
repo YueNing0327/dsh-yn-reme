@@ -6,14 +6,123 @@ import os
 import socket
 import sys
 import threading
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from pathlib import Path
+from secrets import token_hex
 from urllib.parse import urlsplit
 
+import httpx
 import uvicorn
 from fastapi import HTTPException
 
 from reme.config import resolve_app_config
 from reme.core.application import Application
+from reme.schema import Request
+
+
+class HostTransport(httpx.AsyncBaseTransport):
+    """An in-process OpenAI transport, not a network client.
+
+    Each model call suspends exactly its own auto_memory task. Its authenticated
+    caller receives a one-shot continuation and returns only that call's answer.
+    No extra port, host credentials, or global "current session" is involved.
+    """
+
+    def __init__(self):
+        self.current = ContextVar("steno_exchange")
+        self.waiting = {}
+        self.tasks = set()
+
+    def finished(self, task):
+        self.tasks.discard(task)
+        if not task.cancelled():
+            task.exception()  # An abandoned request may no longer have an awaiter.
+
+    async def handle_async_request(self, request):
+        exchange = self.current.get()
+        answer = asyncio.get_running_loop().create_future()
+        key = token_hex(32)
+        try:
+            exchange.put_nowait((key, json.loads(request.content), answer))
+            reply = await asyncio.wait_for(answer, 130)
+            return httpx.Response(200, json=reply)
+        except TimeoutError as exc:
+            # The original caller is gone; do not invoke the SDK retry path.
+            raise asyncio.CancelledError from exc
+        finally:
+            self.waiting.pop(key, None)
+
+    async def advance(self, job, data):
+        request_id = data["request_id"]
+        if "stenoResume" in data:
+            key = data["stenoResume"]
+            pending = self.waiting.get(key) if isinstance(key, str) else None
+            if not pending or pending[0] != request_id:
+                raise HTTPException(409, "Invalid model continuation")
+            del self.waiting[key]
+            _, task, exchange, answer = pending
+            if not data.get("completion"):
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise HTTPException(409, "Model exchange cancelled")
+            answer.set_result(data["completion"])
+        else:
+            exchange = asyncio.Queue()
+            token = self.current.set(exchange)
+            try:
+                task = asyncio.create_task(job(**data))
+                self.tasks.add(task)
+                task.add_done_callback(self.finished)
+            finally:
+                self.current.reset(token)
+        prompt = asyncio.create_task(exchange.get())
+        try:
+            await asyncio.wait([task, prompt], return_when=asyncio.FIRST_COMPLETED)
+            if task.done():
+                return await task
+            key, body, answer = prompt.result()
+            self.waiting[key] = (request_id, task, exchange, answer)
+            return {
+                "success": True,
+                "metadata": {"stenoPrompt": {"request_id": request_id, "resume": key, "body": body}},
+            }
+        except BaseException:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+        finally:
+            prompt.cancel()
+            await asyncio.gather(prompt, return_exceptions=True)
+
+    def install(self, app, api):
+        model = app.context.components["as_llm"]["default"]
+        lifespan = api.router.lifespan_context
+
+        @asynccontextmanager
+        async def managed_exchange(application):
+            # Close waiting tasks before ReMe tears down the job, its stores
+            # and model. The client closes even if no model was constructed.
+            async with httpx.AsyncClient(transport=self, trust_env=False) as client:
+                model.kwargs.update(max_retries=0, client_kwargs={"http_client": client, "max_retries": 0})
+                async with lifespan(application) as state:
+                    try:
+                        yield state
+                    finally:
+                        active = list(self.tasks)
+                        for task in active:
+                            task.cancel()
+                        await asyncio.gather(*active, return_exceptions=True)
+                        self.waiting.clear()
+
+        api.router.lifespan_context = managed_exchange
+
+        @api.post("/auto_memory")
+        async def host_auto_memory(request: Request):
+            data = request.model_dump(exclude_unset=True)
+            if not isinstance(data.get("request_id"), str):
+                raise HTTPException(400, "Missing request ID")
+            return await self.advance(app.context.jobs["auto_memory"], data)
 
 
 def lock_instance(handle):
@@ -104,7 +213,9 @@ def run(settings, listener):
     service = app.context.service
     service.build_service(app, api_token=os.environ.pop("REME_API_TOKEN"))
     service.add_jobs(app)
-    if not settings["llmConfigured"]:
+    if settings.get("hostModel"):
+        HostTransport().install(app, service.service)
+    elif not settings["llmConfigured"]:
         # Do not persist raw dialogue or let a model SDK infer an unrelated
         # provider from the desktop process's own environment.
         @service.service.post("/auto_memory")
