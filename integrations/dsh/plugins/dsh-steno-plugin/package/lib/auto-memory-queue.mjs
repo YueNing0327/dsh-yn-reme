@@ -25,14 +25,18 @@ function validMessage(message) {
 
 // Persist each turn before starting any network work. Only metadata is kept
 // in memory while the backend is offline. A sealed request never changes.
-export function openMemoryQueue(space) {
+export function openMemoryQueue(space, { inspectOnly = false } = {}) {
   const directory = join(space.dataDir, 'queue');
   const key = binding(space);
   let entries = new Map();
   const partials = new Map();
   let latest = 0;
 
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  if (inspectOnly) {
+    if (!existsSync(directory)) return { queuedTurns: 0, pendingBatches: 0 };
+  } else {
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+  }
   const real = join(realpathSync.native(space.dataDir), 'queue');
   function checkDirectory() {
     if (realpathSync.native(directory) !== real || !lstatSync(directory).isDirectory()) {
@@ -40,15 +44,16 @@ export function openMemoryQueue(space) {
     }
   }
   checkDirectory();
-  const owner = acquireLease(join(directory, '.lock'));
+  const owner = inspectOnly ? undefined : acquireLease(join(directory, '.lock'));
 
   function assertOwner() {
     checkDirectory();
-    owner();
+    owner?.();
     if (binding(space) !== key) throw new Error('queue binding changed');
   }
 
   function close() {
+    if (!owner) return;
     checkDirectory();
     unlinkSync(owner());
   }
@@ -60,7 +65,9 @@ export function openMemoryQueue(space) {
   function read(id) {
     assertOwner();
     try {
-      if (!/^[0-9a-f-]{36}$/.test(id) || !lstatSync(file(id)).isFile()) throw new Error();
+      if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error();
+      const info = lstatSync(file(id));
+      if (!info.isFile() || info.nlink !== 1) throw new Error();
       const record = JSON.parse(readFileSync(file(id), 'utf8'));
       if (record.version !== 1 || record.id !== id || record.binding !== key ||
           typeof record.sealed !== 'boolean' || !Number.isSafeInteger(record.order) ||
@@ -157,5 +164,7 @@ export function openMemoryQueue(space) {
     return { queuedTurns, pendingBatches: entries.size };
   }
 
-  return { append, next, acknowledge, flush, stats, close };
+  // Disabled writers report retained work without creating a directory,
+  // taking a lease, sealing batches or retaining any dialogue in memory.
+  return inspectOnly ? stats() : { append, next, acknowledge, flush, stats, close };
 }

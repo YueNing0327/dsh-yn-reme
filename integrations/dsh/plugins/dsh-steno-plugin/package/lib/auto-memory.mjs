@@ -26,7 +26,7 @@ function captureMessage(event, sessionId) {
 
 function transportError(status) {
   if (status === 401 || status === 403) return `authentication failed (HTTP ${status})`;
-  if (status) return `request rejected (HTTP ${status})`;
+  if (Number.isInteger(status) && status >= 100 && status <= 599) return `request rejected (HTTP ${status})`;
   return 'backend unavailable or timed out';
 }
 
@@ -35,36 +35,50 @@ function sessionFailure(status) {
     (status >= 400 && status < 500 && ![401, 403, 404, 405, 408, 429].includes(status));
 }
 
-export function createAutoMemory(space, { logger = console } = {}) {
+export function createAutoMemory(space, { logger = console, env = process.env } = {}) {
   const { id: spaceId, autoMemoryInterval: interval = 5 } = space;
-  const enabled = space.autoMemoryEnabled === true;
+  let enabled = space.autoMemoryEnabled === true;
+  let paused = space.paused === true;
+  // The worker's actual startup flag takes precedence over inherited settings.
+  // An external service's model is not described by the desktop environment.
+  const missingModel = () => space.managed && !(space.backend?.llmConfigured ??
+    Boolean(env.LLM_API_KEY?.trim() || env.LLM_BASE_URL?.trim() || env.LLM_BACKEND === 'ollama'));
+  let reportedMissingModel = false;
   const calendar = new Intl.DateTimeFormat('en-US', {
     timeZone: space.timezone, year: 'numeric', month: '2-digit', day: '2-digit',
   });
-  const turns = new WeakMap();
+  let turns = new WeakMap();
   const controller = new AbortController();
   const { signal } = controller;
   const retries = new Map();
   const attempts = new Map();
   const success = Object.freeze({ ok: true, spaceId });
   let queue;
+  let retained = { queuedTurns: 0, pendingBatches: 0 };
   let running;
   let probe;
   let closing;
-  let lastError;
+  let lastError = null;
   let delivered = 0;
 
+  const canDeliver = () => enabled && !paused && !signal.aborted;
+  const suspended = () => enabled ? { ...success, paused: true } : { ...success, disabled: true };
+  const errorReceipt = () => ({ ok: false, spaceId, error: `Steno [${spaceId}] auto_memory: ${lastError}` });
+
   function failure(reason) {
-    lastError = `Steno [${spaceId}] auto_memory: ${reason}`;
-    if (!signal.aborted) logger?.error?.(lastError);
-    return { ok: false, spaceId, error: lastError };
+    // Keep internal identifiers out of the UI-facing status. Only emit a
+    // controlled diagnostic; backend errors may include credentials or text.
+    lastError = reason;
+    const result = errorReceipt();
+    if (!signal.aborted) logger?.error?.(result.error);
+    return result;
   }
 
   // Preserve FIFO per session, while a malformed request cannot starve a
   // different session. Auth/network errors back off this entire space only.
   function retry(key, message) {
     const result = failure(message);
-    if (signal.aborted || retries.has(key)) return result;
+    if (!canDeliver() || retries.has(key)) return result;
     const count = attempts.get(key) || 0;
     attempts.set(key, count + 1);
     const delay = Math.min(space.autoMemoryRetryMaxMs ?? 60000,
@@ -80,7 +94,7 @@ export function createAutoMemory(space, { logger = console } = {}) {
 
   async function run() {
     try {
-      while (!signal.aborted && !retries.has('*')) {
+      while (canDeliver() && !retries.has('*')) {
         const record = queue.next(retries);
         if (!record) break;
         const payload = {
@@ -94,19 +108,26 @@ export function createAutoMemory(space, { logger = console } = {}) {
           // Client exceptions and server replies may contain private text.
         }
         if (signal.aborted) break;
+        // Do not classify every 503 (including overload) as a missing model.
+        reportedMissingModel = response?.status === 503 && typeof response.error === 'string' &&
+          response.error.endsWith('Steno auto memory requires LLM_BASE_URL or LLM_API_KEY');
         if (!response?.ok) {
           const status = response?.status;
-          retry(sessionFailure(status) ? record.sessionId : '*', transportError(status));
+          const receipt = retry(sessionFailure(status) ? record.sessionId : '*', transportError(status));
+          if (!canDeliver()) return receipt;
           continue;
         }
+        // A switch stops the *next* send, not the acknowledgement of a send
+        // already accepted by this exact backend. Never redirect or re-issue it.
         queue.acknowledge(record.id);
         attempts.delete(record.sessionId);
         attempts.delete('*');
-        if (!retries.size) lastError = undefined;
+        if (!retries.size) lastError = null;
         delivered++;
       }
       if (signal.aborted) return failure('stopped; pending batches retained');
-      return retries.size ? { ok: false, spaceId, error: lastError } : success;
+      if (!canDeliver()) return suspended();
+      return retries.size ? errorReceipt() : success;
     } catch {
       return retry('*', 'queue read, ownership or acknowledgement failure');
     } finally {
@@ -122,9 +143,10 @@ export function createAutoMemory(space, { logger = console } = {}) {
   // A partial turn must also report a failed bound backend, even when the
   // configured batching threshold does not yet allow a write.
   function checkPartial() {
-    probe ??= Promise.resolve().then(() => space.check(signal)).then(
+    probe ??= Promise.resolve().then(() => canDeliver() && space.check(signal)).then(
       () => {
-        if (!retries.size) lastError = undefined;
+        if (!canDeliver()) return suspended();
+        if (!attempts.size) lastError = null;
         return success;
       },
       () => failure('backend or authentication unavailable; turn queued'),
@@ -134,7 +156,7 @@ export function createAutoMemory(space, { logger = console } = {}) {
 
   function capture(session, event) {
     if (signal.aborted) return failure('writer stopped');
-    if (!enabled) return { ...success, disabled: true };
+    if (!enabled) return suspended();
     try {
       if (event.type === 'turn/start') {
         const sessionId = `dsh-${digest(session.id).slice(0, 24)}`;
@@ -163,6 +185,7 @@ export function createAutoMemory(space, { logger = console } = {}) {
       const parts = calendar.formatToParts(new Date(latest));
       const date = ['year', 'month', 'day'].map(unit => parts.find(part => part.type === unit).value).join('-');
       const sealed = queue.append(sessionId, date, messages, interval);
+      if (paused) return suspended();
       const delivery = drain();
       if (sealed) return delivery;
       return Promise.all([delivery, checkPartial()]).then(([result, check]) => result.ok ? check : result);
@@ -174,7 +197,7 @@ export function createAutoMemory(space, { logger = console } = {}) {
 
   function flush() {
     if (signal.aborted) return failure('writer stopped');
-    if (!enabled) return { ...success, disabled: true };
+    if (!canDeliver()) return suspended();
     try {
       queue.flush();
       return drain();
@@ -184,32 +207,75 @@ export function createAutoMemory(space, { logger = console } = {}) {
   }
 
   function status() {
+    const stats = queue?.stats() ?? retained;
+    const autoMemoryState = !enabled ? 'disabled' : paused ? 'paused_by_switch' :
+      missingModel() || reportedMissingModel ? 'model_unconfigured' : lastError ? 'delivery_failed' : 'running';
     return {
       spaceId, enabled, interval, running: Boolean(running), delivered, lastError,
-      ...(queue?.stats() ?? { queuedTurns: 0, pendingBatches: 0 }),
+      autoMemoryEnabled: enabled, autoMemoryState, pendingCount: stats.queuedTurns, ...stats,
     };
+  }
+
+  function cancelRetries() {
+    for (const timer of retries.values()) clearTimeout(timer);
+    retries.clear();
+    attempts.clear();
+  }
+
+  function open() {
+    try {
+      queue ??= openMemoryQueue(space);
+    } catch {
+      throw new Error(failure('cannot open queue (busy, invalid or foreign binding)').error);
+    }
+  }
+
+  function setPaused(value) {
+    if (signal.aborted) return failure('writer stopped');
+    if (typeof value !== 'boolean') throw new TypeError('Expected a boolean');
+    if (paused === value) return canDeliver() ? success : suspended();
+    paused = value;
+    // Keep unfinished turns: old sessions still belong to this writer.
+    if (!canDeliver()) cancelRetries();
+    return flush();
+  }
+
+  function setEnabled(value) {
+    if (signal.aborted) return failure('writer stopped');
+    if (typeof value !== 'boolean') throw new TypeError('Expected a boolean');
+    if (enabled === value) return canDeliver() ? success : suspended();
+    if (value) open();
+    else {
+      // Never reconstruct a turn across a period of disabled collection.
+      turns = new WeakMap();
+      cancelRetries();
+    }
+    enabled = value;
+    return flush();
   }
 
   async function stop() {
     controller.abort();
-    for (const timer of retries.values()) clearTimeout(timer);
-    retries.clear();
+    cancelRetries();
     await Promise.all([running, probe]);
     queue?.close();
   }
 
   if (enabled) {
+    open();
     try {
-      queue = openMemoryQueue(space);
-      if (queue.stats().pendingBatches) {
+      if (!paused && queue.stats().pendingBatches) {
         queue.flush();
         void drain();
       }
     } catch {
-      queue?.close();
+      queue.close();
       throw new Error(failure('cannot open queue (busy, invalid or foreign binding)').error);
     }
+  } else if (space.dataDir) {
+    try { retained = openMemoryQueue(space, { inspectOnly: true }); }
+    catch { failure('cannot inspect retained queue'); }
   }
 
-  return { capture, status, flush, dispose: () => closing ??= stop() };
+  return { capture, status, flush, setPaused, setEnabled, dispose: () => closing ??= stop() };
 }

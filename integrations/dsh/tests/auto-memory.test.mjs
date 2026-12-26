@@ -41,8 +41,8 @@ function fixture(t, overrides = {}) {
   function files() {
     return readdirSync(directory).filter(name => name.endsWith('.json')).map(name => join(directory, name));
   }
-  function start() {
-    const writer = createAutoMemory(space, { logger: { error: text => errors.push(text) } });
+  function start(env = {}) {
+    const writer = createAutoMemory(space, { logger: { error: text => errors.push(text) }, env });
     writers.push(writer);
     return writer;
   }
@@ -177,7 +177,8 @@ test('401 never changes destination; no retry storm, durable request id after re
   const result = await turn(first, session, 'one');
   assert.equal(result.ok, false);
   assert.match(result.error, /project.*authentication.*401/);
-  assert.equal(first.status().lastError, result.error);
+  assert.equal(first.status().lastError, 'authentication failed (HTTP 401)');
+  assert.equal(first.status().autoMemoryState, 'delivery_failed');
   assert.equal((await turn(first, session, 'two', { n: 2 })).ok, false);
   assert.equal(f.requests.length, 1);
   assert.equal(first.status().queuedTurns, 2);
@@ -211,7 +212,8 @@ test('network timeout retries automatically on this writer only; stable payload'
   assert.equal(f.requests.length, 2);
   assert.deepEqual(f.requests[1].payload, f.requests[0].payload);
   assert.equal(writer.status().queuedTurns, 0);
-  assert.equal(writer.status().lastError, undefined);
+  assert.equal(writer.status().lastError, null);
+  assert.equal(writer.status().autoMemoryState, 'running');
 });
 
 test('a rejected payload blocks only that session, while another session drains', async t => {
@@ -311,4 +313,141 @@ test('refuse queue directory junctions without touching their targets', t => {
   symlinkSync(other, f.directory, process.platform === 'win32' ? 'junction' : 'dir');
   assert.throws(() => f.start(), /project.*queue/);
   assert.deepEqual(readdirSync(other), []);
+});
+
+test('worker capability is live, and an unrelated 503 is not an unconfigured model', async t => {
+  const managed = fixture(t, { managed: true, paused: true });
+  const writer = managed.start();
+  assert.equal(writer.status().autoMemoryState, 'paused_by_switch');
+  managed.space.backend = { llmConfigured: true };
+  await writer.setPaused(false);
+  assert.equal(writer.status().autoMemoryState, 'running');
+  managed.space.backend = { llmConfigured: false };
+  assert.equal(writer.status().autoMemoryState, 'model_unconfigured');
+  managed.onSend(async () => ({ ok: false, status: 503, error: 'PRIVATE' }));
+  assert.equal((await turn(writer, { id: 's' }, 'PRIVATE')).ok, false);
+  assert.equal(writer.status().autoMemoryState, 'model_unconfigured');
+  assert.equal(writer.status().pendingCount, 1);
+  assert.equal(writer.status().lastError, 'request rejected (HTTP 503)');
+  assert.doesNotMatch(JSON.stringify(writer.status()), /PRIVATE/);
+
+  const remote = fixture(t, { managed: false });
+  remote.onSend(async () => ({ ok: false, status: 503, error: 'service overloaded' }));
+  const external = remote.start();
+  assert.equal(external.status().autoMemoryState, 'running');
+  await turn(external, { id: 's' }, 'queued');
+  assert.equal(external.status().autoMemoryState, 'delivery_failed');
+  remote.onSend(async () => ({
+    ok: false, status: 503, error: 'HTTP 503: Steno auto memory requires LLM_BASE_URL or LLM_API_KEY',
+  }));
+  external.setPaused(true);
+  await external.setPaused(false);
+  assert.equal(external.status().autoMemoryState, 'model_unconfigured');
+  assert.doesNotMatch(external.status().lastError, /LLM_API_KEY|project/);
+  remote.onSend(async () => ({ ok: true }));
+  external.setPaused(true);
+  await external.setPaused(false);
+  assert.equal(external.status().autoMemoryState, 'running');
+  assert.equal(external.status().pendingCount, 0);
+  assert.equal(external.status().lastError, null);
+});
+
+test('old-session turn survives a workspace switch; paused restarts keep partial batches byte-for-byte', async t => {
+  let probes = 0;
+  const f = fixture(t, { autoMemoryInterval: 5, check: async () => { probes++; } });
+  const writer = f.start();
+  const session = { id: 'before-switch' };
+  const event = (type, data) => writer.capture(session, { type, data, time: moment });
+  event('turn/start', { turn: 1 });
+  event('user/message', { source: { kind: 'user' }, content: 'before' });
+  writer.setPaused(true);
+  event('assistant/message', { message: { content: 'after' } });
+  await event('turn/end', { turn: 1, reason: { kind: 'completed' } });
+  await turn(writer, session, 'second', { n: 2 });
+  assert.equal(writer.status().pendingCount, 2);
+  assert.equal(writer.status().pendingBatches, 1);
+  assert.equal(writer.status().autoMemoryEnabled, true);
+  assert.equal(writer.status().autoMemoryState, 'paused_by_switch');
+  assert.equal((await writer.flush()).paused, true);
+  assert.equal(probes, 0);
+  const [record] = f.files();
+  const before = readFileSync(record);
+  assert.equal(JSON.parse(before).sealed, false);
+  writer.setEnabled(false);
+  assert.equal(writer.status().autoMemoryState, 'disabled');
+  await turn(writer, session, 'NEVER');
+  await writer.dispose();
+
+  Object.assign(f.space, { paused: true, autoMemoryEnabled: false });
+  const disabled = f.start();
+  assert.equal(disabled.status().pendingCount, 2);
+  assert.equal(disabled.status().autoMemoryEnabled, false);
+  assert.equal(existsSync(join(f.directory, '.lock')), false);
+  disabled.setEnabled(true);
+  assert.equal(disabled.status().autoMemoryState, 'paused_by_switch');
+  await disabled.dispose();
+  f.space.autoMemoryEnabled = true;
+  const resumed = f.start();
+  await resumed.flush();
+  assert.equal(resumed.status().pendingCount, 2);
+  assert.deepEqual(readFileSync(record), before);
+  assert.equal(f.requests.length, 0);
+  await resumed.setPaused(false);
+  assert.equal(f.requests.length, 1);
+  const [{ payload }] = f.requests;
+  assert.equal(payload.request_id, JSON.parse(before).id);
+  assert.deepEqual(payload.messages.map(m => m.content[0].text), ['before', 'after', 'second', 'reply']);
+  assert.equal(resumed.status().pendingCount, 0);
+  assert.equal(resumed.status().autoMemoryState, 'running');
+});
+
+for (const accepted of [true, false]) {
+  test(`pausing does not redirect, cancel or duplicate in-flight requests (accepted=${accepted})`, async t => {
+    const f = fixture(t);
+    const barrier = deferred();
+    const started = deferred();
+    f.onSend(async () => {
+      started.resolve();
+      return barrier.promise;
+    });
+    const writer = f.start();
+    const first = turn(writer, { id: 'old' }, 'first');
+    await started.promise;
+    const queued = turn(writer, { id: 'old' }, 'second');
+    assert.equal(writer.setPaused(true).paused, true);
+    assert.equal(f.requests[0].signal.aborted, false);
+    assert.equal(writer.status().pendingCount, 2);
+    barrier.resolve({ ok: accepted, status: accepted ? 200 : 401 });
+    await Promise.all([first, queued]);
+    assert.equal(f.requests.length, 1);
+    assert.equal(writer.status().autoMemoryState, 'paused_by_switch');
+    assert.equal(writer.status().pendingCount, accepted ? 1 : 2);
+    f.onSend(async () => ({ ok: true }));
+    await writer.setPaused(false);
+    assert.equal(writer.status().pendingCount, 0);
+    assert.equal(writer.status().delivered, 2);
+    assert.deepEqual(f.requests.map(r => r.payload.messages[0].content[0].text),
+      accepted ? ['first', 'second'] : ['first', 'first', 'second']);
+    if (!accepted) assert.deepEqual(f.requests[0].payload, f.requests[1].payload);
+  });
+}
+
+test('idempotent switches do not bypass batching; auto off discards incomplete turns only', async t => {
+  const f = fixture(t, { autoMemoryInterval: 3 });
+  const writer = f.start();
+  const session = { id: 's' };
+  await turn(writer, session, 'keep');
+  await writer.setPaused(false);
+  await writer.setEnabled(true);
+  assert.equal(writer.status().pendingCount, 1);
+  assert.equal(f.requests.length, 0);
+  writer.capture(session, { type: 'turn/start', data: { turn: 2 } });
+  writer.capture(session, { type: 'user/message', data: { source: { kind: 'user' }, content: 'discard' } });
+  writer.setEnabled(false);
+  await writer.setEnabled(true);
+  writer.capture(session, { type: 'assistant/message', data: { message: { content: 'discard' } } });
+  await writer.capture(session, { type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } });
+  await writer.flush();
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.requests[0].payload.messages.map(m => m.content[0].text), ['keep', 'reply']);
 });
