@@ -1,0 +1,14 @@
+{
+  "name": "steno",
+  "version": "3.2.0",
+  "description": "Workspace memory, protected notes, published rules and local Codex transcripts.",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "hooks": "./hooks/hooks.json",
+  "interface": {
+    "displayName": "Steno",
+    "shortDescription": "查历史、核对原话、写入受保护的记忆",
+    "category": "Productivity",
+    "capabilities": ["Read", "Write"]
+  }
+}

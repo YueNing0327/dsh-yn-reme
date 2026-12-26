@@ -106,7 +106,26 @@ def test_unmanaged_directory_and_symlink_are_not_replaced(setup, tmp_path):
     assert protected.read_text() == "owned by the user"
     protected.unlink()
     destination.rmdir()
-    destination.symlink_to(tmp_path, target_is_directory=True)
+    try:
+        destination.symlink_to(tmp_path, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        # Windows without SeCreateSymbolicLinkPrivilege still has real directory junctions.
+        import _winapi
+
+        target = tmp_path / "protected-directory"
+        target.mkdir()
+        (target / "preserve").write_bytes(b"protected")
+        _winapi.CreateJunction(str(target), str(destination))
+        try:
+            with pytest.raises(ValueError, match="junction"):
+                module.configure(host)
+            assert destination.resolve() == target.resolve()
+            assert (destination / "preserve").read_bytes() == b"protected"
+        finally:
+            destination.rmdir()  # Removes only the junction, never its target.
+        return
     with pytest.raises(ValueError, match="symlink"):
         module.configure(host)
     assert destination.is_symlink()

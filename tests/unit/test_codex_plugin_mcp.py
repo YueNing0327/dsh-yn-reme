@@ -5,7 +5,9 @@
 import asyncio
 import importlib
 import json
+import os
 import shutil
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -16,6 +18,38 @@ from fastmcp.exceptions import ToolError
 from mcp.shared.exceptions import MCPError
 
 PLUGIN = Path(__file__).resolve().parents[2] / "integrations/codex/plugins/reme"
+
+
+def assert_owner_only(path: Path) -> None:
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o777 == 0o600
+        return
+    # Windows stat maps any writable regular file to 0666, independent of its access control list.
+    # Inspect explicit AND inherited grants. Only the owner and Windows administrators/system may access it.
+    command = """
+    $ErrorActionPreference = 'Stop'
+    $acl = [System.IO.File]::GetAccessControl($env:STENO_TEST_FILE)
+    $sid = [System.Security.Principal.SecurityIdentifier]
+    $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    if ($acl.GetOwner($sid).Value -ne $user) { throw 'Unexpected file owner' }
+    $owners = @($user, 'S-1-3-4')
+    $allowed = $owners + @('S-1-5-18','S-1-5-32-544')
+    $rights = 0
+    foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {
+        if ($rule.AccessControlType -ne 'Allow') { continue }
+        $id = $rule.IdentityReference.Value
+        if ($id -notin $allowed) { throw 'Unexpected access grant' }
+        if ($id -in $owners) { $rights = $rights -bor [int]$rule.FileSystemRights }
+    }
+    if (($rights -band 3) -ne 3) { throw 'Missing owner read/write grant' }
+    """
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    subprocess.run(
+        [str(shell), "-NoProfile", "-NonInteractive", "-Command", command],
+        env={**os.environ, "STENO_TEST_FILE": str(path)},
+        check=True,
+        timeout=30,
+    )
 
 
 @pytest.fixture
@@ -107,7 +141,7 @@ async def test_settings_patch_validation_and_persistence(plugin, upstreams):
     assert config.load_config()["searchLimit"] == 9
     assert config.load_config()["endpoint"] == "http://first.test"
     assert "api_url" not in path.read_text()
-    assert path.stat().st_mode & 0o777 == 0o600
+    assert_owner_only(path)
     with config.lock(config.data_dir() / "config.lock"):
         with pytest.raises(RuntimeError, match="in progress"):
             config.update_settings({"autoRecall": True})
@@ -393,7 +427,7 @@ def test_diagnostics_rotate_and_detect_interrupted_dream(plugin, monkeypatch):
     assert (config.data_dir() / "hooks.log.1").exists()
     rows = state.recent_activity(current, limit=3)
     assert len(rows) == 3 and all(row["turns"] == 5 for row in rows)
-    assert (config.data_dir() / "hooks.log").stat().st_mode & 0o777 == 0o600
+    assert_owner_only(config.data_dir() / "hooks.log")
     path = state.endpoint_dir(current) / "dream.json"
     config.write_json(path, {"status": "running", "started_at": 1})
     assert state.local_status(current)["auto_dream"]["last_run"]["status"] == "interrupted"

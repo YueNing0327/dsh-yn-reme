@@ -1,14 +1,14 @@
 {
-  "name": "reme-codex",
+  "name": "steno-codex",
   "interface": {
-    "displayName": "ReMe for Codex"
+    "displayName": "Steno"
   },
   "plugins": [
     {
-      "name": "reme",
+      "name": "steno",
       "source": {
         "source": "local",
-        "path": "./plugins/reme"
+        "path": "./plugins/steno"
       },
       "policy": {
         "installation": "AVAILABLE",

@@ -1,0 +1,8 @@
+{
+  "name": "steno",
+  "version": "3.2.0",
+  "description": "Steno: workspace-bound memory, literal source checks and protected notes.",
+  "author": {"name": "Steno"},
+  "license": "Apache-2.0",
+  "keywords": ["memory", "steno", "mcp"]
+}

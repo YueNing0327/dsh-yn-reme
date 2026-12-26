@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "steno": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/server.mjs"],
+      "env_vars": ["CODEX_HOME", "STENO_REGISTRY", "STENO_ENABLE_LEGACY_REME_ALIAS"],
+      "tool_timeout_sec": 300,
+      "default_tools_approval_mode": "prompt"
+    }
+  }
+}
