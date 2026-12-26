@@ -4,7 +4,7 @@ import asyncio
 import os
 import warnings
 from collections.abc import AsyncGenerator
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -91,7 +91,14 @@ class HttpService(BaseService):
         """Create one FastAPI app containing JSON/SSE and optional MCP routes."""
         from fastmcp.utilities.lifespan import combine_lifespans
 
-        lifespan = self._lifespan(app, self.host, self.port)
+        from ...twinwake.startup import http_warmup
+
+        @asynccontextmanager
+        async def lifespan(asgi_app):
+            async with self._lifespan(app, self.host, self.port)(asgi_app) as state:
+                async with http_warmup(self, app):
+                    yield state
+
         servers = self.app_context.components.get("codex_app_server", {}) if self.app_context else {}
         # TLS listeners may use certificates that cannot be verified through a loopback address.
         if self.kwargs.get("ssl_certfile") or self.kwargs.get("ssl_keyfile"):
@@ -268,6 +275,8 @@ class HttpService(BaseService):
         """Register a job as POST /{job.name} returning a JSON Response."""
 
         async def endpoint(request: Request) -> Response:
+            if ready := getattr(self, "_steno_ready", None):
+                ready.set()
             return await job(**request.model_dump(exclude_unset=True))
 
         self.service.post(

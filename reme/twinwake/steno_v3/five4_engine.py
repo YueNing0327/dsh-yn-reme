@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections import OrderedDict, defaultdict
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 import re
 import threading
 from typing import Any, Mapping, Sequence
@@ -392,35 +393,39 @@ def evaluate_clockwork_clue(
     if not due_window and not conflict_targets:
         return ""
 
-    sources: list[tuple[str, str]] = []
-    if rec.user_text:
-        sources.append(("user", rec.user_text))
-    elif rec.raw_text and not rec.assistant_text:
-        sources.append(("user", rec.raw_text))
-    if rec.assistant_text:
-        sources.append(("assistant", rec.assistant_text))
+    for s in _schedule_sentences(rec.user_text, rec.assistant_text, rec.raw_text):
+        cand_dates = resolve_dates_v3(s, rec_dt)
+        for d in cand_dates:
+            if d < rec_dt.date():
+                continue
+            if d == rec_dt.date() and rec_dt.date() != now_d:
+                continue
+            if d in due_window:
+                delta = (d - now_d).days
+                tag = "今日" if delta == 0 else "明日"
+                snippet = s[:100] + ("…" if len(s) > 100 else "")
+                return f"[{d.isoformat()} ({tag}事项)] {snippet}"
+            if d in conflict_targets:
+                snippet = s[:100] + ("…" if len(s) > 100 else "")
+                return f"[{d.isoformat()} (日程冲突线索)] {snippet}"
+    return ""
 
-    for role, full_txt in sources:
-        sents = [s.strip() for s in _SENT_SPLIT_RE.split(full_txt) if s.strip()]
-        for s in sents:
-            if _CANCEL_RE.search(s) or _PAST_RECAP_RE.search(s):
+
+
+@lru_cache(maxsize=16384)
+def _schedule_sentences(user: str, assistant: str, raw: str) -> tuple[str, ...]:
+    """Memoize text-only regex work, not the dates, status, empathy gate or clue."""
+    matches = []
+    for role, text in (("user", user or (raw if not assistant else "")), ("assistant", assistant)):
+        if not text:
+            continue
+        for sentence in _SENT_SPLIT_RE.split(text):
+            s = sentence.strip()
+            if not s or _CANCEL_RE.search(s) or _PAST_RECAP_RE.search(s):
                 continue
             if not (_SCHEDULE_RE.search(s) or _RESCHEDULE_RE.search(s)):
                 continue
             if role == "assistant" and not re.search(r"(?:答应|提醒你)", s):
                 continue
-            cand_dates = resolve_dates_v3(s, rec_dt)
-            for d in cand_dates:
-                if d < rec_dt.date():
-                    continue
-                if d == rec_dt.date() and rec_dt.date() != now_d:
-                    continue
-                if d in due_window:
-                    delta = (d - now_d).days
-                    tag = "今日" if delta == 0 else "明日"
-                    snippet = s[:100] + ("…" if len(s) > 100 else "")
-                    return f"[{d.isoformat()} ({tag}事项)] {snippet}"
-                if d in conflict_targets:
-                    snippet = s[:100] + ("…" if len(s) > 100 else "")
-                    return f"[{d.isoformat()} (日程冲突线索)] {snippet}"
-    return ""
+            matches.append(s)
+    return tuple(matches)

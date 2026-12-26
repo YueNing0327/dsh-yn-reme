@@ -10,7 +10,7 @@ All channels consume ONLY L0 `AuthorizedView` (never touch raw disk or bypass au
 """
 from __future__ import annotations
 
-from collections import OrderedDict, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from hashlib import blake2b
 import math
 import re
@@ -125,21 +125,30 @@ def get_bm25f_doc_cache_stats() -> dict[str, int]:
         }
 
 
-def _bm25f_doc_cache_key(rec: AuthorizedRecord, u_text: str, e_text: str, a_text: str) -> tuple[str, str, str, str]:
+def _bm25f_doc_cache_key(
+    record_id: str, source_version: str, u_text: str, e_text: str, a_text: str,
+) -> tuple[str, str, str, str]:
     h = blake2b(digest_size=12)
     h.update(u_text.encode("utf-8", errors="replace"))
     h.update(b"\x1f")
     h.update(e_text.encode("utf-8", errors="replace"))
     h.update(b"\x1f")
     h.update(a_text.encode("utf-8", errors="replace"))
-    return (_BM25F_TOKENIZER_CONFIG_ID, rec.record_id, rec.source_version, h.hexdigest())
+    return (_BM25F_TOKENIZER_CONFIG_ID, record_id, source_version, h.hexdigest())
 
 
 def _get_or_build_doc_bm25f_entry(rec: AuthorizedRecord) -> tuple[dict[str, float], float]:
     u_text = rec.user_text or rec.raw_text
     e_text = " ".join(rec.entity_keys) if rec.entity_keys else ""
     a_text = rec.assistant_text[:900] if rec.assistant_text else ""
-    key = _bm25f_doc_cache_key(rec, u_text, e_text, a_text)
+    return _document_terms(rec.record_id, rec.source_version, u_text, e_text, a_text)
+
+
+def _document_terms(
+    record_id: str, source_version: str, u_text: str, e_text: str, a_text: str,
+) -> tuple[dict[str, float], float]:
+    """Only one document's static terms. Never include visibility, scores or corpus statistics."""
+    key = _bm25f_doc_cache_key(record_id, source_version, u_text, e_text, a_text)
 
     with _BM25F_DOC_CACHE_LOCK:
         cached = _BM25F_DOC_CACHE.get(key)
@@ -152,21 +161,15 @@ def _get_or_build_doc_bm25f_entry(rec: AuthorizedRecord) -> tuple[dict[str, floa
     e_toks = bilingual_tokens(e_text) if e_text else []
     a_toks = bilingual_tokens(a_text) if a_text else []
 
-    u_tf: dict[str, int] = defaultdict(int)
-    for t in u_toks:
-        u_tf[t] += 1
-    e_tf: dict[str, int] = defaultdict(int)
-    for t in e_toks:
-        e_tf[t] += 1
-    a_tf: dict[str, int] = defaultdict(int)
-    for t in a_toks:
-        a_tf[t] += 1
-
-    all_terms = set(u_tf) | set(e_tf) | set(a_tf)
-    weighted_tf: dict[str, float] = {
-        t: 1.85 * u_tf.get(t, 0) + 0.90 * e_tf.get(t, 0) + 0.72 * a_tf.get(t, 0)
-        for t in all_terms
-    }
+    u_tf = Counter(u_toks)
+    if not e_toks and not a_toks:
+        weighted_tf = {t: 1.85 * count for t, count in u_tf.items()}
+    else:
+        e_tf, a_tf = Counter(e_toks), Counter(a_toks)
+        weighted_tf = {
+            t: 1.85 * u_tf.get(t, 0) + 0.90 * e_tf.get(t, 0) + 0.72 * a_tf.get(t, 0)
+            for t in set(u_tf) | set(e_tf) | set(a_tf)
+        }
     w_len = 1.85 * len(u_toks) + 0.90 * len(e_toks) + 0.72 * len(a_toks) + 1.0
     entry = (weighted_tf, w_len)
 

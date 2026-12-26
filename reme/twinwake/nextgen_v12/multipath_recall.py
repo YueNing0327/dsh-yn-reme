@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 import math
 import numbers
@@ -365,22 +366,7 @@ class MultiPathRecallIndexClean:
     def _get_self_tok_cache_with_hit(self) -> tuple[TrustedTokCache, bool]:
         if self._tok_cache_built and self._visible_tok_cache is not None:
             return self._visible_tok_cache, True
-        cache: dict[
-            int,
-            tuple[str, tuple[str, ...], tuple[str, ...], frozenset[str], frozenset[str], frozenset[str]],
-        ] = {}
-        for i, t in enumerate(self.turns):
-            tid = self.turn_ids[i]
-            u_txt = _safe_str(t.get("user"))
-            a_txt = _safe_str(t.get("assistant"))
-            fp = compute_turn_content_fingerprint(tid, u_txt, a_txt)
-            ut = tuple(_pjr_tokenize_lexical(u_txt))
-            at = tuple(_pjr_tokenize_lexical(a_txt[:800]))
-            us = frozenset(ut)
-            as_ = frozenset(at)
-            alls = us | as_
-            cache[tid] = (fp, ut, at, us, alls, as_)
-        self._visible_tok_cache = _mint_trusted_tok_cache(cache)
+        self._visible_tok_cache = _mint_trusted_tok_cache(_token_rows(self.turns, self.turn_ids))
         self._tok_cache_built = True
         return self._visible_tok_cache, False
 
@@ -483,7 +469,12 @@ class MultiPathRecallIndexClean:
         raw_turns = self._raw_turns
         verified: list[int] = []
         seen_tids: set[int] = set()
-        state_entries: list[tuple[int, tuple[tuple[Any, ...], ...]]] = []
+        state_entries = []
+
+        def add_signature(tid, turn):
+            fields = tuple(_snapshot_field_sig(turn.get(k, _FIELD_MISSING)) for k in _SNAPSHOT_STATE_FIELDS)
+            state_entries.append((tid, fields))
+
         for i in elig_clean:
             t = raw_turns[i]
             if explain_turn_ineligibility(t, now_ns) is not None:
@@ -493,8 +484,13 @@ class MultiPathRecallIndexClean:
                 raise ValueError(f"[R5-N01] Duplicate visible turn_id detected: {tid}")
             seen_tids.add(tid)
             verified.append(i)
-            field_sigs = tuple(_snapshot_field_sig(t.get(k, _FIELD_MISSING)) for k in _SNAPSHOT_STATE_FIELDS)
-            state_entries.append((tid, field_sigs))
+            if not self._is_snapshot:
+                add_signature(tid, t)
+        # All three callers discard the sub-snapshot key on a complete frozen view.
+        # Only defer hashing for immutable turns; every timestamp, permission and ID is still checked.
+        if self._is_snapshot and (len(verified) != self.n_docs or verified != list(range(self.n_docs))):
+            for i in verified:
+                add_signature(parse_ascii_int_id(raw_turns[i]["id"]), raw_turns[i])
         return verified, now_ns, tuple(state_entries)
 
     @classmethod
@@ -1310,16 +1306,77 @@ class _VerifiedVisibleSnapshot(MultiPathRecallIndexClean):
             _safe_str(t.get("session") or t.get("date") or _safe_str(t.get("time"))[:10] or f"t{i}")
             for i, t in enumerate(self.turns)
         ]
-        self.bm25f = FieldedBM25FClean(self.turns)
+        # This is deliberately *after* all the ordinary eligibility, vector and duplicate-ID checks.
+        seed = _prepared_tracks.get()
+        if seed is not None and seed.matches(self.turns, self.turn_sessions, self.turn_vecs, self.passage_norm_beta):
+            tracks = seed.tracks
+            self._visible_tok_cache = _mint_trusted_tok_cache(seed.token_rows)
+            self._tok_cache_built = True
+        else:
+            tracks = _build_tracks(self.turns, self.turn_sessions, self.turn_vecs, self.passage_norm_beta)
+        self.bm25f, self.graph_2hop, self.temporal, self.session_broad = tracks
         self._snap_readonly_idfs = MappingProxyType(dict(self.bm25f.idfs))
-        self.graph_2hop = EntityPassageGraph2HopClean(
-            self.turns,
-            self.turn_sessions,
-            turn_vecs=self.turn_vecs,
-            passage_norm_beta=self.passage_norm_beta,
-        )
-        self.temporal = TemporalAnchorTrackClean(self.turns, self.turn_sessions)
-        self.session_broad = SessionBroadTrackClean(self.turns, self.turn_vecs, self.turn_sessions)
+
+
+def _token_rows(turns, turn_ids):
+    cache: dict[
+        int,
+        tuple[str, tuple[str, ...], tuple[str, ...], frozenset[str], frozenset[str], frozenset[str]],
+    ] = {}
+    for i, t in enumerate(turns):
+        tid = turn_ids[i]
+        u_txt = _safe_str(t.get("user"))
+        a_txt = _safe_str(t.get("assistant"))
+        fp = compute_turn_content_fingerprint(tid, u_txt, a_txt)
+        ut = tuple(_pjr_tokenize_lexical(u_txt))
+        at = tuple(_pjr_tokenize_lexical(a_txt[:800]))
+        us = frozenset(ut)
+        as_ = frozenset(at)
+        alls = us | as_
+        cache[tid] = (fp, ut, at, us, alls, as_)
+    return cache
+
+
+def _build_tracks(turns, sessions, vectors, beta):
+    return (
+        FieldedBM25FClean(turns),
+        EntityPassageGraph2HopClean(turns, sessions, turn_vecs=vectors, passage_norm_beta=beta),
+        TemporalAnchorTrackClean(turns, sessions),
+        SessionBroadTrackClean(turns, vectors, sessions),
+    )
+
+
+def _track_inputs(turns, sessions):
+    # The tracks read text, turn ID, head date, UTC calendar day, session and dense vectors.
+    # Never key by count, store generation or the caller's assertion of visibility alone.
+    return tuple(
+        (t["id"], t["user"], t["assistant"], t["date"], _parse_utc_date(t["spoken_at"]), session)
+        for t, session in zip(turns, sessions)
+    )
+
+
+class _PreparedTracks:
+    """Store-local raw index material, not a verified snapshot or a list of eligible IDs."""
+
+    def __init__(self, turns, vectors):
+        sessions = [t["date"] for t in turns]
+        self.inputs = _track_inputs(turns, sessions)
+        self.vectors = _sanitize_vec_2d(vectors, len(turns))
+        self.tracks = _build_tracks(turns, sessions, self.vectors, 0.5)
+        self.token_rows = _token_rows(turns, [t["id"] for t in turns])
+
+    def matches(self, turns, sessions, vectors, beta):
+        if beta != 0.5 or len(turns) != len(self.inputs) or self.inputs != _track_inputs(turns, sessions):
+            return False
+        if _HAS_NUMPY:
+            return self.vectors.shape == vectors.shape and np.array_equal(
+                self.vectors.view(np.uint64), vectors.view(np.uint64),
+            )
+        return self.vectors == vectors
+
+
+# Set only around the real store's R4 call. No extra public constructor arguments / trust switches.
+_prepared_tracks: ContextVar[_PreparedTracks | None] = ContextVar("steno_prepared_tracks", default=None)
 
 
 MultiPathConfig = MultiPathConfigClean

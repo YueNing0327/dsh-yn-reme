@@ -5,7 +5,9 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Mapping
+from functools import lru_cache
 import math
+from threading import Lock
 from typing import Any, Sequence
 
 from ._recall_temporal import (
@@ -64,33 +66,33 @@ class FieldedBM25FClean:
         self.n_docs = len(turns)
         self.k1 = float(k1)
 
-        doc_tfs_u: list[Counter[str]] = []
-        doc_tfs_h: list[Counter[str]] = []
-        doc_tfs_a: list[Counter[str]] = []
+        doc_tfs = []
+        flat_fields: list[tuple[str, str]] = []
         len_u = [0.0] * self.n_docs
         len_h = [0.0] * self.n_docs
         len_a = [0.0] * self.n_docs
         df_counter: Counter[str] = Counter()
 
         for idx, t in enumerate(turns):
-            u_toks = tokenize_lexical(t.get("user"))
+            user = _safe_str(t.get("user"))
+            u_toks = tokenize_lexical(user)
             h_toks = _extract_head_tokens(t)
-            a_toks = tokenize_lexical(_safe_str(t.get("assistant"))[:asst_char_cap])
+            assistant = _safe_str(t.get("assistant"))[:asst_char_cap]
+            a_toks = tokenize_lexical(assistant)
+            flat_fields.append((user, assistant))
 
             cu = Counter(u_toks)
             ch = Counter(h_toks)
             ca = Counter(a_toks)
 
-            doc_tfs_u.append(cu)
-            doc_tfs_h.append(ch)
-            doc_tfs_a.append(ca)
             len_u[idx] = float(len(u_toks))
             len_h[idx] = float(len(h_toks))
             len_a[idx] = float(len(a_toks))
 
-            union_terms = set(cu.keys()) | set(ch.keys()) | set(ca.keys())
-            for term in union_terms:
-                df_counter[term] += 1
+            # Reuse the same union in both passes, including its original term order.
+            terms = tuple(set(cu.keys()) | set(ch.keys()) | set(ca.keys()))
+            df_counter.update(terms)
+            doc_tfs.append((cu, ch, ca, terms))
 
         avg_u = max((sum(len_u) / self.n_docs) if self.n_docs > 0 else 1.0, 1.0)
         avg_h = max((sum(len_h) / self.n_docs) if self.n_docs > 0 else 1.0, 1.0)
@@ -107,13 +109,9 @@ class FieldedBM25FClean:
         raw_postings_idx: dict[str, list[int]] = defaultdict(list)
         raw_postings_val: dict[str, list[float]] = defaultdict(list)
 
-        for idx in range(self.n_docs):
-            cu = doc_tfs_u[idx]
-            ch = doc_tfs_h[idx]
-            ca = doc_tfs_a[idx]
+        for idx, (cu, ch, ca, terms) in enumerate(doc_tfs):
             nu, nh, na = norm_u[idx], norm_h[idx], norm_a[idx]
-            all_terms = set(cu.keys()) | set(ch.keys()) | set(ca.keys())
-            for term in all_terms:
+            for term in terms:
                 ptf = 0.0
                 if term in cu:
                     ptf += w_user * (cu[term] / nu)
@@ -126,6 +124,7 @@ class FieldedBM25FClean:
                     contrib = idf * (ptf * (k1 + 1.0)) / (ptf + k1)
                     raw_postings_idx[term].append(idx)
                     raw_postings_val[term].append(contrib)
+        del doc_tfs
 
         if _HAS_NUMPY:
             self.postings: dict[str, tuple[Any, Any]] = {
@@ -140,17 +139,38 @@ class FieldedBM25FClean:
                 term: (tuple(idxs), tuple(raw_postings_val[term])) for term, idxs in raw_postings_idx.items()
             }
 
-        len_flat = [len_u[i] + len_a[i] for i in range(self.n_docs)]
+        # R4 uses fielded scoring. Keep only the immutable, already truncated
+        # fields for the optional flat scorer, never the caller's turn mappings.
+        self._flat_fields = flat_fields
+        self._flat_k1 = k1
+        self._flat_lock = Lock()
+        self._flat_postings: dict[str, tuple[Any, Any]] | None = None
+
+    @property
+    def flat_postings(self) -> dict[str, tuple[Any, Any]]:
+        """Build the fallback once per visible index and publish only a complete result."""
+        with self._flat_lock:
+            if self._flat_postings is None:
+                self._flat_postings = self._build_flat_postings()
+                self._flat_fields.clear()
+            return self._flat_postings
+
+    def _build_flat_postings(self) -> dict[str, tuple[Any, Any]]:
+        k1 = self._flat_k1
+        flat_df: Counter[str] = Counter()
+        flat_tfs: list[Counter[str]] = []
+        len_flat = []
+        for user, assistant in self._flat_fields:
+            u_toks = tokenize_lexical(user)
+            a_toks = tokenize_lexical(assistant)
+            len_flat.append(float(len(u_toks)) + float(len(a_toks)))
+            cf = Counter(u_toks)
+            cf.update(a_toks)
+            flat_tfs.append(cf)
+            flat_df.update(cf.keys())
         avg_flat = max((sum(len_flat) / self.n_docs) if self.n_docs > 0 else 1.0, 1.0)
         b_flat = 0.75
         norm_flat = [(1.0 - b_flat) + b_flat * (lf / avg_flat) for lf in len_flat]
-        flat_df: Counter[str] = Counter()
-        flat_tfs: list[Counter[str]] = []
-        for idx in range(self.n_docs):
-            cf = doc_tfs_u[idx] + doc_tfs_a[idx]
-            flat_tfs.append(cf)
-            for term in cf.keys():
-                flat_df[term] += 1
         flat_idfs = {term: math.log((self.n_docs - df + 0.5) / (df + 0.5) + 1.0) for term, df in flat_df.items()}
         flat_idx_map: dict[str, list[int]] = defaultdict(list)
         flat_val_map: dict[str, list[float]] = defaultdict(list)
@@ -163,15 +183,14 @@ class FieldedBM25FClean:
                 flat_idx_map[term].append(idx)
                 flat_val_map[term].append(contrib)
         if _HAS_NUMPY:
-            self.flat_postings: dict[str, tuple[Any, Any]] = {
+            return {
                 term: (
                     np.asarray(idxs, dtype=np.int32),
                     np.asarray(flat_val_map[term], dtype=np.float64),
                 )
                 for term, idxs in flat_idx_map.items()
             }
-        else:
-            self.flat_postings = {term: (tuple(idxs), tuple(flat_val_map[term])) for term, idxs in flat_idx_map.items()}
+        return {term: (tuple(idxs), tuple(flat_val_map[term])) for term, idxs in flat_idx_map.items()}
 
     def score_all(self, query: Any) -> Any:
         """Compute fielded BM25F scores for all indexed turns against `query`."""
@@ -255,17 +274,17 @@ class EntityPassageGraph2HopClean:
         self.degree_gamma = float(degree_gamma)
         self.passage_norm_beta = float(passage_norm_beta)
 
+        max_df = min(max_df_abs, max(4, int(max_df_ratio * self.n_docs)))
         raw_e2p: dict[str, list[tuple[int, float]]] = defaultdict(list)
-        e_sessions: dict[str, set[str]] = defaultdict(set)
 
         for idx, t in enumerate(turns):
-            sess = self.turn_sessions[idx]
             ents = _extract_turn_entities(t)
             for e, w in ents.items():
-                raw_e2p[e].append((idx, w))
-                e_sessions[e].add(sess)
+                # The (max_df + 1)st occurrence already disqualifies an entity.
+                plist = raw_e2p[e]
+                if len(plist) <= max_df:
+                    plist.append((idx, w))
 
-        max_df = min(max_df_abs, max(4, int(max_df_ratio * self.n_docs)))
         self.e2p: dict[str, list[tuple[int, float]]] = {}
         self.p2e: list[list[tuple[str, float]]] = [[] for _ in range(self.n_docs)]
         self.e_deg_penalty: dict[str, float] = {}
@@ -279,7 +298,8 @@ class EntityPassageGraph2HopClean:
             df = len(plist)
             if df < 2 or df > max_df:
                 continue
-            if len(e_sessions[e]) < 2:
+            first_session = self.turn_sessions[plist[0][0]]
+            if all(self.turn_sessions[idx] == first_session for idx, _ in plist):
                 continue
             idf = math.log((self.n_docs + 1.0) / (df + 0.5))
             deg_pen = df ** (-self.degree_gamma)
@@ -294,9 +314,10 @@ class EntityPassageGraph2HopClean:
                 self.p_ent_set[idx].add(e)
                 p_weight_sum[idx] += ew
                 turn_list.append(idx)
-            turn_list.sort()
+            # A turn contributes at most once to an entity, in index order.
             self.e_sorted_turns[e] = turn_list
             self.e2p[e] = weighted_plist
+        del raw_e2p
 
         self.p_weight_sum = p_weight_sum
         p_deg = [0.0] * self.n_docs
@@ -319,8 +340,10 @@ class EntityPassageGraph2HopClean:
 
         self.e_list: list[str] = list(self.e2p.keys())
         self.e_to_id: dict[str, int] = {e: i for i, e in enumerate(self.e_list)}
-        self.e_coherence: Any = np.ones(len(self.e_list), dtype=np.float64) if _HAS_NUMPY else [1.0] * len(self.e_list)
-        self.e_centroids: Any = None
+        self._centroid_lock = Lock()
+        self._centroid_inputs: tuple[Any, tuple[tuple[int, ...], ...]] | None = None
+        self._coherence: Any = np.ones(len(self.e_list), dtype=np.float64) if _HAS_NUMPY else [1.0] * len(self.e_list)
+        self._centroids: Any = None
         self.has_centroids: bool = False
 
         if turn_vecs is not None and self.n_docs > 0 and len(self.e_list) > 0:
@@ -330,30 +353,15 @@ class EntityPassageGraph2HopClean:
                 and turn_vecs.ndim == 2
                 and len(turn_vecs) == self.n_docs
             ):
-                clean_vecs = _sanitize_vec_2d(turn_vecs, self.n_docs)
-                dim = clean_vecs.shape[1]
-                centroids = np.zeros((len(self.e_list), dim), dtype=np.float64)
-                coh = np.ones(len(self.e_list), dtype=np.float64)
-                norms = np.linalg.norm(clean_vecs, axis=1, keepdims=True)
-                safe_norms = np.where(norms > 1e-9, norms, 1.0)
-                unit_vecs = (clean_vecs / safe_norms).astype(np.float64, copy=False)
-                for eid, e in enumerate(self.e_list):
-                    t_idxs = self.e_sorted_turns[e]
-                    if not t_idxs:
-                        continue
-                    sub = unit_vecs[t_idxs]
-                    c_vec = sub.mean(axis=0)
-                    c_norm = float(np.linalg.norm(c_vec))
-                    if c_norm > 1e-7 and math.isfinite(c_norm):
-                        c_vec = c_vec / c_norm
-                        centroids[eid] = c_vec
-                        sims = sub @ c_vec
-                        mean_sim = float(np.mean(sims))
-                        if math.isfinite(mean_sim):
-                            coh[eid] = float(max(0.05, min(1.0, mean_sim)))
-                self.e_centroids = centroids
-                self.e_coherence = coh
+                # Validate and freeze now; the default path never uses the coherence gate.
+                self._centroid_inputs = (
+                    _sanitize_vec_2d(turn_vecs, self.n_docs),
+                    tuple(tuple(self.e_sorted_turns[e]) for e in self.e_list),
+                )
                 self.has_centroids = True
+                if len(self.e_list) < self.n_docs:
+                    # Avoid retaining a large input matrix for a sparse graph.
+                    self._ensure_centroids()
             elif not _HAS_NUMPY and isinstance(turn_vecs, (list, tuple)) and len(turn_vecs) == self.n_docs:
                 dim = len(turn_vecs[0]) if turn_vecs else 1
                 unit_vecs_py = [_py_unit_vec(v) for v in turn_vecs]
@@ -371,9 +379,46 @@ class EntityPassageGraph2HopClean:
                         mean_sim = sum(_py_dot(unit_vecs_py[ti], c_unit) for ti in t_idxs) / len(t_idxs)
                         if math.isfinite(mean_sim):
                             coh_py[eid] = float(max(0.05, min(1.0, mean_sim)))
-                self.e_centroids = centroids_py
-                self.e_coherence = coh_py
+                self._centroids = centroids_py
+                self._coherence = coh_py
                 self.has_centroids = True
+
+    def _ensure_centroids(self) -> None:
+        with self._centroid_lock:
+            if self._centroid_inputs is None:
+                return
+            clean_vecs, groups = self._centroid_inputs
+            centroids = np.zeros((len(groups), clean_vecs.shape[1]), dtype=np.float64)
+            coh = np.ones(len(groups), dtype=np.float64)
+            norms = np.linalg.norm(clean_vecs, axis=1, keepdims=True)
+            safe_norms = np.where(norms > 1e-9, norms, 1.0)
+            unit_vecs = (clean_vecs / safe_norms).astype(np.float64, copy=False)
+            for eid, indices in enumerate(groups):
+                sub = unit_vecs[list(indices)]
+                c_vec = sub.mean(axis=0)
+                c_norm = float(np.linalg.norm(c_vec))
+                if c_norm > 1e-7 and math.isfinite(c_norm):
+                    c_vec = c_vec / c_norm
+                    centroids[eid] = c_vec
+                    sims = sub @ c_vec
+                    mean_sim = float(np.mean(sims))
+                    if math.isfinite(mean_sim):
+                        coh[eid] = float(max(0.05, min(1.0, mean_sim)))
+            self._centroids = centroids
+            self._coherence = coh
+            self._centroid_inputs = None
+
+    @property
+    def e_centroids(self) -> Any:
+        """The optional gate's per-entity centroids for this verified snapshot."""
+        self._ensure_centroids()
+        return self._centroids
+
+    @property
+    def e_coherence(self) -> Any:
+        """The optional gate's coherence scores, published with the centroids."""
+        self._ensure_centroids()
+        return self._coherence
 
     def _passage_norm(self, p_idx: int, use_sym_norm: bool) -> float:
         if not use_sym_norm:
@@ -719,6 +764,16 @@ class EntityPassageGraph2HopClean:
 # ---------------------------------------------------------------------------
 
 
+@lru_cache(maxsize=16384)
+def _document_anchors(text, day):
+    """A one-file edit changes corpus statistics, not other documents' literal time anchors."""
+    result = extract_temporal_anchors(text, day)
+    return (
+        tuple(result["intervals"]), frozenset(result["months"]),
+        frozenset(result["years"]), frozenset(result["weekdays"]),
+    )
+
+
 class TemporalAnchorTrackClean:
     """Deterministic temporal index + soft proximity kernel + timeline stratification."""
 
@@ -748,12 +803,12 @@ class TemporalAnchorTrackClean:
             self.utt_weekday.append(d_obj.weekday() if d_obj else None)
 
             text = f"{_safe_str(t.get('user'))}\n{_safe_str(t.get('assistant'))[:800]}"
-            anc = extract_temporal_anchors(text, d_obj)
-            self.mentioned_intervals.append(anc["intervals"])
-            self.mentioned_months.append(anc["months"])
-            self.mentioned_years.append(anc["years"])
-            self.mentioned_weekdays.append(anc["weekdays"])
-            if anc["intervals"] or anc["months"] or anc["years"] or anc["weekdays"]:
+            intervals, months, years, weekdays = _document_anchors(text, d_obj)
+            self.mentioned_intervals.append(list(intervals))
+            self.mentioned_months.append(set(months))
+            self.mentioned_years.append(set(years))
+            self.mentioned_weekdays.append(set(weekdays))
+            if intervals or months or years or weekdays:
                 self.has_explicit_anchor[idx] = 1.0
 
             sess = self.turn_sessions[idx]
