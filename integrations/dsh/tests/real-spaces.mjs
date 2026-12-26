@@ -78,12 +78,10 @@ const automatic = (space, label) => "STENOAUTO" + marker(space) + label;
 const path = "digest/shared-name.md";
 const uniquePath = (space) => "digest/only-" + marker(space) + ".md";
 const exec = (app, session, name, args) =>
-  app.tools
-    .get(name)
-    .execute(args, {
-      agent: { session },
-      signal: new AbortController().signal,
-    });
+  app.tools.get(name).execute(args, {
+    agent: { session },
+    signal: new AbortController().signal,
+  });
 
 function directory(...parts) {
   const dir = join(...parts);
@@ -467,6 +465,16 @@ async function failureTest(app, space, session, label) {
   await appendTurn(session, automatic(space, label));
   const receipt = await space.writer.flush();
   assert(!receipt.ok && receipt.error.includes(space.id));
+  const { autoMemoryState, pendingCount, lastError } = space.writer.status();
+  assert.equal(autoMemoryState, "delivery_failed");
+  assert.equal(pendingCount, 1);
+  assert(lastError && !lastError.includes(token(space)));
+  status.autoMemoryState = autoMemoryState;
+  const snapshot = await app.workspaces.overview({ sessionId: session.id });
+  const row = snapshot.spaces.find((item) => item.id === space.id);
+  assert.equal(row.autoMemoryState, autoMemoryState);
+  assert.equal(row.pendingCount, pendingCount);
+  if (space.managed) assert.equal(row.spaceStatus, "offline");
   errors.auto_memory = receipt.error;
   assert.equal(batches(space).length, 1);
   const panel = await app.panel.hot({ space: space.id });
@@ -505,6 +513,109 @@ async function replay(app, id, label, start) {
   );
   assert.equal(batches(space).length, 0);
   return record;
+}
+
+async function settingsCheck(app, rows, sessions) {
+  const expected = rows.map((row) => app.registry.get(row.id));
+  const missing = join(root, "mistyped-project");
+  const broken = [
+    { id: "missing", workspaceDirs: [missing] },
+    {
+      id: "duplicate",
+      workspaceDirs: [directory(root, "duplicate"), rows[1].workspaceDirs[0]],
+    },
+    {
+      id: "damaged",
+      workspaceDirs: [directory(root, "damaged")],
+      dreamCron: "not a schedule",
+    },
+    {
+      id: "conflict",
+      workspaceDirs: [directory(root, "conflict")],
+      endpoint: expected[0].endpoint,
+    },
+  ];
+  const launches = audit.launches.length;
+  const report = { healthy: {}, blocked: 0, fallbackRequests: 0 };
+  async function verify(label, owners) {
+    let passed = 0;
+    for (const [i, session] of owners.entries()) {
+      const space = expected[i];
+      const start = audit.calls.length;
+      const result = await exec(app, session, "steno_search", {
+        query: note(space),
+      });
+      assertOwn(result, space, expected, note, label);
+      const calls = transactions(start, space);
+      assert.equal(calls.filter((call) => call.job === "search").length, 1);
+      passed++;
+    }
+    report.healthy[label] = passed;
+  }
+  async function reject(label, row) {
+    const start = audit.calls.length;
+    const session = app.session(label, row.workspaceDirs[0]);
+    const result = await exec(app, session, "steno_search", { query: "bad" });
+    assert.match(result, /failed/i);
+    const write = await exec(app, session, "steno_write", {
+      path: "digest/forbidden-settings.md",
+      name: "No",
+      description: "Blocked",
+      content: "No write",
+    });
+    assert.match(write, /failed/i);
+    report.fallbackRequests += audit.calls.length - start;
+    assert.equal(report.fallbackRequests, 0);
+    report.blocked += 2;
+  }
+  const fresh = (label) =>
+    rows.map((row) => app.session(label + "-" + row.id, row.workspaceDirs[0]));
+
+  // Original settings-check.log *replaced* project-b's directory. Keep the
+  // last valid assignment, mark the typo, and reject the bogus target.
+  await verify("before", sessions);
+  await app.update([rows[0], { ...rows[1], workspaceDirs: [missing] }]);
+  const rejected = await app.workspaces.overview({ sessionId: sessions[1].id });
+  assert.equal(rejected.activeSessionSpace.id, rows[1].id);
+  const typo = rejected.workspaces.find((item) => item.directory === missing);
+  assert(typo.validationError?.message);
+  report.rejected = typo.validationError.code;
+  assert.equal(report.rejected, "INVALID_WORKSPACE");
+  await verify("rejectedEdit", sessions);
+  await verify("rejectedEditNew", fresh("edit"));
+  await reject("bad-edit", broken[0]);
+
+  // Invalid extra rows must not revoke unrelated live tools or claim their
+  // directories, even if they precede a valid row in the incoming settings.
+  const update = app.update([...broken, ...rows]);
+  await Promise.all([update, verify("duringUpdate", sessions)]);
+  await verify("fourInvalid", sessions);
+  await verify("fourInvalidNew", fresh("invalid"));
+  const snapshot = await app.workspaces.overview({ sessionId: sessions[1].id });
+  assert(snapshot.ok);
+  const invalid = snapshot.spaces.filter(
+    (space) => space.spaceStatus === "invalid_config",
+  );
+  assert.equal(invalid.length, broken.length);
+  report.invalidRows = invalid.map((space) => {
+    assert(space.validationError?.code && space.validationError.message);
+    return { id: space.id, error: space.validationError.code };
+  });
+  assert.deepEqual(
+    Object.fromEntries(report.invalidRows.map((row) => [row.id, row.error])),
+    {
+      missing: "INVALID_WORKSPACE",
+      duplicate: "DUPLICATE_WORKSPACE",
+      conflict: "DUPLICATE_PORT",
+      damaged: "INVALID_SPACE",
+    },
+  );
+  for (const row of broken) await reject("bad-" + row.id, row);
+  assert.equal(audit.launches.length, launches);
+  await app.update(rows);
+  await verify("restored", sessions);
+  assert(!existsSync(missing));
+  return report;
 }
 
 async function managed() {
@@ -575,6 +686,8 @@ async function managed() {
       await memory(app, spaces[0], "first", true),
       await memory(app, spaces[1], "first", false),
     ];
+    checkpoint("B: settings-check replacement + four invalid rows");
+    b.settingsCheck = await settingsCheck(app, [primary, second], sessions);
     checkpoint("B: reversed memory switches");
     primary.autoMemoryEnabled = false;
     second.autoMemoryEnabled = true;

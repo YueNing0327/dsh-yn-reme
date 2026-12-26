@@ -58,14 +58,16 @@ export function auditTraffic(root, env) {
   let phase;
   const network = globalThis.fetch;
 
+  function isolatedPort(port) {
+    assert(Number(port) > 1024 && (Number(port) < 3461 || Number(port) > 3465));
+  }
+
   function spawnImpl(exe, args, options) {
     assert.equal(exe, env.STENO_PYTHON);
     assert(args.includes("-B"));
     const settings = JSON.parse(args.at(-1));
-    assert(
-      settings.port > 1024 &&
-        !relative(root, settings.workspace).startsWith(".."),
-    );
+    isolatedPort(settings.port);
+    assert(!relative(root, settings.workspace).startsWith(".."));
     const child = spawn(exe, args, options);
     children.add(child);
     child.once("exit", () => children.delete(child));
@@ -76,7 +78,7 @@ export function auditTraffic(root, env) {
   async function fetchImpl(url, opts) {
     const { origin, hostname, port, pathname } = new URL(url);
     assert.equal(hostname, "127.0.0.1");
-    assert(Number(port) > 1024 && (Number(port) < 3461 || Number(port) > 3465));
+    isolatedPort(port);
     const space = spaces.get(origin);
     const supplied = new Headers(opts.headers).get("X-ReMe-API-Token");
     const request = {
@@ -153,7 +155,10 @@ export function auditTraffic(root, env) {
       phase = label;
     },
     use(registry) {
-      for (const space of registry.list()) spaces.set(space.endpoint, space);
+      for (const space of registry.list()) {
+        // A rejected duplicate must not replace the endpoint's actual owner.
+        if (!space.fault && space.endpoint) spaces.set(space.endpoint, space);
+      }
     },
     // Catch any bypass of the injected transport, including from the panel.
     install() {
@@ -163,6 +168,9 @@ export function auditTraffic(root, env) {
       globalThis.fetch = network;
     },
     credentialProbe: async (space, other) => {
+      const { hostname, port } = new URL(space.endpoint);
+      assert.equal(hostname, "127.0.0.1");
+      isolatedPort(port);
       const response = await network(space.endpoint + "/health_check", {
         method: "POST",
         redirect: "error",
@@ -207,7 +215,7 @@ export function verifyWheel(env, wheel, cwd) {
   );
 }
 
-export async function host(suite, env, audit, config = {}) {
+export async function host(suite, env, audit, config = {}, workspaceRegistry) {
   const ctx = new Context();
 
   const baseDir = join(env.HOME, "profile");
@@ -215,6 +223,7 @@ export async function host(suite, env, audit, config = {}) {
 
   try {
     ctx.provide("baseDir", baseDir);
+    if (workspaceRegistry) ctx.provide("workspaceRegistry", workspaceRegistry);
     await ctx.plugin(SystemPrompt, {});
     await ctx.plugin(SessionStore);
     await ctx.plugin(ToolRuntime);
@@ -241,9 +250,13 @@ export async function host(suite, env, audit, config = {}) {
     return {
       registry,
       panel,
+      workspaces: ctx.get("stenoWorkspaces"),
       tools: ctx.tools,
       prompts: ctx.systemPrompt,
-      session: (id, cwd) => ctx.sessions.create(id, { meta: { cwd } }),
+      session: (id, cwd, createdAt) =>
+        ctx.sessions.create(id, {
+          meta: { cwd, ...(createdAt === undefined ? {} : { createdAt }) },
+        }),
       async update(spaces) {
         // Mirror the loader's volatile-only transaction, including the
         // owning fiber filter and the non-awaited emission.
