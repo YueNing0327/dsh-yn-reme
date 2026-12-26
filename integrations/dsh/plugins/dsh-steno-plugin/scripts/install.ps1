@@ -1,18 +1,26 @@
 [CmdletBinding()]
 param(
     [string]$ProfileDir = (Join-Path $env:USERPROFILE '.dsh\profiles\desktop'),
-    [string]$Endpoint = 'http://127.0.0.1:3457',
+    [string]$Endpoint = $env:STENO_ENDPOINT,
     [string]$HotDir = '',
     [string]$EvidenceDir = '',
     [string]$TokenFile = '',
-    [int]$MaxQueries = 8,
+    [ValidateRange(1,3)][int]$MaxQueries = 3,
     [switch]$DryRun
 )
 
 $ErrorActionPreference = 'Stop'
 
+if (-not $Endpoint) { throw 'The standalone installer requires an explicit -Endpoint or STENO_ENDPOINT.' }
 $ScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PackageSrc = Join-Path (Split-Path -Parent $ScriptRoot) 'package'
+$Core = Join-Path $PackageSrc 'client-core'
+if (-not (Test-Path -LiteralPath $Core)) {
+    $Core = Join-Path $ScriptRoot '..\..\..\..\steno-core'
+}
+if (-not (Test-Path -LiteralPath (Join-Path $Core 'index.mjs'))) {
+    throw 'Missing Steno client core. Use a complete checkout or packed plugin.'
+}
 $PluginId = 'dsh-steno-plugin-v3'
 $TargetDir = Join-Path $ProfileDir "local-plugins\$PluginId"
 $PatchFile = Join-Path $ProfileDir 'cordis.patch.yml'
@@ -90,6 +98,12 @@ if (Test-Path $TargetDir) {
     Remove-Item -Path $TargetDir -Recurse -Force
 }
 Copy-Item -Path $PackageSrc -Destination $TargetDir -Recurse -Force
+$CoreTarget = Join-Path $TargetDir 'client-core'
+if (-not (Test-Path -LiteralPath $CoreTarget)) {
+    New-Item -ItemType Directory -Path $CoreTarget | Out-Null
+    Get-ChildItem -LiteralPath $Core -File | Where-Object { $_.Extension -eq '.mjs' -or $_.Name -eq 'package.json' } |
+        Copy-Item -Destination $CoreTarget
+}
 Write-Host "[install] Deployed package to: $TargetDir"
 
 # 3. Update cordis.patch.yml with UTF-8 (zero BOM)

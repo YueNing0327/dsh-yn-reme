@@ -271,7 +271,7 @@ async function switchInFlight(app, old, space, queuedSession) {
     },
   );
   assert(found.includes(spoken) && !found.includes(shared), found);
-  assert(written.includes("indexed=true"), written);
+  assert(JSON.parse(written).indexed && JSON.parse(written).verified, written);
   assert(receipt.ok, receipt.error);
   assert(read(join(space.dataDir, "memory", target)).includes("FLIGHT"));
   assert(
@@ -282,6 +282,7 @@ async function switchInFlight(app, old, space, queuedSession) {
     .filter((call) => call.job !== "health_check");
   assert.deepEqual(sent.map((call) => call.job).sort(), [
     "auto_memory",
+    "load",
     "search",
     "write_create_only",
   ]);
@@ -317,7 +318,7 @@ async function lifecycle(app, create, primary) {
   const start = await state(app, first, primary, "running");
   assert.equal(start.directory, directory);
   assert.equal(start.independentEnabled, false);
-  assert((await write(app, first, shared)).includes("indexed=true"));
+  assert(JSON.parse(await write(app, first, shared)).indexed);
   const invalid = await app.workspaces.validateWorkspace({
     directory: join(root, "missing"),
   });
@@ -351,7 +352,7 @@ async function lifecycle(app, create, primary) {
   await active(app, old, space);
   await active(app, later, space);
   await active(app, first, primary);
-  assert((await write(app, old, spoken)).includes("indexed=true"));
+  assert(JSON.parse(await write(app, old, spoken)).indexed);
   const browse = await app.panel.load({ space: primary.id, path });
   assert(
     browse.ok &&

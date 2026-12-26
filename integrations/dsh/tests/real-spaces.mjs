@@ -78,7 +78,7 @@ const automatic = (space, label) => "STENOAUTO" + marker(space) + label;
 const path = "digest/shared-name.md";
 const uniquePath = (space) => "digest/only-" + marker(space) + ".md";
 const exec = (app, session, name, args) =>
-  app.tools.get(name).execute(args, {
+  app.tools.get(app.tools.get("reme_search") ? name.replace(/^steno_/, "reme_") : name).execute(args, {
     agent: { session },
     signal: new AbortController().signal,
   });
@@ -192,7 +192,7 @@ function transactions(start, space) {
 
 async function writeNotes(app, space, session, target) {
   const start = audit.calls.length;
-  const notes = [[target, note(space)]];
+  const notes = [[target, note(space) + " " + target]];
   if (!existsSync(join(space.dataDir, "memory", uniquePath(space)))) {
     notes.push([uniquePath(space), "Only " + marker(space)]);
   }
@@ -203,7 +203,8 @@ async function writeNotes(app, space, session, target) {
       description: "Local verification",
       content,
     });
-    assert(result.includes("indexed=true"), space.id + ": write not indexed");
+    const receipt = JSON.parse(result);
+    assert(receipt.indexed && receipt.verified && receipt.created, space.id + ": write not indexed or verified");
     assert(read(join(space.dataDir, "memory", file)).includes(content));
   }
   const calls = transactions(start, space);
@@ -226,10 +227,9 @@ async function verifyTools(app, space, session, target = path) {
     ["steno_find", { keyword: "STENONOTE", path: "digest" }],
     ["steno_list", { path: "digest", limit: 500 }],
     ["steno_load", { path: target }],
-    ["steno_hot", { refresh: true }],
+    ["steno_hot", {}],
   ];
-  if (app.tools.get("reme_search"))
-    tools.push(["reme_search", { query: note(space) }]);
+  assert.equal(Boolean(app.tools.get("reme_search")), !app.tools.get("steno_search"));
   for (const [name, args] of tools) {
     const result = await exec(app, session, name, args);
     assertOwn(
@@ -267,7 +267,7 @@ async function verifyTools(app, space, session, target = path) {
     assertOwn(section.text, space, spaces, field, "system prompt");
   return {
     id: space.id,
-    verified: tools.map(([name]) => name),
+    verified: tools.map(([name]) => app.tools.get("reme_search") ? name.replace(/^steno_/, "reme_") : name),
     search,
     hotPrompt: true,
   };
@@ -377,16 +377,13 @@ async function sharing(app, sessions, primary, second) {
   const readSpace = primary.id;
   const start = audit.calls.length;
   const [first, other] = app.registry.list();
-  const denied = await exec(app, sessions[1], "steno_load", {
-    path,
-    readSpace,
-  });
+  const denied = await exec(app, sessions[1], "steno_load", { path, readSpace }).catch(error => error.message);
   assert(denied.includes("denied"));
   const forged = {
     id: sessions[1].id,
     header: { ...sessions[1].header, cwd: primary.workspaceDirs[0] },
   };
-  const rejected = await exec(app, forged, "steno_load", { path });
+  const rejected = await exec(app, forged, "steno_load", { path }).catch(error => error.message);
   assert(rejected.includes("Unregistered"));
   assert.equal(audit.calls.length, start);
   await app.update([primary, { ...second, sharedReadSpaces: [readSpace] }]);
@@ -438,24 +435,20 @@ async function failureTest(app, space, session, label) {
     ["steno_load", { path }],
     ["steno_list", { path: "digest" }],
     ["steno_hot", {}],
-    ["reme_search", { query: "unavailable" }],
   ]) {
-    if (!app.tools.get(name)) continue;
-    const result = await exec(app, session, name, args);
-    assert(
-      result.includes(space.id) &&
-        /fail|error|unavailable|失败|故障/i.test(result),
-      name,
-    );
-    errors[name] = result;
+    await assert.rejects(exec(app, session, name, args), error => {
+      errors[name] = error.message;
+      return error.message.includes(space.id) && /fail|error|unavailable|not running|401/i.test(error.message);
+    });
   }
   if (space.sharedReadSpaces.length) {
-    const result = await exec(app, session, "steno_load", {
+    await assert.rejects(exec(app, session, "steno_load", {
       path,
       readSpace: space.sharedReadSpaces[0],
+    }), error => {
+      errors.authorizedRead = error.message;
+      return error.message.includes(space.id);
     });
-    assert(result.includes(space.id) && result.includes("failed"));
-    errors.authorizedRead = result;
   }
   const assembled = await app.prompts.assemble({ session, agent: { session } });
   assert.equal(
@@ -555,15 +548,13 @@ async function settingsCheck(app, rows, sessions) {
   async function reject(label, row) {
     const start = audit.calls.length;
     const session = app.session(label, row.workspaceDirs[0]);
-    const result = await exec(app, session, "steno_search", { query: "bad" });
-    assert.match(result, /failed/i);
-    const write = await exec(app, session, "steno_write", {
+    await assert.rejects(exec(app, session, "steno_search", { query: "bad" }), Error);
+    await assert.rejects(exec(app, session, "steno_write", {
       path: "digest/forbidden-settings.md",
       name: "No",
       description: "Blocked",
       content: "No write",
-    });
-    assert.match(write, /failed/i);
+    }), Error);
     report.fallbackRequests += audit.calls.length - start;
     assert.equal(report.fallbackRequests, 0);
     report.blocked += 2;
@@ -710,7 +701,7 @@ async function managed() {
     enableLegacyRemeAlias: true,
   });
   try {
-    assert(app.tools.get("reme_search"));
+    assert(app.tools.get("reme_search") && !app.tools.get("steno_search"));
     spaces = app.registry.list();
     b.restored = checkLayout(spaces);
     assert.deepEqual(b.restored, b.beforeRestart);
@@ -820,7 +811,7 @@ function useSnapshot(id, index, folder) {
     hotDir,
     managed: false,
     // Offline plan only. clone allocates unrelated ephemeral listeners.
-    endpoint: "http://127.0.0.1:" + (3461 + index),
+    endpoint: "http://127.0.0.1:" + (23001 + index),
     workspaceDirs: [directory(root, "workspaces", id)],
     autoMemoryEnabled: true,
     autoMemoryInterval: 1,
@@ -861,7 +852,7 @@ async function migration() {
   const plan = join(base, "plan.json");
   const receipt = join(base, "receipt.json");
   const applied = join(base, "applied.json");
-  const ids = ["dragon", "fish", "claude", "gemini", "interlink"];
+  const ids = ["space-1", "space-2", "space-3", "space-4", "space-5"];
   const originals = ids.map((id, i) => useSnapshot(id, i, legacy));
   const run = (...args) =>
     JSON.parse(

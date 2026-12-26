@@ -1,6 +1,6 @@
 {
   "name": "@yuening0327/dsh-steno-plugin",
-  "version": "3.1.1",
+  "version": "3.2.0",
   "type": "module",
   "main": "./index.mjs",
   "exports": {
@@ -30,6 +30,7 @@
     "scripts/bootstrap.ps1",
     "scripts/bootstrap.sh",
     "scripts/verify-pack.mjs",
+    "scripts/stage-core.mjs",
     "vendor/wheels",
     "plugins/dsh-steno-plugin/package",
     "plugins/dsh-memory-panel/package",
@@ -55,6 +56,8 @@
     "test:steno": "node plugins/dsh-steno-plugin/test/acceptance.mjs",
     "test:panel": "node plugins/dsh-memory-panel/test/acceptance.mjs",
     "test:suite": "node tests/steno-suite.test.mjs",
+    "prepack": "node scripts/stage-core.mjs",
+    "postpack": "node scripts/stage-core.mjs --clean",
     "pack:check": "node scripts/verify-pack.mjs",
     "build:legacy": "npm run clean && tsc -p tsconfig.json && node scripts/build-client.mjs",
     "clean": "node -e \"require('node:fs').rmSync('dist', { force: true, recursive: true })\"",

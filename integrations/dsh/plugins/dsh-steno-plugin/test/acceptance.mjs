@@ -112,9 +112,7 @@ async function assertInvalidToolArgs(
     );
     return;
   }
-  const out = await invoke();
-  assert.equal(typeof out, 'string', `${label}: passthrough must return error string`);
-  assert.match(out, passthroughPattern, `${label}: unexpected passthrough error: ${out}`);
+  await assert.rejects(invoke, passthroughPattern, label);
 }
 
 function walkFiles(dir, result = []) {
@@ -181,6 +179,17 @@ function writeHotPools(dir, { rules, persona }) {
   writeFileSync(join(dir, 'persona.json'), JSON.stringify(persona, null, 2) + '\n', 'utf8');
 }
 
+function noteFixture(root, body) {
+  const file = join(root, body.path);
+  const header = ['---', 'name: ' + body.name, 'description: ' + body.description];
+  for (const [key, value] of Object.entries(body.metadata || {})) {
+    if (Array.isArray(value)) header.push(key + ':', ...value.map(item => '- ' + item));
+    else header.push(key + ': ' + value);
+  }
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, [...header, '---', '', body.content, ''].join('\n'), { flag: 'wx' });
+}
+
 const results = [];
 async function runCase(name, fn) {
   try {
@@ -200,7 +209,7 @@ await runCase('syntax: node --check on all .mjs files', () => {
   for (const file of mjsFiles) {
     execFileSync(process.execPath, ['--check', file], { stdio: 'pipe' });
   }
-  assert.equal(PLUGIN_VERSION, '3.1.1');
+  assert.equal(PLUGIN_VERSION, '3.2.0');
 });
 
 // 2. Zero UTF-8 BOM across entire deliverable
@@ -248,7 +257,12 @@ await runCase('prefix-redline: all 6 tools use steno_ prefix and zero reme_ tool
   const tempBase = mkdtempSync(join(tmpdir(), 'steno-v31-prefix-'));
   try {
     const { ctx, registeredTools } = createMockCtx({ baseDir: tempBase });
-    await apply(ctx, { endpoint: 'http://127.0.0.1:3457' }, { env: {} });
+    await apply(ctx, { endpoint: 'http://127.0.0.1:26095' }, { env: {} });
+    const legacy = createMockCtx({ baseDir: tempBase });
+    await apply(legacy.ctx, { hotEnabled: false }, { env: { STENO_ENABLE_LEGACY_REME_ALIAS: '1' } });
+    assert.deepEqual([...legacy.registeredTools.keys()].sort(), [
+      'reme_find', 'reme_hot', 'reme_list', 'reme_load', 'reme_search', 'reme_write',
+    ]);
     const names = [...registeredTools.keys()];
     for (const expected of [
       TOOL_STENO_SEARCH,
@@ -286,7 +300,7 @@ await runCase('steno_search: single query omits queries field and passes query/l
   const { ctx, registeredTools } = createMockCtx();
   await apply(
     ctx,
-    { endpoint: 'http://127.0.0.1:3457/', authToken: 'secret-token', hotEnabled: false },
+    { endpoint: 'http://127.0.0.1:26095/', authToken: 'secret-token', hotEnabled: false },
     { fetchImpl, env: {} },
   );
 
@@ -294,7 +308,7 @@ await runCase('steno_search: single query omits queries field and passes query/l
   const out = await tool.execute({ query: '  budget constraint  ', limit: 7, min_score: 0.2 }, {});
   assert.equal(out, 'single-hit-evidence');
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, 'http://127.0.0.1:3457/search');
+  assert.equal(calls[0].url, 'http://127.0.0.1:26095/search');
   assert.equal(calls[0].headers.Authorization, 'Bearer secret-token');
   assert.deepEqual(calls[0].body, {
     query: 'budget constraint',
@@ -313,7 +327,7 @@ await runCase('steno_search: multi-query queries[] deduplicates, preserves q_0, 
       ok: true,
       status: 200,
       async json() {
-        return { success: true, answer: 'multi-hit-evidence', metadata: { query_count: 4 } };
+        return { success: true, answer: 'multi-hit-evidence', metadata: { query_count: 3 } };
       },
     };
   };
@@ -321,7 +335,7 @@ await runCase('steno_search: multi-query queries[] deduplicates, preserves q_0, 
   const { ctx, registeredTools } = createMockCtx();
   await apply(
     ctx,
-    { endpoint: 'http://127.0.0.1:3457', maxQueries: 4, hotEnabled: false },
+    { endpoint: 'http://127.0.0.1:26095', maxQueries: 3, hotEnabled: false },
     { fetchImpl, env: {} },
   );
 
@@ -329,15 +343,7 @@ await runCase('steno_search: multi-query queries[] deduplicates, preserves q_0, 
   const out = await tool.execute(
     {
       query: '  primary question  ',
-      queries: [
-        'sub query A',
-        'primary question',
-        '   ',
-        'sub query A',
-        'sub query B',
-        'sub query C',
-        'sub query D',
-      ],
+      queries: ['sub query A', 'sub query B'],
       limit: 10,
     },
     {},
@@ -347,7 +353,7 @@ await runCase('steno_search: multi-query queries[] deduplicates, preserves q_0, 
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].body, {
     query: 'primary question',
-    queries: ['primary question', 'sub query A', 'sub query B', 'sub query C'],
+    queries: ['primary question', 'sub query A', 'sub query B'],
     limit: 10,
     min_score: 0,
   });
@@ -376,7 +382,7 @@ await runCase('steno_search: multi-query queries[] deduplicates, preserves q_0, 
     {
       realMessagePattern: /invalid arguments:.*"queries" must be an array/,
       realViolations: ['"queries" must be an array'],
-      passthroughPattern: /Error: queries must be an array/,
+      passthroughPattern: /Invalid queries/,
       label: 'steno_search non-array queries',
     },
   );
@@ -385,12 +391,15 @@ await runCase('steno_search: multi-query queries[] deduplicates, preserves q_0, 
     {
       realMessagePattern: /invalid arguments:.*missing required property "query"/,
       realViolations: ['missing required property "query"'],
-      passthroughPattern: /Error: query cannot be empty/,
+      passthroughPattern: /query cannot be empty/,
       label: 'steno_search missing query',
     },
   );
-  const blankQueryErr = await tool.execute({ query: '   ' }, {});
-  assert.match(blankQueryErr, /Error: query cannot be empty/);
+  await assert.rejects(tool.execute({ query: '   ' }, {}), /Invalid query/);
+  for (const queries of [[], ['a', 'b', 'c'], ['  ']]) {
+    await assert.rejects(tool.execute({ query: 'q', queries }), /Invalid queries/);
+  }
+  assert.deepEqual(normalizeQueries('q', ['q', 'a', 'a', 'b', 'c']).queries, ['q', 'a', 'b']);
   assert.equal(calls.length, 1);
 
   const trunc = normalizeQueries('a'.repeat(100), ['b'.repeat(100)], { maxQueryLength: 40 });
@@ -411,227 +420,198 @@ await runCase('file-tools: steno_list, steno_load, steno_write create-only (/wri
     );
   }
 
-  const calls = [];
-  const fetchImpl = async (url, init) => {
-    const body = JSON.parse(init.body);
-    calls.push({ url, body });
-    if (url.endsWith('/list')) {
-      return {
-        ok: true,
-        status: 200,
-        async json() {
-          return {
-            success: true,
-            answer: '',
-            metadata: { items: ['digest/preferences.md', 'daily/2026-12-25.md'] },
-          };
-        },
-      };
-    }
-    if (url.endsWith('/load')) {
-      return {
-        ok: true,
-        status: 200,
-        async json() {
-          return {
-            success: true,
-            answer: '# Preferences\nAlways keep diffs small.',
-            metadata: { path: body.path, mtime: '2026-12-25T08:00:00Z', size: 38 },
-          };
-        },
-      };
-    }
-    if (url.endsWith('/write_create_only')) {
-      return {
-        ok: true,
-        status: 200,
-        async json() {
-          const metadata = body.path === 'notes/new.md'
-            ? { indexed: false, index_skip_reason: 'outside_watch_rules' }
-            : body.path === 'daily/new.MD' ? { indexed: true, index_skip_reason: null } : {};
-          return { success: true, answer: `ok:write_create_only:${body.path}`, metadata };
-        },
-      };
-    }
-    throw new Error(`Unexpected URL: ${url}`);
-  };
+  const workspaceDir = mkdtempSync(join(tmpdir(), 'steno-note-'));
+  mkdirSync(join(workspaceDir, 'control'));
+  try {
+    const calls = [];
+    const fetchImpl = async (url, init) => {
+      const body = JSON.parse(init.body);
+      calls.push({ url, body });
+      if (url.endsWith('/list')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              success: true,
+              answer: '',
+              metadata: { items: ['digest/preferences.md', 'daily/2026-12-25.md'] },
+            };
+          },
+        };
+      }
+      if (url.endsWith('/load')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              success: true,
+              answer: body.path === 'digest/preferences.md' ? '# Preferences\nAlways keep diffs small.'
+                : readFileSync(join(workspaceDir, body.path), 'utf8'),
+              metadata: { path: body.path, mtime: '2026-12-25T08:00:00Z', size: 38 },
+            };
+          },
+        };
+      }
+      if (url.endsWith('/write_create_only')) {
+        noteFixture(workspaceDir, body);
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            const metadata = body.path === 'notes/new.md'
+              ? { indexed: false, index_skip_reason: 'outside_watch_rules' }
+              : body.path === 'daily/new.MD' ? { indexed: true, index_skip_reason: null } : {};
+            return { success: true, answer: `ok:write_create_only:${body.path}`, metadata };
+          },
+        };
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
 
-  const { ctx, registeredTools } = createMockCtx();
-  await apply(ctx, { endpoint: 'http://127.0.0.1:3457', hotEnabled: false }, { fetchImpl, env: {} });
+    const { ctx, registeredTools } = createMockCtx();
+    await apply(ctx, { workspaceDir, endpoint: 'http://127.0.0.1:26095', hotEnabled: false }, { fetchImpl, env: {} });
 
-  // steno_list
-  const listTool = registeredTools.get(TOOL_STENO_LIST);
-  const listed = await listTool.execute({ path: 'digest', recursive: true, sort_by: 'mtime', limit: 20 }, {});
-  assert.equal(listed, 'digest/preferences.md\ndaily/2026-12-25.md');
-  assert.equal(calls[0].url, 'http://127.0.0.1:3457/list');
-  assert.equal(calls[0].body.path, 'digest');
-  assert.equal(calls[0].body.sort_by, 'mtime');
+    // steno_list
+    const listTool = registeredTools.get(TOOL_STENO_LIST);
+    const listed = await listTool.execute({ path: 'digest', recursive: true, sort_by: 'mtime', limit: 20 }, {});
+    assert.equal(listed, 'digest/preferences.md\ndaily/2026-12-25.md');
+    assert.equal(calls[0].url, 'http://127.0.0.1:26095/list');
+    assert.equal(calls[0].body.path, 'digest');
+    assert.equal(calls[0].body.sort_by, 'mtime');
 
-  // steno_load
-  const loadTool = registeredTools.get(TOOL_STENO_LOAD);
-  assertToolParameters(
-    loadTool.parameters,
-    {
-      required: ['path'],
-      types: { path: 'string' },
-    },
-    'steno_load',
-  );
-  const loaded = await loadTool.execute({ path: 'digest/preferences.md' }, {});
-  assert.ok(loaded.includes('Always keep diffs small.'));
-  assert.equal(calls[1].url, 'http://127.0.0.1:3457/load');
-  assert.deepEqual(calls[1].body, { path: 'digest/preferences.md' });
-
-  // steno_write -> create-only /write_create_only with full metadata passthrough
-  const writeTool = registeredTools.get(TOOL_STENO_WRITE);
-  assertToolParameters(
-    writeTool.parameters,
-    {
-      required: ['path', 'name', 'description', 'content'],
-      optional: ['metadata'],
-      forbidden: ['expected_mtime'],
-      types: {
-        path: 'string',
-        name: 'string',
-        description: 'string',
-        content: 'string',
-        metadata: 'object',
+    // steno_load
+    const loadTool = registeredTools.get(TOOL_STENO_LOAD);
+    assertToolParameters(
+      loadTool.parameters,
+      {
+        required: ['path'],
+        types: { path: 'string' },
       },
-      additionalProperties: {
-        metadata: true,
-      },
-    },
-    'steno_write',
-  );
+      'steno_load',
+    );
+    const loaded = await loadTool.execute({ path: 'digest/preferences.md' }, {});
+    assert.ok(loaded.includes('Always keep diffs small.'));
+    assert.equal(calls[1].url, 'http://127.0.0.1:26095/load');
+    assert.deepEqual(calls[1].body, { path: 'digest/preferences.md' });
 
-  const correctionMeta = {
-    supersedes_ids: ['digest/summary-v1.md'],
-    five4_op: 'correct',
-    five4_target: 'digest/summary-v1.md',
-    five4_item: 'budget',
-    event_type: 'correction',
-    date_clue_text: '[2026-12-25] Budget updated',
-  };
-  const written = await writeTool.execute(
-    {
+    // steno_write -> create-only /write_create_only with full metadata passthrough
+    const writeTool = registeredTools.get(TOOL_STENO_WRITE);
+    assertToolParameters(
+      writeTool.parameters,
+      {
+        optional: ['title', 'summary', 'path', 'name', 'description', 'content', 'metadata'],
+        forbidden: ['expected_mtime'],
+        types: {
+          path: 'string',
+          name: 'string',
+          description: 'string',
+          content: 'string',
+          metadata: 'object',
+        },
+        additionalProperties: {
+          metadata: true,
+        },
+      },
+      'steno_write',
+    );
+
+    const correctionMeta = {
+      supersedes_ids: ['digest/summary-v1.md'],
+      five4_op: 'correct',
+      five4_target: 'digest/summary-v1.md',
+      five4_item: 'budget',
+      event_type: 'correction',
+      date_clue_text: '[2026-12-25] Budget updated',
+    };
+    const written = await writeTool.execute(
+      {
+        path: 'digest/summary-v2.md',
+        name: 'Summary v2',
+        description: 'Corrected project summary note',
+        content: 'Updated budget is 150,000 CNY.',
+        metadata: correctionMeta,
+      },
+      {},
+    );
+    assert.equal(JSON.parse(written).verified, true);
+    assert.equal(JSON.parse(written).indexed, null);
+    assert.equal(calls[3].url, 'http://127.0.0.1:26095/load');
+    assert.equal(calls[3].body.path, 'digest/summary-v2.md');
+    assert.equal(calls[2].url, 'http://127.0.0.1:26095/write_create_only');
+    assert.deepEqual(calls[2].body, {
       path: 'digest/summary-v2.md',
       name: 'Summary v2',
       description: 'Corrected project summary note',
       content: 'Updated budget is 150,000 CNY.',
       metadata: correctionMeta,
-    },
-    {},
-  );
-  assert.equal(written, 'ok:write_create_only:digest/summary-v2.md');
-  assert.equal(calls[2].url, 'http://127.0.0.1:3457/write_create_only');
-  assert.deepEqual(calls[2].body, {
-    path: 'digest/summary-v2.md',
-    name: 'Summary v2',
-    description: 'Corrected project summary note',
-    content: 'Updated budget is 150,000 CNY.',
-    metadata: correctionMeta,
-  });
+    });
 
-  // Older backends return no index metadata; preserve their receipt above.
-  assert.match(writeTool.description, /daily\/.*digest\//);
-  const note = { name: 'New', description: 'A note', content: 'Hello' };
-  const outside = await writeTool.execute({ ...note, path: 'notes/new.md' }, {});
-  assert.match(outside, /indexed=false.*outside_watch_rules.*daily\/.*digest\//);
-  assert.match(await writeTool.execute({ ...note, path: 'daily/new.MD' }, {}), /indexed=true/);
+    assert.match(writeTool.description, /digest\/.*daily\//);
+    const note = { name: 'New', description: 'A note', content: 'Hello' };
+    const outside = JSON.parse(await writeTool.execute({ ...note, path: 'notes/new.md' }));
+    assert.equal(outside.indexed, false);
+    assert.equal(outside.index_skip_reason, 'outside_watch_rules');
+    assert.equal(JSON.parse(await writeTool.execute({ ...note, content: 'Other', path: 'daily/new.MD' })).indexed, true);
 
-  // Missing required fields or non-markdown extension must be rejected locally (must NEVER hit /save or HTTP)
-  const callsBeforeValidation = calls.length;
-  for (const invalidCase of [
-    {
-      args: { path: 'digest/summary.md', content: 'No frontmatter' },
-      realMessagePattern: /invalid arguments:.*missing required property "name".*missing required property "description"/,
-      realViolations: ['missing required property "name"', 'missing required property "description"'],
-      passthroughPattern: /^Error:.*name and description are required/i,
-      label: 'steno_write missing name and description',
-    },
-    {
-      args: { path: 'digest/summary.md', description: 'Only desc', content: 'x' },
-      realMessagePattern: /invalid arguments:.*missing required property "name"/,
-      realViolations: ['missing required property "name"'],
-      passthroughPattern: /^Error:.*name and description are required/i,
-      label: 'steno_write missing name',
-    },
-    {
-      args: { path: 'digest/summary.md', name: 'Only name', content: 'x' },
-      realMessagePattern: /invalid arguments:.*missing required property "description"/,
-      realViolations: ['missing required property "description"'],
-      passthroughPattern: /^Error:.*name and description are required/i,
-      label: 'steno_write missing description',
-    },
-    {
-      args: { name: 'No path', description: 'Desc', content: 'x' },
+    const shorthand = { title: 'Title', summary: 'First compact note' };
+    const compact = JSON.parse(await writeTool.execute(shorthand));
+    assert.ok(compact.created && compact.verified);
+    assert.equal(JSON.parse(await writeTool.execute(shorthand)).created, false);
+    assert.equal(calls.filter(call => call.url.endsWith('/write_create_only')).length, 4);
+
+    // The native DSH parameter layer cannot express these alternative forms.
+    // The core must reject partial or mixed shapes before issuing any request.
+    const callsBeforeValidation = calls.length;
+    for (const omit of ['path', 'name', 'description', 'content']) {
+      const incomplete = { ...note, path: 'digest/missing.md' };
+      delete incomplete[omit];
+      await assert.rejects(writeTool.execute(incomplete), /Provide title/);
+    }
+    await assert.rejects(writeTool.execute({ ...shorthand, path: 'digest/mixed.md' }), /Provide title/);
+    await assert.rejects(writeTool.execute({ ...shorthand, summary: 'password=not-a-secret' }), /credential/);
+    for (const path of ['digest/plain.markdown', 'digest/plain.MARKDOWN', 'digest/plain', 'digest/plain.txt']) {
+      await assert.rejects(writeTool.execute({ ...note, path }), /unsupported file extension/i);
+    }
+    await assert.rejects(writeTool.execute({ ...note, path: 'digest/summary.md', name: ' ' }), /Invalid name/);
+    await assert.rejects(writeTool.execute({ ...note, path: 'digest/summary.md', description: ' ' }), /Invalid description/);
+    await assertInvalidToolArgs(() => loadTool.execute({}, {}), {
       realMessagePattern: /invalid arguments:.*missing required property "path"/,
       realViolations: ['missing required property "path"'],
-      passthroughPattern: /^Error:.*path is required/i,
-      label: 'steno_write missing path',
-    },
-    {
-      args: { path: 'digest/summary.md', name: 'No content', description: 'Desc' },
-      realMessagePattern: /invalid arguments:.*missing required property "content"/,
-      realViolations: ['missing required property "content"'],
-      passthroughPattern: /^Error:.*content must be a string/i,
-      label: 'steno_write missing content',
-    },
-  ]) {
-    await assertInvalidToolArgs(() => writeTool.execute(invalidCase.args, {}), invalidCase);
-  }
-  for (const path of ['digest/plain.markdown', 'digest/plain.MARKDOWN', 'digest/plain']) {
-    assert.match(await writeTool.execute({ ...note, path }, {}), /^Error:.*unsupported file extension/i);
-  }
-  const blankMetaErr = await writeTool.execute(
-    { path: 'digest/summary.md', name: '   ', description: '   ', content: 'x' },
-    {},
-  );
-  assert.match(blankMetaErr, /^Error:.*name and description are required/i);
-  const nonMdErr = await writeTool.execute(
-    { path: 'digest/plain.txt', name: 'Plain', description: 'Non-md', content: 'x' },
-    {},
-  );
-  assert.match(nonMdErr, /^Error:.*unsupported file extension/i);
-  await assertInvalidToolArgs(() => loadTool.execute({}, {}), {
-    realMessagePattern: /invalid arguments:.*missing required property "path"/,
-    realViolations: ['missing required property "path"'],
-    passthroughPattern: /^Error:.*path is required/i,
-    label: 'steno_load missing path',
-  });
+      passthroughPattern: /path cannot be empty/i,
+      label: 'steno_load missing path',
+    });
 
-  // Path traversal & dangerous extension blocking (must NEVER hit fetch)
-  for (const badPath of [
-    '../secret.md',
-    'digest/../../etc/passwd.md',
-    '/etc/passwd.md',
-    '~/secret.md',
-    'digest/malware.exe',
-    'digest/script.js',
-  ]) {
-    const loadErr = await loadTool.execute({ path: badPath }, {});
-    assert.match(loadErr, /^Error:/, `steno_load should reject ${badPath}`);
-    const writeErr = await writeTool.execute(
-      { path: badPath, name: 'Bad', description: 'Bad', content: 'x' },
-      {},
+    // Path traversal & dangerous extension blocking (must NEVER hit fetch)
+    for (const badPath of [
+      '../secret.md',
+      'digest/../../etc/passwd.md',
+      '/etc/passwd.md',
+      '~/secret.md',
+      'digest/malware.exe',
+      'digest/script.js',
+    ]) {
+      await assert.rejects(loadTool.execute({ path: badPath }), /path|extension/i);
+      await assert.rejects(writeTool.execute({ ...note, path: badPath }), /path|extension/i);
+    }
+    await assert.rejects(listTool.execute({ path: '../outside' }), /path traversal/i);
+    assert.throws(() => sanitizeRelativePath('a/./b.md'));
+    assert.equal(calls.length, callsBeforeValidation, 'Blocked paths and invalid write calls must never issue HTTP requests');
+
+    // enableWriteTools: false removes steno_write
+    const roMock = createMockCtx();
+    await apply(
+      roMock.ctx,
+      { endpoint: 'http://127.0.0.1:26095', hotEnabled: false, enableWriteTools: false },
+      { fetchImpl, env: {} },
     );
-    assert.match(writeErr, /^Error:/, `steno_write should reject ${badPath}`);
+    assert.equal(roMock.registeredTools.has(TOOL_STENO_WRITE), false);
+    assert.equal(roMock.registeredTools.has(TOOL_STENO_LIST), true);
+    assert.equal(roMock.registeredTools.has(TOOL_STENO_LOAD), true);
+  } finally {
+    rmSync(workspaceDir, { recursive: true, force: true });
   }
-  const listTraversalErr = await listTool.execute({ path: '../outside' }, {});
-  assert.match(listTraversalErr, /^Error:/);
-  assert.throws(() => sanitizeRelativePath('a/./b.md'));
-  assert.equal(calls.length, callsBeforeValidation, 'Blocked paths and invalid write calls must never issue HTTP requests');
-
-  // enableWriteTools: false removes steno_write
-  const roMock = createMockCtx();
-  await apply(
-    roMock.ctx,
-    { endpoint: 'http://127.0.0.1:3457', hotEnabled: false, enableWriteTools: false },
-    { fetchImpl, env: {} },
-  );
-  assert.equal(roMock.registeredTools.has(TOOL_STENO_WRITE), false);
-  assert.equal(roMock.registeredTools.has(TOOL_STENO_LIST), true);
-  assert.equal(roMock.registeredTools.has(TOOL_STENO_LOAD), true);
 });
 
 // 8. Deduplicated query guidance (default only in steno_search, system prompt opt-in, unified customQueryGuide)
@@ -675,22 +655,15 @@ await runCase('query-guide: default only in steno_search (no duplicate system pr
     assert.ok(guideText.includes('不预设该事实必然存在'));
     assert.ok(optInMock.sections.some(s => s.name === HOT_SECTION_NAME));
 
-    // 8c. customQueryGuide unified single source (replaces steno_search description + enabled section, zero built-in conflict)
+    // 8c. Operator notes supplement, never replace, the default guidance.
     const customDefaultMock = createMockCtx({ preset: 'ptc-lean' });
     await apply(
       customDefaultMock.ctx,
       { hotDir, customQueryGuide: 'CUSTOM_GUIDE_V2' },
       { env: {} },
     );
-    assert.equal(
-      customDefaultMock.registeredTools.get(TOOL_STENO_SEARCH).description,
-      'CUSTOM_GUIDE_V2',
-    );
-    assert.equal(
-      customDefaultMock.registeredTools.get(TOOL_STENO_SEARCH).description.includes('隐含前提'),
-      false,
-      'customQueryGuide must replace built-in guidance with zero conflict',
-    );
+    const augmented = searchDesc + '\nCUSTOM_GUIDE_V2';
+    assert.equal(customDefaultMock.registeredTools.get(TOOL_STENO_SEARCH).description, augmented);
     assert.equal(
       customDefaultMock.sections.some(s => s.name === QUERY_GUIDE_SECTION_NAME),
       false,
@@ -704,10 +677,10 @@ await runCase('query-guide: default only in steno_search (no duplicate system pr
     );
     assert.equal(
       customOptInMock.registeredTools.get(TOOL_STENO_SEARCH).description,
-      'CUSTOM_GUIDE_V2',
+      augmented,
     );
     const customSection = customOptInMock.sections.find(s => s.name === QUERY_GUIDE_SECTION_NAME);
-    assert.equal(customSection.text({ session: { id: 's2' }, agent: { ctx: {} } }), 'CUSTOM_GUIDE_V2');
+    assert.ok(customSection.text({ session: { id: 's2' }, agent: { ctx: {} } }).includes(augmented));
     const customHot = customOptInMock.sections.find(s => s.name === HOT_SECTION_NAME);
     assert.ok(customHot && customHot.text({ session: { id: 's2' }, agent: { ctx: {} } }).includes('[R1][P1]'));
   } finally {
@@ -746,7 +719,7 @@ await runCase('hot-layer: order 10300, interpolate:false, WeakMap snapshot, last
     const { ctx, registeredTools, sections } = createMockCtx({ preset: 'ptc-lean' });
     await apply(
       ctx,
-      { endpoint: 'http://127.0.0.1:3457', hotDir, evidenceDir },
+      { endpoint: 'http://127.0.0.1:26095', hotDir, evidenceDir },
       { env: {} },
     );
 
@@ -775,7 +748,10 @@ await runCase('hot-layer: order 10300, interpolate:false, WeakMap snapshot, last
     assert.equal(textC, textB);
 
     const hotTool = registeredTools.get(TOOL_STENO_HOT);
-    assert.equal(await hotTool.execute({ refresh: true }), textB);
+    await assert.rejects(hotTool.execute({}), /Invalid Steno response or file/);
+    writeHotPools(hotDir, { rules: [{ id: 'R2', priority: 1, scene: 'updated', constraint: 'updated', anchor: 'v2' }], persona: [] });
+    assert.equal(JSON.parse(await hotTool.execute({ query: 'R2' })).rules[0].constraint, 'updated');
+    assert.deepEqual(JSON.parse(await hotTool.execute({ query: 'R1' })).rules, []);
 
     // Evidence log written without BOM
     const traceBuf = readFileSync(join(evidenceDir, 'injections.jsonl'));
@@ -787,7 +763,7 @@ await runCase('hot-layer: order 10300, interpolate:false, WeakMap snapshot, last
       rules: [{ id: 'R3', priority: 1, scene: 's', constraint: 'c', anchor: 'a' }],
       persona: [],
     });
-    await apply(chatMock.ctx, { endpoint: 'http://127.0.0.1:3457', hotDir }, { env: {} });
+    await apply(chatMock.ctx, { endpoint: 'http://127.0.0.1:26095', hotDir }, { env: {} });
     for (const sec of chatMock.sections) {
       assert.equal(sec.text({ session: { id: 'sess-chat' }, agent: { ctx: {} } }), '');
     }
@@ -834,17 +810,17 @@ await runCase('out-of-the-box: zero-env auto-discovery, template init, Cordis Co
     // Three-tier priority: explicit config > STENO_* env > auto-discovered default
     const customDir = join(tempProfile, 'custom-hot');
     const envDir = join(tempProfile, 'env-hot');
-    const cfgFromEnv = resolveConfig({}, { STENO_HOT_DIR: envDir, STENO_ENDPOINT: 'http://127.0.0.1:3461' }, { baseDir: tempProfile });
+    const cfgFromEnv = resolveConfig({}, { STENO_HOT_DIR: envDir, STENO_ENDPOINT: 'http://127.0.0.1:26981' }, { baseDir: tempProfile });
     assert.equal(cfgFromEnv.hotDir, envDir);
-    assert.equal(cfgFromEnv.endpoint, 'http://127.0.0.1:3461');
+    assert.equal(cfgFromEnv.endpoint, 'http://127.0.0.1:26981');
 
     const cfgFromExplicit = resolveConfig(
-      { hotDir: customDir, endpoint: 'http://127.0.0.1:3462' },
-      { STENO_HOT_DIR: envDir, STENO_ENDPOINT: 'http://127.0.0.1:3461' },
+      { hotDir: customDir, endpoint: 'http://127.0.0.1:26982' },
+      { STENO_HOT_DIR: envDir, STENO_ENDPOINT: 'http://127.0.0.1:26981' },
       { baseDir: tempProfile },
     );
     assert.equal(cfgFromExplicit.hotDir, customDir);
-    assert.equal(cfgFromExplicit.endpoint, 'http://127.0.0.1:3462');
+    assert.equal(cfgFromExplicit.endpoint, 'http://127.0.0.1:26982');
 
     // Explicit quiet disable (autoDiscoverPaths: false without hotDir)
     const quietMock = createMockCtx({ baseDir: tempProfile });
@@ -968,22 +944,21 @@ await runCase('steno_find: real local HTTP /list+/load multi-file keyword match,
 
     // 11d. max_matches cap
     const capOut = await findTool.execute({ keyword: 'K-9088', max_matches: 1 }, {});
-    assert.ok(capOut.includes('showing 1 matches'));
+    assert.match(capOut, /truncated; scanned/);
+    assert.equal(capOut.match(/:L\d+\]/g).length, 1);
 
     // 11e. Path traversal & absolute path guard (must NEVER hit HTTP server)
     const callsBeforeGuard = httpLog.length;
     for (const badPath of ['../outside', 'digest/../../etc', '/etc/passwd', '~/secret', 'C:/Windows']) {
-      const errOut = await findTool.execute({ keyword: 'K-9088', path: badPath }, {});
-      assert.match(errOut, /^Error:/, `steno_find must reject unsafe path: ${badPath}`);
+      await assert.rejects(findTool.execute({ keyword: 'K-9088', path: badPath }), /path/i);
     }
-    const emptyKwErr = await findTool.execute({ keyword: '   ' }, {});
-    assert.match(emptyKwErr, /^Error:.*keyword must be a non-empty string/i);
+    await assert.rejects(findTool.execute({ keyword: '   ' }), /Invalid keyword/);
     await assertInvalidToolArgs(
       () => findTool.execute({}, {}),
       {
         realMessagePattern: /invalid arguments:.*missing required property "keyword"/,
         realViolations: ['missing required property "keyword"'],
-        passthroughPattern: /^Error:.*keyword must be a non-empty string/i,
+        passthroughPattern: /keyword cannot be empty/i,
         label: 'steno_find missing keyword',
       },
     );
@@ -1009,7 +984,9 @@ await runCase('steno_find: real local HTTP /list+/load multi-file keyword match,
 
 // 12. Real local HTTP server E2E for steno_write (/write_create_only, metadata passthrough, 409/already_exists)
 await runCase('steno_write: real local HTTP /write_create_only E2E, metadata passthrough, 409/already_exists non-overwrite', async () => {
-  const store = new Map();
+  const workspaceDir = mkdtempSync(join(tmpdir(), 'steno-http-write-'));
+  mkdirSync(join(workspaceDir, 'control'));
+  const store = new Map([['notes/race.md', { content: 'other writer' }]]);
   const httpLog = [];
 
   const server = createServer((req, res) => {
@@ -1026,6 +1003,11 @@ await runCase('steno_write: real local HTTP /write_create_only E2E, metadata pas
       httpLog.push({ method: req.method, path: urlPath, body });
       res.setHeader('Content-Type', 'application/json');
 
+      if (urlPath === '/load') {
+        const answer = body.path === 'notes/tamper.md' ? 'mismatch' : readFileSync(join(workspaceDir, body.path), 'utf8');
+        res.end(JSON.stringify({ success: true, answer, metadata: { path: body.path } }));
+        return;
+      }
       if (urlPath === '/write_create_only') {
         const target = body.path;
         if (store.has(target)) {
@@ -1039,6 +1021,7 @@ await runCase('steno_write: real local HTTP /write_create_only E2E, metadata pas
           );
           return;
         }
+        noteFixture(workspaceDir, body);
         store.set(target, body);
         res.statusCode = 200;
         res.end(
@@ -1062,7 +1045,7 @@ await runCase('steno_write: real local HTTP /write_create_only E2E, metadata pas
 
   try {
     const { ctx, registeredTools } = createMockCtx();
-    await apply(ctx, { endpoint, hotEnabled: false }, { env: {} });
+    await apply(ctx, { workspaceDir, endpoint, hotEnabled: false }, { env: {} });
     const writeTool = registeredTools.get(TOOL_STENO_WRITE);
 
     // 12a. First write succeeds
@@ -1075,21 +1058,16 @@ await runCase('steno_write: real local HTTP /write_create_only E2E, metadata pas
       },
       {},
     );
-    assert.ok(r1.includes('Wrote notes/v1.md'), `Unexpected r1: ${r1}`);
+    assert.ok(JSON.parse(r1).created && JSON.parse(r1).verified, `Unexpected r1: ${r1}`);
     assert.equal(store.get('notes/v1.md').content, 'Budget is 100k.');
 
-    // 12b. Duplicate write receives 409 / already_exists -> clean error, original untouched
-    const rDup = await writeTool.execute(
-      {
-        path: 'notes/v1.md',
-        name: 'Budget v1 overwrite',
-        description: 'Overwrite attempt',
-        content: 'Tampered 999k.',
-      },
-      {},
-    );
-    assert.match(rDup, /Steno write failed:.*already exists/i);
-    assert.equal(store.get('notes/v1.md').content, 'Budget is 100k.', 'Duplicate write must not overwrite existing file');
+    // 12b. Both known conflicts and a server-side race are refused.
+    const update = { name: 'Budget v1 overwrite', description: 'Overwrite attempt', content: 'Tampered 999k.' };
+    await assert.rejects(writeTool.execute({ ...update, path: 'notes/v1.md' }), /differs|unsafe/);
+    await assert.rejects(writeTool.execute({ ...update, path: 'notes/race.md' }), /409.*already exists/i);
+    assert.equal(store.get('notes/v1.md').content, 'Budget is 100k.');
+    assert.equal(store.get('notes/race.md').content, 'other writer');
+    await assert.rejects(writeTool.execute({ ...update, path: 'notes/tamper.md' }), /unverified/);
 
     // 12c. Follow-up correction summary at new path passes full metadata cleanly
     const meta = {
@@ -1109,16 +1087,17 @@ await runCase('steno_write: real local HTTP /write_create_only E2E, metadata pas
       },
       {},
     );
-    assert.ok(r2.includes('Wrote notes/v2.md'), `Unexpected r2: ${r2}`);
+    assert.ok(JSON.parse(r2).created && JSON.parse(r2).verified, `Unexpected r2: ${r2}`);
     assert.deepEqual(store.get('notes/v2.md').metadata, meta);
     assert.equal(store.get('notes/v1.md').content, 'Budget is 100k.');
 
-    // 12d. Every HTTP call hit ONLY /write_create_only (zero /save or /write)
-    assert.equal(httpLog.length, 3);
-    for (const entry of httpLog) {
-      assert.equal(entry.path, '/write_create_only');
-    }
+    // 12d. Only create-only and verification loads, never /save or /write.
+    assert.deepEqual(httpLog.map(entry => entry.path), [
+      '/write_create_only', '/load', '/write_create_only',
+      '/write_create_only', '/load', '/write_create_only', '/load',
+    ]);
   } finally {
+    rmSync(workspaceDir, { recursive: true, force: true });
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });

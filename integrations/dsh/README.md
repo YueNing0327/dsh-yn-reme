@@ -2,7 +2,7 @@
 
 [中文说明](./README_ZH.md)
 
-**Steno v3** (`@yuening0327/dsh-steno-plugin` based on v3.1.1) is an independent, local-first long-term memory suite for **DeepSeek Harness (DSH)**, developed in [YueNing0327/dsh-yn-steno](https://github.com/YueNing0327/dsh-yn-steno) on top of [AgentScope ReMe](https://github.com/agentscope-ai/ReMe).
+**Steno** (`@yuening0327/dsh-steno-plugin` based on v3.1.1) is an independent, local-first long-term memory suite for **DeepSeek Harness (DSH)**, developed in [YueNing0327/dsh-yn-steno](https://github.com/YueNing0327/dsh-yn-steno) on top of [AgentScope ReMe](https://github.com/agentscope-ai/ReMe).
 
 A single installation from `integrations/dsh` (source checkout or prebuilt `.tgz` release tarball) delivers:
 - **6 unified `steno_*` agent tools**: `steno_search`, `steno_find`, `steno_list`, `steno_load`, `steno_write` (atomic create-only), and `steno_hot`.
@@ -10,7 +10,13 @@ A single installation from `integrations/dsh` (source checkout or prebuilt `.tgz
 - **Merged read-only multi-space memory sidebar panel** (`remePanel/*` RPC gateway with strict read-only boundary — zero write, `auto_memory`, or `auto_dream` triggers from the panel).
 - **Zero-env out-of-the-box auto-discovery** and deterministic first-run bootstrap scripts (`scripts/bootstrap.ps1` and `scripts/bootstrap.sh`).
 
-### 3.1.1 source changes
+### 3.2.0 client changes
+
+- DSH and the stdio adapters share one Node ESM client core. Use the user's original question, plus one or two neutral checks only when a prior fact could change the answer. To verify sources, list paths, find literal lines and load the underlying note.
+- Write with either `title` + `summary` or `path` + `name` + `description` + `content`. Create corrections at a **new path** with `metadata.supersedes_ids`. The client checks credentials, real paths, file leases, a SHA-256 content receipt and a matching local + HTTP read-back. A write requires the actual local storage tree with `control/` and `memory/`; remote-only connections must not assume writes work.
+- `npm pack` stages the runtime modules from the sibling core; use the normal npm lifecycle (do not suppress scripts). `npm run pack:check` extracts the archive, compares bytes and imports it outside the source tree. As before, stage the matching managed Python wheel in `vendor/wheels/` first.
+
+### 3.1.1 backend
 
 - On the primary `steno_search` query, Steno prioritizes up to three visible, dated records that are due or conflict with a date in the question. These are candidates, not guaranteed answers. No background alarm or notification is created. Set `STENO_DUE_INDEX_ENABLED=0` in the backend environment and restart to restore the previous search behavior. Dated daily notes such as `daily/YYYY-MM-DD.md` use the local calendar day; future daily files are excluded. Undated notes remain searchable without inventing a due date.
 - Warm searches reuse indexes and tokenization work. Packing checks rendered token costs while retaining the 4,500-token hard limit and revocation checks.
@@ -29,7 +35,7 @@ A single installation from `integrations/dsh` (source checkout or prebuilt `.tgz
 | Dimension | Upstream `@agentscope-ai/reme-dsh-plugin` | Steno v3 (`@yuening0327/dsh-steno-plugin`) |
 | --- | --- | --- |
 | **Package & Repository** | `@agentscope-ai/reme-dsh-plugin` (`agentscope-ai/ReMe`) | `@yuening0327/dsh-steno-plugin` (`YueNing0327/dsh-yn-steno`) |
-| **Agent Tools** | Single `reme_search` tool | 6 separated `steno_*` tools (`steno_search`, `steno_find`, `steno_list`, `steno_load`, `steno_write`, `steno_hot`) + opt-in legacy `reme_search` alias |
+| **Agent Tools** | Single `reme_search` tool | 6 separated `steno_*` tools (`steno_search`, `steno_find`, `steno_list`, `steno_load`, `steno_write`, `steno_hot`); opt-in prefix replacement |
 | **Retrieval & Budget** | Standard ReMe single-query search | Steno v3 four-cut architecture, true `asyncio.gather` multi-query concurrency (`query` + `queries[]`), source provenance + deduplication, strict 4,500-token evidence packing |
 | **Write Safety** | Backend `/save` / `/write` | Model tool `steno_write` is strictly OS-atomic create-only (`O_CREAT\|O_EXCL` via `/write_create_only`, 0 `/save` calls in model plugin) with correction-chain metadata (`supersedes_ids`, `event_type`, `date_clue_text`) |
 | **Hot Layer** | None (session guidance only) | Built-in hot-layer injector (`rules.json`, `persona.json`, `public.json`) + `steno_hot` inspection tool |
@@ -43,13 +49,13 @@ A single installation from `integrations/dsh` (source checkout or prebuilt `.tgz
 
 Install a multi-space plugin tarball including the Python wheel into DSH. Earlier single-library builds do not include this feature. The plugin provisions one `default` space. No port, router script or manual bootstrap is required. First use needs Python 3.11+ with venv and pip and access to dependency and weight sources or suitable local caches.
 
-For example, **only in a disposable DSH installation with a separate home and desktop profile**, from the directory containing the locally verified multi-space archive (the version number alone does not distinguish development builds):
+For example, **only in a disposable DSH installation with a separate home and desktop profile**, from the directory containing the local, unpublished 3.2.0 candidate archive (the version number alone does not distinguish development builds):
 
 ```sh
-dsh plugin --profile desktop add ./yuening0327-dsh-steno-plugin-3.1.1.tgz
+dsh plugin --profile desktop add ./yuening0327-dsh-steno-plugin-3.2.0.tgz
 ```
 
-Open an existing workspace in DSH, then open the Steno component under Plugins. Turn on independent memory for that workspace; use its path to tell identical names apart. Rename workspaces in DSH. Automatic memory is a separate switch per library; dream status is read-only. The memory panel shows the session's library separately from the one you are browsing.
+Open an existing workspace in DSH, then open the Steno component under Plugins. Turn on independent memory for that workspace; use its path to tell identical names apart. Rename workspaces in DSH. Automatic memory is a separate switch per library; dream status is read-only. The Steno sidebar panel shows the session's library separately from the one you are browsing.
 
 Only a live session registered in the host can use the tools. The workspace switch takes effect for new sessions. Existing sessions stay pinned to their original library; disabling a workspace pauses its queue without moving or deleting data. A registered child workspace has its own switch; unregistered subdirectories use the longest matching root. Invalid rows do not disable healthy libraries or trigger failover.
 
@@ -65,15 +71,15 @@ A legacy top-level endpoint remains an external default. For existing servers us
 | `authToken` | `STENO_API_TOKEN` | `""` | Optional API token sent via `tokenHeader`. |
 | `tokenFile` | `STENO_TOKEN_FILE` | `""` | Optional absolute path to a file containing the API token. |
 | `tokenHeader` | `STENO_TOKEN_HEADER` | `X-ReMe-API-Token` | HTTP header carrying the instance token. |
-| `language` | `STENO_LANGUAGE` | `zh` | Tool guidance language (`zh` or `en`). |
+| `language` | `STENO_LANGUAGE` | `zh` | Host language; tool guidance is always bilingual. |
 | `searchLimit` | `STENO_SEARCH_LIMIT` | `18` | Default result limit for `steno_search` (1–50). |
-| `maxQueries` | `STENO_MAX_QUERIES` | `8` | Max sub-queries per `steno_search` call (1–16). |
+| `maxQueries` | `STENO_MAX_QUERIES` | `3` | Total queries, including the primary question (1–3). |
 | `hotEnabled` | `STENO_HOT_ENABLED` | `true` | Enable hot-layer system prompt attachment (`order: 10300`). |
 | `hotDir` | `STENO_HOT_DIR` | auto-discovered | Directory holding `rules.json`, `persona.json`, `public.json`. |
 | `enableWriteTools` | `STENO_ENABLE_WRITE_TOOLS` | `true` | Register `steno_write` (atomic create-only). |
 | `enableHotTool` | `STENO_ENABLE_HOT_TOOL` | `true` | Register `steno_hot`. |
 | `enableMemoryPanel` | `STENO_ENABLE_MEMORY_PANEL` | `true` | Mount the merged read-only multi-space sidebar RPC gateway (`remePanel/*`). |
-| `enableLegacyRemeAlias` | `STENO_ENABLE_LEGACY_REME_ALIAS` | `false` | Opt-in compatibility alias `reme_search` forwarding to Steno v3 (skipped if already registered). |
+| `enableLegacyRemeAlias` | `STENO_ENABLE_LEGACY_REME_ALIAS` | `false` | Switch all six names to the old prefix, never both. |
 | `rootAgentsOnly` | `STENO_ROOT_AGENTS_ONLY` | `true` | Skip tool execution for subagent sessions when `true`. |
 
 ---
@@ -85,11 +91,11 @@ A legacy top-level endpoint remains an external default. For existing servers us
 | `steno_search` | Semantic long-term memory recall | Read-only | `/search` | Accepts `query` (preserved as `q_0`) + optional `queries[]` for concurrent multi-angle recall; returns a single deduplicated memory pack capped at **4,500 tokens**. |
 | `steno_find` | Literal keyword search in notes/summaries | Read-only | `/list` + `/load` | Exact substring matching returning `[path:Lline]` snippets; **never** calls `/search` or semantic packing. |
 | `steno_list` | List memory files in workspace | Read-only | `/list` | Supports relative path prefix and `limit` (1–500) with explicit truncation notice. |
-| `steno_load` | Read full content of a memory file | Read-only | `/load` | Path-traversal guarded; supports `max_chars` (up to 524,288). |
-| `steno_write` | Create a new `.md` note. Only `daily/` and `digest/` are indexed by default; check `indexed` in the receipt. | Create-only | `/write_create_only` | Enforces OS-atomic `O_CREAT\|O_EXCL` on server (`409` on conflict, never overwrites); requires `name`, `description`, `content`; supports correction-chain metadata (`supersedes_ids`, `event_type`, `date_clue_text`, `status`). |
-| `steno_hot` | Inspect active hot-layer snapshot | Read-only | Local disk (`hotDir`) | Returns currently loaded `persona`, `rules`, and `public` hot-layer entries without modifying disk. |
+| `steno_load` | Read full content of a memory file | Read-only | `/load` | Path-traversal guarded; bounded by host `loadMaxChars` (up to 524,288). |
+| `steno_write` | Create a new `.md` note. Only `daily/` and `digest/` are indexed by default; check `indexed` in the receipt. | Create-only | `/write_create_only` | Enforces OS-atomic `O_CREAT\|O_EXCL` on server (`409` on conflict, never overwrites); supports both write forms above; supports correction-chain metadata (`supersedes_ids`, `event_type`, `date_clue_text`, `status`). |
+| `steno_hot` | Inspect active hot-layer snapshot | Read-only | Local disk (`hotDir`) | Returns currently loaded `persona`, `rules`, and `public` hot-layer entries without modifying disk. Filter with optional `query`. |
 
-> **Legacy Compatibility**: Set `enableLegacyRemeAlias: true` (or `STENO_ENABLE_LEGACY_REME_ALIAS=1`) if existing prompts/workflows still call `reme_search`. It forwards directly to Steno v3 and automatically skips registration if another plugin already registered `reme_search`.
+> **Legacy Compatibility**: Set `enableLegacyRemeAlias: true` (or `STENO_ENABLE_LEGACY_REME_ALIAS=1`) if existing prompts/workflows still call `reme_search`. The switch applies to all six tools. Remove any conflicting registrations first. Explicit configuration overrides environment defaults.
 
 ---
 

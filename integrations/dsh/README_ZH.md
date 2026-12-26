@@ -2,7 +2,7 @@
 
 [English Guide](./README.md)
 
-**Steno v3**（`@yuening0327/dsh-steno-plugin` ，基于 v3.1.1）是面向 **DeepSeek Harness（DSH）** 的独立、本地优先长期记忆套件，托管于 [YueNing0327/dsh-yn-steno](https://github.com/YueNing0327/dsh-yn-steno)，基于上游 [AgentScope ReMe](https://github.com/agentscope-ai/ReMe) 深度扩展。
+**Steno**（`@yuening0327/dsh-steno-plugin` ，基于 v3.1.1）是面向 **DeepSeek Harness（DSH）** 的独立、本地优先长期记忆套件，托管于 [YueNing0327/dsh-yn-steno](https://github.com/YueNing0327/dsh-yn-steno)，基于上游 [AgentScope ReMe](https://github.com/agentscope-ai/ReMe) 深度扩展。
 
 从 `integrations/dsh`（源码目录或预构建 `.tgz` 发布包）一次安装，即可获得完整的 Steno v3 套件：
 - **6 个统一 `steno_*` 工具**：`steno_search`、`steno_find`、`steno_list`、`steno_load`、`steno_write`（原子只新建）、`steno_hot`。
@@ -10,7 +10,13 @@
 - **合并版只读多空间记忆侧栏**（`remePanel/*` 只读 RPC 网关，严格白名单隔离，零写入、零自动记忆/梦境触发）。
 - **零环境变量自动发现**与确定性首次引导脚本（`scripts/bootstrap.ps1` / `scripts/bootstrap.sh`），适配干净的 Windows Sandbox 环境。
 
-### 3.1.1 源码变更
+### 3.2.0 客户端变更
+
+- 与 stdio 适配器共用一个 Node ESM 内核。涉及个人历史时，先按用户原始核心问题检索；建议或判断可能被过往事实推翻时再加 1–2 条中性补查，不预设限制存在。按路径、字面行号和正文逐步回查笔记。
+- 主动记事传 `title` + `summary`，显式路径传 `path` + `name` + `description` + `content`。更正须新建，并以 `metadata.supersedes_ids` 关联旧记录。两种模式均检查凭证、实际目录、文件锁、SHA-256 去重和本地文件与 HTTP 读回的一致性。外接后端的 `dataDir` 必须对应实际的 `control/`、`memory/`，仅有远程地址时不可假设能写。
+- 仍须先把匹配的托管 Python wheel 放入 `vendor/wheels/`，再运行 `npm run pack:check`。打包自动暂存共用内核运行文件，解包逐字节核对并在源码树以外试导入；不要禁用 npm 生命周期脚本。
+
+### 3.1.1 后端变更
 
 - `steno_search` 首查时，默认从当前可见且有可靠日期的记忆里找最多三条到期或与问题中的日期冲突的记录，提升排名并带上时间线索。它不是后台闹钟，不主动发通知，也不保证每条候选都能进入最终回答。要恢复原检索行为，在后端进程中设置 `STENO_DUE_INDEX_ENABLED=0` 并重启。 带日期的日记（如 `daily/YYYY-MM-DD.md`）按本地日历处理，未来日期的日记不参与当下检索。无日期笔记仍可普通检索，不推定到期日。
 - 缓存热查所需的索引和分词结果，合并重复计算；装箱按实际渲染长度核算，保留 4,500 token 硬上限和撤回检查。
@@ -29,7 +35,7 @@
 | 维度 | 上游 `@agentscope-ai/reme-dsh-plugin` | Steno v3（`@yuening0327/dsh-steno-plugin`） |
 | --- | --- | --- |
 | **包名与仓库** | `@agentscope-ai/reme-dsh-plugin`（`agentscope-ai/ReMe`） | `@yuening0327/dsh-steno-plugin`（`YueNing0327/dsh-yn-steno`） |
-| **Agent 工具** | 仅 1 个 `reme_search` | 6 个职责分离的 `steno_*` 工具（记忆召回、原文关键词定位、列举、读取、原子新建、热层查看）+ 可选旧 `reme_search` 兼容别名 |
+| **Agent 工具** | 仅 1 个 `reme_search` | 6 个职责分离的 `steno_*` 工具（记忆召回、原文关键词定位、列举、读取、原子新建、热层查看），可选旧前缀 |
 | **检索与预算** | 单路基础搜索 | Steno v3 四刀架构、真 `asyncio.gather` 多路并发（`query` + `queries[]`）、来源去重、严格 **4,500 Token** 原文装箱上限 |
 | **写入安全** | 后端 `/save` / `/write` | 模型侧 `steno_write` 严格 OS 原子只新建（`O_CREAT\|O_EXCL` 经 `/write_create_only`，模型插件零 `/save` 调用），支持修正链元数据（`supersedes_ids`、`event_type`、`date_clue_text`） |
 | **热层能力** | 无（仅会话使用指引） | 内置热层注入器（`rules.json`、`persona.json`、`public.json`）与 `steno_hot` 只读查看工具 |
@@ -43,13 +49,13 @@
 
 在 DSH 安装包含 Python wheel 的多空间候选包。默认创建独立的 `default` 空间，不必手动引导、选端口或写 `router.cjs`。先前发布的单库包不含本功能。
 
-安装示例：**仅在使用独立主目录和全新 desktop 配置的隔离测试环境中**，核对本地多空间包后，在该包所在目录执行。开发包和已发布包可能同版本，不能只凭文件名判断。
+安装示例：**仅在使用独立主目录和全新 desktop 配置的隔离测试环境中**，核对本地未发布的 3.2.0 候选包后，在该包所在目录执行。开发包和已发布包可能同版本，不能只凭文件名判断。
 
 ```sh
-dsh plugin --profile desktop add ./yuening0327-dsh-steno-plugin-3.1.1.tgz
+dsh plugin --profile desktop add ./yuening0327-dsh-steno-plugin-3.2.0.tgz
 ```
 
-先在 DSH 打开工作区，再从「插件」进入 Steno 的组件配置。在「工作区独立记忆」中按路径确认工作区，打开对应开关。工作区改名请在 DSH 中操作。开关只改变新会话归属，关闭后原库和队列保留，重开继续。侧栏「记忆」会分开显示本会话使用的库和正在只读浏览的库。
+先在 DSH 打开工作区，再从「插件」进入 Steno 的组件配置。在「工作区独立记忆」中按路径确认工作区，打开对应开关。工作区改名请在 DSH 中操作。开关只改变新会话归属，关闭后原库和队列保留，重开继续。侧栏「Steno」会分开显示本会话使用的库和正在只读浏览的库。
 
 展开「自动记忆与梦境」可按库开关自动记忆、查看待处理轮数和梦境状态。托管自动记忆优先使用显式配置的对话模型，否则仅复用可核实为原会话同一账号和模型的 DeepSeek Account。没有可用模型时，手动记忆正常，自动记忆留在本地待发；梦境不借用会话账号。模型与队列的隐私边界请见[空间配置与数据布局](docs/spaces.md)。
 
@@ -63,15 +69,15 @@ dsh plugin --profile desktop add ./yuening0327-dsh-steno-plugin-3.1.1.tgz
 | `authToken` | `STENO_API_TOKEN` | `""` | 旧网关的可选 Bearer 令牌。 |
 | `tokenFile` | `STENO_TOKEN_FILE` | `""` | 可选令牌文件绝对路径。 |
 | `tokenHeader` | `STENO_TOKEN_HEADER` | `X-ReMe-API-Token` | 携带实例令牌的 HTTP 请求头名称。 |
-| `language` | `STENO_LANGUAGE` | `zh` | 工具描述与查询指引语言（`zh` 或 `en`）。 |
+| `language` | `STENO_LANGUAGE` | `zh` | 宿主语言；工具指引固定中英双语。 |
 | `searchLimit` | `STENO_SEARCH_LIMIT` | `18` | `steno_search` 默认返回条数（1–50）。 |
-| `maxQueries` | `STENO_MAX_QUERIES` | `8` | 单次 `steno_search` 允许的最大子查询数（1–16）。 |
+| `maxQueries` | `STENO_MAX_QUERIES` | `3` | 主问与补查合计上限（1–3）。 |
 | `hotEnabled` | `STENO_HOT_ENABLED` | `true` | 是否启用热层系统提示注入（`order: 10300`）。 |
 | `hotDir` | `STENO_HOT_DIR` | 自动发现 | 存放 `rules.json`、`persona.json`、`public.json` 的目录。 |
 | `enableWriteTools` | `STENO_ENABLE_WRITE_TOOLS` | `true` | 是否注册 `steno_write`（严格原子只新建）。 |
 | `enableHotTool` | `STENO_ENABLE_HOT_TOOL` | `true` | 是否注册 `steno_hot`。 |
 | `enableMemoryPanel` | `STENO_ENABLE_MEMORY_PANEL` | `true` | 是否同时挂载合并版只读多空间侧栏网关（`remePanel/*`）。 |
-| `enableLegacyRemeAlias` | `STENO_ENABLE_LEGACY_REME_ALIAS` | `false` | 可选旧 `reme_search` 兼容别名（默认关闭；若宿主或上游已注册则自动跳过，不重复展示/执行）。 |
+| `enableLegacyRemeAlias` | `STENO_ENABLE_LEGACY_REME_ALIAS` | `false` | 将六项工具切换为旧前缀，绝不同时注册两套。 |
 | `rootAgentsOnly` | `STENO_ROOT_AGENTS_ONLY` | `true` | 设为 `true` 时禁止子 Agent 调用记忆工具。 |
 
 ---
@@ -83,11 +89,11 @@ dsh plugin --profile desktop add ./yuening0327-dsh-steno-plugin-3.1.1.tgz
 | `steno_search` | 长期记忆语义召回 | 只读 | `/search` | 支持主查询 `query`（固定保留为 `q_0`）与可选 `queries[]` 多路并发补查；合并去重并保留来源，每次请求只返回 1 份不超过 **4,500 Token** 的记忆包。 |
 | `steno_find` | 摘要/笔记字面关键词定位 | 只读 | `/list` + `/load` | 逐文件字面子串匹配并返回 `[path:Lline]` 上下文片段；**绝不**调用 `/search` 或记忆装箱。 |
 | `steno_list` | 列出工作区记忆文件 | 只读 | `/list` | 支持相对目录前缀与 `limit`（1–500），截断时明确提示。 |
-| `steno_load` | 按路径读取完整记忆正文 | 只读 | `/load` | 严格路径穿越校验；支持 `max_chars`（最高 524,288 字符）。 |
-| `steno_write` | 仅新建 `.md` 笔记，默认仅索引 `daily/` 和 `digest/`，请查看回执的 `indexed` 字段。 | 仅新建 | `/write_create_only` | 服务端 OS 原子 `O_CREAT\|O_EXCL`（同名返回 `409`，绝不覆盖）；必填 `name`、`description`、`content`，支持修正链元数据（`supersedes_ids`、`event_type`、`date_clue_text`、`status`）。 |
-| `steno_hot` | 查看当前生效热层快照 | 只读 | 本地磁盘（`hotDir`） | 只读展示当前加载的 `persona`、`rules`、`public` 热层内容，不写入磁盘。 |
+| `steno_load` | 按路径读取完整记忆正文 | 只读 | `/load` | 严格路径穿越校验；受宿主 `loadMaxChars` 限制（最高 524,288 字符）。 |
+| `steno_write` | 仅新建 `.md` 笔记，默认仅索引 `daily/` 和 `digest/`，请查看回执的 `indexed` 字段。 | 仅新建 | `/write_create_only` | 服务端 OS 原子 `O_CREAT\|O_EXCL`（同名返回 `409`，绝不覆盖）；支持以上两种写法，支持修正链元数据（`supersedes_ids`、`event_type`、`date_clue_text`、`status`）。 |
+| `steno_hot` | 查看当前生效热层快照 | 只读 | 本地磁盘（`hotDir`） | 只读展示当前加载的 `persona`、`rules`、`public` 热层内容；可传 `query` 过滤，不写盘。 |
 
-> **旧调用兼容**：如需兼容历史工作流中的 `reme_search`，可在配置中开启 `enableLegacyRemeAlias: true`（或设置 `STENO_ENABLE_LEGACY_REME_ALIAS=1`）。该别名直接转发至 Steno v3，且若检测到已有同名工具则自动跳过，避免重复注册或覆盖宿主工具。
+> **旧调用兼容**：如需兼容历史工作流中的 `reme_search`，可在配置中开启 `enableLegacyRemeAlias: true`（或设置 `STENO_ENABLE_LEGACY_REME_ALIAS=1`）。六工具统一切换前缀；先停用旧插件，遇同名注册拒绝加载。配置显式值优先于环境变量。
 
 ---
 

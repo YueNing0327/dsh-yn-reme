@@ -1,16 +1,16 @@
 {
   "spaces": [
     {
-      "id": "dragon",
-      "name": "肥龙专用",
+      "id": "space-1",
+      "name": "项目 1",
       "workspaceDirs": [
-        "${WORKSPACE_ROOT}/肥龙专用"
+        "${WORKSPACE_ROOT}/project-1"
       ],
-      "dataDir": "${DATA_ROOT}/dragon",
+      "dataDir": "${DATA_ROOT}/space-1",
       "managed": false,
-      "endpoint": "http://127.0.0.1:3461",
-      "tokenFile": "${DATA_ROOT}/dragon/control/instance-token",
-      "hotDir": "${DATA_ROOT}/dragon/hot",
+      "endpoint": "http://127.0.0.1:23001",
+      "tokenFile": "${DATA_ROOT}/space-1/control/instance-token",
+      "hotDir": "${DATA_ROOT}/space-1/hot",
       "autoMemoryEnabled": false,
       "autoMemoryInterval": 1,
       "autoDreamEnabled": false,
@@ -18,16 +18,16 @@
       "sharedReadSpaces": []
     },
     {
-      "id": "fish",
-      "name": "肥鱼专用",
+      "id": "space-2",
+      "name": "项目 2",
       "workspaceDirs": [
-        "${WORKSPACE_ROOT}/肥鱼专用"
+        "${WORKSPACE_ROOT}/project-2"
       ],
-      "dataDir": "${DATA_ROOT}/fish",
+      "dataDir": "${DATA_ROOT}/space-2",
       "managed": false,
-      "endpoint": "http://127.0.0.1:3462",
-      "tokenFile": "${DATA_ROOT}/fish/control/instance-token",
-      "hotDir": "${DATA_ROOT}/fish/hot",
+      "endpoint": "http://127.0.0.1:23002",
+      "tokenFile": "${DATA_ROOT}/space-2/control/instance-token",
+      "hotDir": "${DATA_ROOT}/space-2/hot",
       "autoMemoryEnabled": false,
       "autoMemoryInterval": 1,
       "autoDreamEnabled": false,
@@ -35,16 +35,16 @@
       "sharedReadSpaces": []
     },
     {
-      "id": "claude",
-      "name": "克劳德专用",
+      "id": "space-3",
+      "name": "项目 3",
       "workspaceDirs": [
-        "${WORKSPACE_ROOT}/克劳德专用"
+        "${WORKSPACE_ROOT}/project-3"
       ],
-      "dataDir": "${DATA_ROOT}/claude",
+      "dataDir": "${DATA_ROOT}/space-3",
       "managed": false,
-      "endpoint": "http://127.0.0.1:3463",
-      "tokenFile": "${DATA_ROOT}/claude/control/instance-token",
-      "hotDir": "${DATA_ROOT}/claude/hot",
+      "endpoint": "http://127.0.0.1:23003",
+      "tokenFile": "${DATA_ROOT}/space-3/control/instance-token",
+      "hotDir": "${DATA_ROOT}/space-3/hot",
       "autoMemoryEnabled": false,
       "autoMemoryInterval": 1,
       "autoDreamEnabled": false,
@@ -52,16 +52,16 @@
       "sharedReadSpaces": []
     },
     {
-      "id": "gemini",
-      "name": "哈吉米专用",
+      "id": "space-4",
+      "name": "项目 4",
       "workspaceDirs": [
-        "${WORKSPACE_ROOT}/哈吉米专用"
+        "${WORKSPACE_ROOT}/project-4"
       ],
-      "dataDir": "${DATA_ROOT}/gemini",
+      "dataDir": "${DATA_ROOT}/space-4",
       "managed": false,
-      "endpoint": "http://127.0.0.1:3464",
-      "tokenFile": "${DATA_ROOT}/gemini/control/instance-token",
-      "hotDir": "${DATA_ROOT}/gemini/hot",
+      "endpoint": "http://127.0.0.1:23004",
+      "tokenFile": "${DATA_ROOT}/space-4/control/instance-token",
+      "hotDir": "${DATA_ROOT}/space-4/hot",
       "autoMemoryEnabled": false,
       "autoMemoryInterval": 1,
       "autoDreamEnabled": false,
@@ -69,16 +69,16 @@
       "sharedReadSpaces": []
     },
     {
-      "id": "interlink",
-      "name": "互联",
+      "id": "space-5",
+      "name": "项目 5",
       "workspaceDirs": [
-        "${WORKSPACE_ROOT}/互联"
+        "${WORKSPACE_ROOT}/project-5"
       ],
-      "dataDir": "${DATA_ROOT}/interlink",
+      "dataDir": "${DATA_ROOT}/space-5",
       "managed": false,
-      "endpoint": "http://127.0.0.1:3465",
-      "tokenFile": "${DATA_ROOT}/interlink/control/instance-token",
-      "hotDir": "${DATA_ROOT}/interlink/hot",
+      "endpoint": "http://127.0.0.1:23005",
+      "tokenFile": "${DATA_ROOT}/space-5/control/instance-token",
+      "hotDir": "${DATA_ROOT}/space-5/hot",
       "autoMemoryEnabled": false,
       "autoMemoryInterval": 1,
       "autoDreamEnabled": false,

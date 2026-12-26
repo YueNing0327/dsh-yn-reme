@@ -28,9 +28,9 @@ window.__ModuleLoader__.load({
     const NS = "dsh-memory-panel";
 
     const T = {
-      nav: "记忆",
-      title: "记忆",
-      subtitle: "ReMe 长期记忆：热层、笔记、关联与整理状态",
+      nav: "Steno",
+      title: "Steno",
+      subtitle: "Steno 长期记忆：热层、笔记、关联与整理状态",
       tabOverview: "概览",
       tabHot: "热层",
       spaceLabel: "空间",
@@ -79,8 +79,8 @@ window.__ModuleLoader__.load({
       tabStatus: "状态",
       refresh: "刷新",
       refreshAll: "重新读取",
-      gatewayUnavailable: "ReMe 网关未连接。",
-      badResponse: "ReMe 网关返回了无效响应。",
+      gatewayUnavailable: "Steno 网关未连接。",
+      badResponse: "Steno 网关返回了无效响应。",
       loadingFiles: "正在读取记忆文件列表…",
       loadingIndex: "正在建立索引",
       noFiles: "还没有记忆文件。",
@@ -161,7 +161,7 @@ window.__ModuleLoader__.load({
       statusLastResult: "上次结果",
       statusSwitchOn: "开启",
       statusSwitchOff: "关闭",
-      statusSwitchHint: "开关写入 设置 › 记忆（reme-memory），与设置页同一个存储。",
+      statusSwitchHint: "开关写入 设置 › Steno，与设置页同一个存储。",
       statusWriteOk: "已写入设置",
       statusWriteFail: "写入设置失败：",
       statusReadOnly: "设置当前只读，无法从面板切换。",
@@ -1690,7 +1690,7 @@ window.__ModuleLoader__.load({
           ? h("div", { className: "dmp-loading" }, h(Spinner, null), T.loadingFiles)
           : null,
         snapshot.listStatus === "ready" && snapshot.paths.length === 0
-          ? h(EmptyState, { title: T.noFiles, hint: "ReMe 工作区目录下没有 md / markdown / txt / yaml 文件。" })
+          ? h(EmptyState, { title: T.noFiles, hint: "Steno 工作区目录下没有 md / markdown / txt / yaml 文件。" })
           : null,
         snapshot.paths.length
           ? h("div", { className: "dmp-statrow" },
@@ -1746,7 +1746,7 @@ window.__ModuleLoader__.load({
             ? h("div", { className: "dmp-loading" }, h(Spinner, null), T.loadingFiles)
             : null,
           snapshot.listStatus === "ready" && notes.length === 0
-            ? h(EmptyState, { title: T.noFiles, hint: "ReMe 工作区目录下没有可显示的笔记。" })
+            ? h(EmptyState, { title: T.noFiles, hint: "Steno 工作区目录下没有可显示的笔记。" })
             : null,
           notes.length > 0 && visible.length === 0
             ? h(EmptyState, { title: "没有匹配的笔记", hint: "当前筛选条件下 0 条，清除筛选可看到全部 " + String(notes.length) + " 条。" })
@@ -1879,7 +1879,7 @@ window.__ModuleLoader__.load({
                     title: T.noMatch,
                     hint: searchState.empty === "all_returned"
                       ? "匹配的片段都已返回，没有新的结果。"
-                      : "ReMe 没有返回任何片段；换一个关键词，或到「笔记」里按标签浏览。",
+                      : "Steno 没有返回任何片段；换一个关键词，或到「笔记」里按标签浏览。",
                   })
                 : searchState.results.map((item, index) => {
                     const parts = scoreParts(item.scores);
@@ -3995,7 +3995,7 @@ window.__ModuleLoader__.load({
             h("p", { key: "a", className: "steno-ws-intro" },
               "记忆库的存储位置、本机服务与整理计划都由插件自动管理，这里不提供手动编辑，也不会显示连接凭据。"),
             h("p", { key: "b", className: "steno-ws-intro" },
-              "排查问题时，点击上方「刷新状态」会对每个可用的记忆库做一次只读连通性检查，不写入笔记，也不会触发整理。所选库的更多诊断可以在侧栏「记忆」面板的「状态」页查看。" +
+              "排查问题时，点击上方「刷新状态」会对每个可用的记忆库做一次只读连通性检查，不写入笔记，也不会触发整理。所选库的更多诊断可以在侧栏「Steno」面板的「状态」页查看。" +
               (state.probedAt ? "上次检查：" + clock(state.probedAt) + "。" : "")),
           ], false);
 

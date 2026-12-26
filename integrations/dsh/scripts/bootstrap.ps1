@@ -27,7 +27,8 @@ param(
     [string]$PipIndexUrl = $(if ($env:PIP_INDEX_URL) { $env:PIP_INDEX_URL } else { '' }),
     [string]$HfEndpoint = $(if ($env:HF_ENDPOINT) { $env:HF_ENDPOINT } elseif ($env:HF_MIRROR_URL) { $env:HF_MIRROR_URL } else { '' }),
     [string]$BindHost = '127.0.0.1',
-    [int]$Port = 3457,
+    [ValidateRange(0,65535)]
+    [int]$Port = $(if ($env:STENO_PORT) { [int]$env:STENO_PORT } else { 0 }),
     [ValidateSet('0', '1')]
     [string]$StenoV3 = $(if ($env:REME_STENO_V3) { $env:REME_STENO_V3 } else { '1' }),
     [string]$Extras = 'twinwake',
@@ -61,6 +62,10 @@ $VenvReme = Join-Path $VenvDir 'Scripts\reme.exe'
 $HotDir = Join-Path $WorkspaceDir 'hot'
 $EnvFile = Join-Path $WorkspaceDir '.env'
 $LogFile = Join-Path $WorkspaceDir 'steno-service.log'
+if ($Port -eq 0) {
+    $Probe = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+    try { $Probe.Start(); $Port = $Probe.LocalEndpoint.Port } finally { $Probe.Stop() }
+}
 $Endpoint = "http://${BindHost}:${Port}"
 
 function Write-Utf8NoBom([string]$Path, [string]$Content) {
@@ -349,7 +354,7 @@ if model_id == DEFAULT_MODEL_ID or archive_url:
     url = archive_url or DEFAULT_ARCHIVE_URL
     zip_path = cache_dir / (DEFAULT_SUBDIR + ".zip.part")
     print(f"[steno-bootstrap] Downloading distilled 0.6B v2 weights anonymously from {url} ...")
-    req = urllib.request.Request(url, headers={"User-Agent": "steno-bootstrap/3.1.1"})
+    req = urllib.request.Request(url, headers={"User-Agent": "steno-bootstrap/3.2.0"})
     with urllib.request.urlopen(req, timeout=600, context=build_ssl_context()) as resp, zip_path.open("wb") as out:
         while True:
             buf = resp.read(1 << 20)

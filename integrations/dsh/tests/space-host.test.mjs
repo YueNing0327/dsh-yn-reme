@@ -155,6 +155,8 @@ test("Cordis loader updates the running plugin and routes a live DSH session", a
     assert.equal(ctx.tools.schemas().length, 6);
     const search = ctx.tools.get("steno_search");
     assert.equal(search.parameters.type, "object");
+    assert.equal(search.parameters.additionalProperties, false);
+    assert.ok(!Object.hasOwn(search.parameters.properties, "readSpace"));
     await entry.update({
       config: { ...config, spaces: [{ ...initial, name: "主空间" }, added] },
     });
@@ -171,8 +173,7 @@ test("Cordis loader updates the running plugin and routes a live DSH session", a
       const agent = { session };
       const context = { agent, signal: new AbortController().signal };
       const name = "steno_search";
-      const args = { query: "test" };
-      const result = useBatches
+      const runSearch = async args => useBatches
         ? (
             await ctx.tools.execute({
               ...context,
@@ -192,7 +193,19 @@ test("Cordis loader updates the running plugin and routes a live DSH session", a
             name,
             arguments: args,
           });
+      const result = await runSearch({ query: "test" });
       assert.equal(result.value, space.endpoint);
+      const before = requests.length;
+      for (const invalid of [
+        { query: "test", readSpace: "extra" },
+        { query: "test", space: "extra" },
+        { query: "test", queries: ["one", "two", "three"] },
+      ]) {
+        const denial = await runSearch(invalid);
+        assert.equal(denial.isError, true);
+        assert.match(denial.content[0].text, /^Error:/);
+      }
+      assert.equal(requests.length, before);
       assert.deepEqual(requests.at(-1), {
         origin: space.endpoint,
         pathname: "/search",

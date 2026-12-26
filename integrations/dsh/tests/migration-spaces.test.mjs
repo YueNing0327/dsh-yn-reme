@@ -127,9 +127,9 @@ test('reject ambiguous or redirected spaces before touching the configuration', 
 test('legacy five-space example is opt-in and only contains token file references', () => {
   const file = fileURLToPath(new URL('../docs/spaces-migration.example.json', import.meta.url));
   const { spaces } = read(file);
-  assert.deepEqual(spaces.map(item => item.id), ['dragon', 'fish', 'claude', 'gemini', 'interlink']);
+  assert.deepEqual(spaces.map(item => item.id), ['space-1', 'space-2', 'space-3', 'space-4', 'space-5']);
   for (const [index, item] of spaces.entries()) {
-    assert.equal(item.endpoint, 'http://127.0.0.1:' + (3461 + index));
+    assert.equal(item.endpoint, 'http://127.0.0.1:' + (23001 + index));
     assert.equal(item.managed, false);
     assert.equal(item.autoMemoryEnabled, false);
     assert.equal(item.tokenFile, item.dataDir + '/control/instance-token');

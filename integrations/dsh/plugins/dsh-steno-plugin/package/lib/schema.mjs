@@ -36,7 +36,7 @@ const spaceFields = {
 
 export const CONFIG_JSON_SCHEMA = Object.freeze({
   type: 'object',
-  description: 'Steno Memory Plugin v3.1 configuration',
+  description: 'Steno',
   properties: {
     spaces: {
       type: 'array', default: [], description: '独立记忆空间；留空自动创建 default',
@@ -45,7 +45,7 @@ export const CONFIG_JSON_SCHEMA = Object.freeze({
     workspaceDir: { type: 'string', description: 'Steno 运行目录（含共享 Python 环境与空间状态）' },
     autoStartBackend: { type: 'boolean', description: '旧单空间：是否托管后端' },
     enableMemoryPanel: { type: 'boolean', description: '显示只读侧栏' },
-    enableLegacyRemeAlias: { type: 'boolean', description: '兼容旧搜索工具（默认关闭）' },
+    enableLegacyRemeAlias: { type: 'boolean', description: '仅注册旧前缀，替换而不双列（默认关闭）' },
     autoMemoryEnabled: spaceFields.autoMemoryEnabled,
     autoMemoryInterval: spaceFields.autoMemoryInterval,
     autoMemoryRetryMs: spaceFields.autoMemoryRetryMs,
@@ -70,7 +70,7 @@ export const CONFIG_JSON_SCHEMA = Object.freeze({
       type: 'string',
       enum: ['zh', 'en'],
       default: 'zh',
-      description: 'Language for built-in query guidance prompt',
+      description: 'Host language (tool descriptions are always bilingual)',
     },
     searchLimit: {
       type: 'integer',
@@ -82,14 +82,14 @@ export const CONFIG_JSON_SCHEMA = Object.freeze({
     maxQueries: {
       type: 'integer',
       minimum: 1,
-      maximum: 16,
+      maximum: 3,
       default: DEFAULT_MAX_QUERIES,
       description: 'Maximum total queries (primary + supplementary) per steno_search call',
     },
     maxQueryLength: {
       type: 'integer',
       minimum: 32,
-      maximum: 4000,
+      maximum: 4096,
       default: DEFAULT_MAX_QUERY_LENGTH,
       description: 'Maximum character length per query string',
     },
@@ -192,7 +192,7 @@ export const CONFIG_JSON_SCHEMA = Object.freeze({
     enableWriteTools: {
       type: 'boolean',
       default: true,
-      description: 'Expose steno_write for creating or updating memory notes and summaries',
+      description: 'Expose steno_write for creating (never overwriting) memory notes and summaries',
     },
     enableQueryGuide: {
       type: 'boolean',
@@ -209,7 +209,7 @@ export const CONFIG_JSON_SCHEMA = Object.freeze({
     customQueryGuide: {
       type: 'string',
       default: '',
-      description: 'Optional custom query guidance text replacing the built-in guidance in steno_search (and steno-query-guide when enabled)',
+      description: 'Optional operator note appended to the built-in guidance in steno_search (and steno-query-guide when enabled)',
     },
     rootAgentsOnly: {
       type: 'boolean',
@@ -273,8 +273,8 @@ function buildSchemasteryConfig(z) {
     tokenFile: z.string().default('').description(CONFIG_JSON_SCHEMA.properties.tokenFile.description).volatile(),
     language: z.union(['zh', 'en']).default('zh').description(CONFIG_JSON_SCHEMA.properties.language.description).volatile(),
     searchLimit: z.natural().min(1).max(50).default(DEFAULT_SEARCH_LIMIT).description(CONFIG_JSON_SCHEMA.properties.searchLimit.description).volatile(),
-    maxQueries: z.natural().min(1).max(16).default(DEFAULT_MAX_QUERIES).description(CONFIG_JSON_SCHEMA.properties.maxQueries.description).volatile(),
-    maxQueryLength: z.natural().min(32).max(4000).default(DEFAULT_MAX_QUERY_LENGTH).description(CONFIG_JSON_SCHEMA.properties.maxQueryLength.description).volatile(),
+    maxQueries: z.natural().min(1).max(3).default(DEFAULT_MAX_QUERIES).description(CONFIG_JSON_SCHEMA.properties.maxQueries.description).volatile(),
+    maxQueryLength: z.natural().min(32).max(4096).default(DEFAULT_MAX_QUERY_LENGTH).description(CONFIG_JSON_SCHEMA.properties.maxQueryLength.description).volatile(),
     listLimit: z.natural().min(1).max(500).default(DEFAULT_LIST_LIMIT).description(CONFIG_JSON_SCHEMA.properties.listLimit.description).volatile(),
     loadMaxChars: z.natural().min(1024).max(524288).default(DEFAULT_LOAD_MAX_CHARS).description(CONFIG_JSON_SCHEMA.properties.loadMaxChars.description).volatile(),
     findMaxFiles: z.natural().min(1).max(200).default(DEFAULT_FIND_MAX_FILES).description(CONFIG_JSON_SCHEMA.properties.findMaxFiles.description).volatile(),

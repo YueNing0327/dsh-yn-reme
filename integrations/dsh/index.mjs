@@ -4,7 +4,7 @@ import * as memoryPanel from './plugins/dsh-memory-panel/package/lib/index.js';
 import { unwrapVolatile } from './plugins/dsh-steno-plugin/package/lib/config.mjs';
 
 export const name = 'steno-memory';
-export const PLUGIN_VERSION = '3.1.1';
+export const PLUGIN_VERSION = '3.2.0';
 export const PACKAGE_NAME = '@yuening0327/dsh-steno-plugin';
 export const inject = ['tools', 'sessions'];
 
@@ -16,11 +16,7 @@ function enabled(option, env, fallback) {
 export async function apply(ctx, options = {}, deps = {}) {
   const env = deps.env ?? process.env;
   const raw = unwrapVolatile(options);
-  const legacy = 'reme_search';
-  const alias = enabled(raw.enableLegacyRemeAlias, env.STENO_ENABLE_LEGACY_REME_ALIAS, false)
-    && !(ctx.tools.has?.(legacy) || ctx.tools.get?.(legacy) || ctx.tools.registry?.has?.(legacy))
-    ? legacy : undefined;
-  const registry = await stenoPlugin.mountSpaces(ctx, options, { ...deps, alias });
+  const registry = await stenoPlugin.mountSpaces(ctx, options, deps);
   if (enabled(raw.enableMemoryPanel, env.STENO_ENABLE_MEMORY_PANEL, true)) {
     try {
       await memoryPanel.apply(ctx, {}, { ...deps, registry });

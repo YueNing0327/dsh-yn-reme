@@ -796,7 +796,7 @@ export function registerSpaceSettings(ctx, React) {
         h("p", { key: "a", className: "steno-ws-intro" },
           "记忆库的存储位置、本机服务与整理计划都由插件自动管理，这里不提供手动编辑，也不会显示连接凭据。"),
         h("p", { key: "b", className: "steno-ws-intro" },
-          "排查问题时，点击上方「刷新状态」会对每个可用的记忆库做一次只读连通性检查，不写入笔记，也不会触发整理。所选库的更多诊断可以在侧栏「记忆」面板的「状态」页查看。" +
+          "排查问题时，点击上方「刷新状态」会对每个可用的记忆库做一次只读连通性检查，不写入笔记，也不会触发整理。所选库的更多诊断可以在侧栏「Steno」面板的「状态」页查看。" +
           (state.probedAt ? "上次检查：" + clock(state.probedAt) + "。" : "")),
       ], false);
 

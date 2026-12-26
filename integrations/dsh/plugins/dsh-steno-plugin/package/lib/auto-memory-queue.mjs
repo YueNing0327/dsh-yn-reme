@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync,
+  closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync,
   readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -35,6 +35,30 @@ export function openMemoryQueue(space, { inspectOnly = false } = {}) {
   let entries = new Map();
   const partials = new Map();
   let latest = 0;
+
+  // Keep no text beyond pending batches. Include stable host event IDs so
+  // identical sentences in distinct turns remain distinct memories.
+  const receipts = join(directory, 'accepted.turns');
+  const known = new Set();
+  const fingerprint = (sessionId, messages) => digest(JSON.stringify([
+    sessionId, messages.map(message => [message.id, message.role, message.content]),
+  ]));
+
+  function journal(mode, action) {
+    assertOwner();
+    const stat = lstatSync(receipts, { throwIfNoEntry: false });
+    if (!stat && mode === 'r') return;
+    if (stat && (!stat.isFile() || stat.nlink !== 1)) throw new Error('Unsafe turn journal');
+    const fd = openSync(receipts, stat ? mode : 'ax', 0o600);
+    try {
+      const actual = fstatSync(fd);
+      if (!actual.isFile() || actual.nlink !== 1 ||
+          (stat && (stat.dev !== actual.dev || stat.ino !== actual.ino))) throw new Error('Turn journal changed');
+      action(fd);
+    } finally {
+      closeSync(fd);
+    }
+  }
 
   if (inspectOnly) {
     if (!existsSync(directory)) return { queuedTurns: 0, pendingBatches: 0 };
@@ -116,12 +140,28 @@ export function openMemoryQueue(space, { inspectOnly = false } = {}) {
   }
 
   try {
+    journal('r', fd => {
+      for (const line of readFileSync(fd, 'utf8').split('\n')) {
+        if (!line) continue;
+        if (!/^[0-9a-f]{64}$/.test(line)) throw new Error('Invalid turn journal');
+        known.add(line);
+      }
+    });
+    const pending = [];
     for (const name of readdirSync(directory)) {
       if (!name.startsWith('autobatch-') || !name.endsWith('.json')) continue;
       const record = read(name.slice('autobatch-'.length, -5));
+      const hashes = record.turns.map(turn => fingerprint(record.sessionId, turn));
+      if (record.sealed && hashes.every(hash => known.has(hash))) {
+        // Restart after the receipt was synced but before unlink completed.
+        if (!inspectOnly) unlinkSync(file(record.id));
+        continue;
+      }
+      pending.push(...hashes);
       if (!record.sealed && partials.has(record.sessionId)) throw new Error('duplicate partial batch');
       index(record);
     }
+    for (const hash of pending) known.add(hash);
     entries = new Map([...entries].sort((a, b) => a[1].order - b[1].order));
   } catch (error) {
     close();
@@ -134,6 +174,8 @@ export function openMemoryQueue(space, { inspectOnly = false } = {}) {
 
   function append(sessionId, date, messages, interval, modelBinding) {
     if (modelBinding !== undefined && !validModelBinding(modelBinding)) throw new Error('invalid model binding');
+    const hash = fingerprint(sessionId, messages);
+    if (known.has(hash)) return 'duplicate';
     const partial = partials.get(sessionId);
     const info = entries.get(partial);
     if (info && (info.date !== date || info.modelBinding !== modelBinding)) seal(partial);
@@ -147,6 +189,7 @@ export function openMemoryQueue(space, { inspectOnly = false } = {}) {
     record.turns.push(messages);
     record.sealed = record.turns.length >= interval;
     write(record);
+    known.add(hash);
     return record.sealed;
   }
 
@@ -161,6 +204,12 @@ export function openMemoryQueue(space, { inspectOnly = false } = {}) {
   }
 
   function acknowledge(id) {
+    const record = read(id);
+    const lines = record.turns.map(turn => fingerprint(record.sessionId, turn) + '\n').join('');
+    journal('a', fd => {
+      writeFileSync(fd, lines);
+      fsyncSync(fd);
+    });
     assertOwner();
     unlinkSync(file(id));
     entries.delete(id);

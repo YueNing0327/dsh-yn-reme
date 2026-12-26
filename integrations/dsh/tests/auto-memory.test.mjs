@@ -583,3 +583,50 @@ test('a paused bridge may complete only the already dispatched request, not star
   assert.equal(writer.status().pendingCount, 1);
   assert.equal(writer.status().delivered, 1);
 });
+
+test('duplicate events never recapture a turn; pending and delivered IDs survive a restart', async t => {
+  const f = fixture(t, { paused: true });
+  const session = { id: 'private-identity' };
+  const first = f.start();
+  await turn(first, session, 'private-sentence');
+  assert.equal((await turn(first, session, 'private-sentence')).duplicate, true);
+  assert.equal(first.status().pendingCount, 1);
+  await first.dispose();
+
+  const second = f.start();
+  assert.equal((await turn(second, session, 'private-sentence')).duplicate, true);
+  assert.equal(second.status().pendingCount, 1);
+  const [batch] = f.files();
+  const bytes = readFileSync(batch);
+  await second.setPaused(false);
+  assert.equal(f.requests.length, 1);
+  await second.dispose();
+
+  // Simulate a crash between durable acknowledgement and unlink.
+  writeFileSync(batch, bytes);
+  const hash = readFileSync(join(f.directory, 'accepted.turns'), 'utf8');
+  assert.match(hash, /^[a-f0-9]{64}\n$/);
+  f.space.paused = false;
+  const restored = f.start();
+  assert.equal((await turn(restored, session, 'private-sentence')).duplicate, true);
+  assert.equal(restored.status().pendingCount, 0);
+  await turn(restored, session, 'private-sentence', { n: 2 });
+  assert.equal(f.requests.length, 2);
+  assert.notEqual(f.requests[0].payload.request_id, f.requests[1].payload.request_id);
+});
+
+test('receiving the same message notification twice retains only the original host event', async t => {
+  const f = fixture(t);
+  const writer = f.start();
+  const session = { id: 'replayed' };
+  const emit = (type, data, seq) => writer.capture(session, { type, data, seq, time: moment });
+  emit('turn/start', { turn: 1 }, 0);
+  for (let i = 0; i < 2; i++) {
+    emit('user/message', { source: { kind: 'user' }, content: 'same event' }, 1);
+  }
+  emit('assistant/message', { message: { content: 'response' } }, 2);
+  await emit('turn/end', { turn: 1, reason: { kind: 'completed' } }, 3);
+  await emit('turn/end', { turn: 1, reason: { kind: 'completed' } }, 3);
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].payload.messages.length, 2);
+});

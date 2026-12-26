@@ -36,7 +36,7 @@ function fixture(t) {
       dataDir: join(root, id), hotDir, tokenFile, autoMemoryEnabled: false,
     };
   });
-  const options = { spaces: rows, workspaceDir: runtime.rootDir, enableLegacyRemeAlias: true, enableMemoryPanel: false };
+  const options = { spaces: rows, workspaceDir: runtime.rootDir, enableMemoryPanel: false };
   const session = (id, cwd, header = {}) => {
     const value = { id, header: { id, cwd, ...header } };
     sessions.set(id, value);
@@ -55,12 +55,12 @@ function fixture(t) {
     return memory.get('stenoMemory').registry;
   }
   const execute = (session, args = {}, name = 'steno_search') =>
-    tools.get(name).execute({ query: 'owner', ...args }, { cwd: primary.header.cwd, agent: { session, cwd: primary.header.cwd } });
+    tools.get(name).execute(name === 'steno_search' ? { query: 'owner', ...args } : args, { cwd: primary.header.cwd, agent: { session, cwd: primary.header.cwd } });
   t.after(async () => {
     await events.get('dispose')?.();
     rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
   });
-  return { rows, dirs, root, options, runtime, calls, mount, execute, session, primary, secondary, events };
+  return { rows, dirs, tools, root, options, runtime, calls, mount, execute, session, primary, secondary, events };
 }
 
 test('new spaces: independent paths, random tokens, state without secrets, stable restart', async t => {
@@ -91,19 +91,21 @@ test('new spaces: independent paths, random tokens, state without secrets, stabl
 test('trusted identities only; prefix, subagent, false cwd and junction boundaries', async t => {
   const { mount, execute, primary, secondary, session, dirs, calls, events, options } = fixture(t);
   await mount();
-  assert.equal(await execute(secondary, { cwd: primary.header.cwd, queries: ['more'] }, 'reme_search'), 'project-b');
+  await assert.rejects(execute(secondary, { cwd: primary.header.cwd }), /denied/);
+  assert.equal(calls.length, 0);
+  assert.equal(await execute(secondary, { queries: ['more'] }), 'project-b');
   assert.deepEqual(calls[0].body.queries, ['owner', 'more']);
   assert.equal(await execute(primary), 'default');
   for (const value of [undefined, { ...primary }, { ...secondary, header: primary.header }]) {
-    assert.match(await execute(value), /Unregistered/);
+    await assert.rejects(execute(value), /Unregistered/);
     assert.equal(events.get('session/event')(value, { type: 'turn/start' }).ok, false);
   }
   const child = session('child', secondary.header.cwd, { origin: 'subagent' });
-  assert.match(await execute(child), /rootAgentsOnly/);
-  assert.match(await execute(child, {}, 'steno_hot'), /rootAgentsOnly/);
+  await assert.rejects(execute(child), /rootAgentsOnly/);
+  await assert.rejects(execute(child, {}, 'steno_hot'), /rootAgentsOnly/);
   const redirect = join(dirs('a'), 'link');
   symlinkSync(dirs('ab'), redirect, 'junction');
-  assert.match(await execute(session('link', redirect)), /Redirected/);
+  await assert.rejects(execute(session('link', redirect)), /Redirected/);
   assert.equal(calls.length, 2);
   options.rootAgentsOnly = false;
   await events.get('loader/volatile-update')();
@@ -111,20 +113,23 @@ test('trusted identities only; prefix, subagent, false cwd and junction boundari
 });
 
 test('no shared reads by default, directional explicit grants only; never write or fail over', async t => {
-  const { rows, mount, execute, primary, secondary, calls, events } = fixture(t);
+  const { rows, mount, execute, primary, secondary, tools, calls, events } = fixture(t);
   let offline = false;
   await mount(id => offline && id === 'default' ? new Response('', { status: 401 }) : undefined);
+  const exposes = () => [...tools.values()].filter(tool => tool.parameters.readSpace).map(tool => tool.name);
+  assert.deepEqual(exposes(), []);
   const read = { readSpace: 'project-b' };
-  assert.match(await execute(primary, read), /denied/);
+  await assert.rejects(execute(primary, read), /denied/);
   rows[0].sharedReadSpaces = ['project-b'];
   await events.get('loader/volatile-update')();
+  assert.deepEqual(exposes(), ['steno_search', 'steno_find', 'steno_list', 'steno_load']);
   assert.equal(await execute(primary, read), 'project-b');
   assert.deepEqual(calls.map(c => c.space), ['default', 'project-b']);
-  assert.match(await execute(secondary, { readSpace: 'default' }), /denied/);
-  for (const tool of ['steno_write', 'steno_hot']) assert.match(await execute(primary, read, tool), /denied/);
+  await assert.rejects(execute(secondary, { readSpace: 'default' }), /denied/);
+  for (const tool of ['steno_write', 'steno_hot']) await assert.rejects(execute(primary, read, tool), /denied/);
   assert.equal(calls.length, 2);
   offline = true;
-  assert.match(await execute(primary, read), /default.*401/);
+  await assert.rejects(execute(primary, read), /default.*401/);
   assert.equal(calls.length, 3);
   assert.equal(calls.at(-1).space, 'default');
 });
@@ -141,7 +146,7 @@ test('bad settings quarantine only the rejected owner and recover with ordered c
   assert.deepEqual(after.spaces, before.spaces);
   assert.deepEqual(after.active, ['default']);
   assert.equal(registry.get('project-b').validationError.code, 'DUPLICATE_PORT');
-  assert.match(await execute(secondary), /project-b.*Duplicate port/);
+  await assert.rejects(execute(secondary), /project-b.*Duplicate port/);
   assert.equal(calls.length, 0);
   assert.equal(await execute(primary), 'default');
   options.spaces = rows;
@@ -171,13 +176,13 @@ test('auth errors, stale token, malformed responses and timeouts stay on the bou
     if (mode === 'invalid') return new Response('not JSON');
     return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
   });
-  assert.match(await execute(secondary, {}, 'steno_hot'), /project-b.*401/);
+  await assert.rejects(execute(secondary, {}, 'steno_hot'), /project-b.*401/);
   mode = 'invalid';
-  assert.match(await execute(secondary), /project-b.*invalid response/);
+  await assert.rejects(execute(secondary), /project-b.*invalid response/);
   mode = 'timeout';
-  assert.match(await execute(secondary), /project-b.*timed out/);
+  await assert.rejects(execute(secondary), /project-b.*timed out/);
   writeFileSync(rows[1].tokenFile, 'rotated');
-  assert.match(await execute(secondary), /project-b.*token changed/);
+  await assert.rejects(execute(secondary), /project-b.*token changed/);
   assert.equal(calls.length, 3);
   assert.ok(calls.every(c => c.space === 'project-b'));
 });
@@ -195,9 +200,11 @@ test('explicit shared hot directory requires consent from all owners; links neve
   const file = join(rows[1].hotDir, 'rules.json');
   rmSync(file);
   linkSync(join(rows[0].hotDir, 'rules.json'), file);
-  const result = await execute(secondary, {}, 'steno_hot');
-  assert.match(result, /project-b.*(Invalid|link)/);
-  assert.doesNotMatch(result, /default.*〔a〕/);
+  await assert.rejects(execute(secondary, {}, 'steno_hot'), error => {
+    assert.match(error.message, /project-b.*(Invalid|link)/);
+    assert.doesNotMatch(error.message, /default.*〔a〕/);
+    return true;
+  });
 });
 
 test('failed bootstrap leaves a named unavailable space without sending even one fallback request', async t => {
@@ -233,7 +240,7 @@ test('duplicate credentials quarantine only the conflicting row; hard links bloc
   writeFileSync(rows[1].tokenFile, readFileSync(rows[0].tokenFile));
   const registry = await mount();
   assert.equal(registry.get('project-b').validationError.code, 'DUPLICATE_CREDENTIALS');
-  assert.match(await execute(secondary), /project-b.*Duplicate space credentials/);
+  await assert.rejects(execute(secondary), /project-b.*Duplicate space credentials/);
   assert.equal(calls.length, 0);
   assert.equal(await execute(primary), 'default');
   assert.deepEqual(JSON.parse(readFileSync(join(runtime.rootDir, 'control/spaces.json'), 'utf8')).active, ['default']);

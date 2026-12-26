@@ -74,6 +74,7 @@ async function fixture(t, intercept) {
     return path;
   }
   function external(id) {
+    folder(id + '/memory/digest');
     const endpoint = 'http://127.0.0.1:' + (27121 + destinations.size);
     const token = randomBytes(32).toString('hex');
     destinations.set(endpoint, { id, token });
@@ -109,6 +110,15 @@ async function fixture(t, intercept) {
         assert.equal(req.redirect, 'error');
         assert.ok(authenticated);
         await intercept?.(call);
+        if (call.job === 'write_create_only') {
+          const { name, description, content, path } = call.body;
+          const text = ['---', 'name: ' + name, 'description: ' + description, '---', '', content, ''].join('\n');
+          writeFileSync(join(root, target.id, 'memory', path), text, { flag: 'wx' });
+        }
+        if (call.job === 'load') {
+          const answer = readFileSync(join(root, target.id, 'memory', call.body.path), 'utf8');
+          return Response.json({ success: true, answer, metadata: { path: call.body.path } });
+        }
         return Response.json({ success: true, answer: target.id, metadata: { health: { healthy: true } } });
       },
     });
@@ -190,7 +200,7 @@ test('settings-check: legacy typo is quarantined; old and fresh default/B sessio
   // Once the mistyped folder exists, routing must still be blocked until validated.
   folder('mistyped-project');
   const before = calls.length;
-  assert.match(await execute(session('typo', typo)), /failed/i);
+  await assert.rejects(execute(session('typo', typo)), /invalid|ENOENT/i);
   assert.equal(calls.length, before);
   const during = successes - 2;
   await update(primary, project);
@@ -207,7 +217,7 @@ test('invalid directory on cold start cannot grant old access from history or re
   await mount();
   assert.equal(await execute(session('ok', primary.workspaceDirs[0])), 'default');
   const before = calls.length;
-  for (const id of ['old', 'new']) assert.match(await execute(session(id)), /failed/i);
+  for (const id of ['old', 'new']) await assert.rejects(execute(session(id)), /project-b|invalid/i);
   assert.equal(calls.length, before);
   await update(primary, project);
   assert.equal(await execute(session('old')), project.id);
@@ -231,7 +241,7 @@ test('a conflicting or malformed third row never steals a binding or drops healt
     assert.doesNotMatch(JSON.stringify(snapshot), /"(endpoint|tokenFile|authToken|tokenDigest|dreamCron|autoMemoryRetryMs)":/);
     const count = calls.length;
     const c = session('bad-' + index, third.workspaceDirs[0]);
-    assert.match(await execute(c), /failed/i);
+    await assert.rejects(execute(c), /project-c/);
     assert.equal((await memoryPanel.createGatewayLogic(registry).search({ space: third.id, query: 'bad' })).ok, false);
     assert.equal(calls.length, count);
     assert.equal(await execute(session('new-b-' + index)), project.id);
@@ -272,7 +282,7 @@ test('using a different backend under the same ID cannot repoint a previously bo
   const replacement = external('replacement');
   await update(primary, { ...replacement, id: project.id, workspaceDirs: project.workspaceDirs });
   const count = calls.length;
-  assert.match(await execute(old), /failed/i);
+  await assert.rejects(execute(old), /Original Steno session space unavailable/);
   assert.equal(calls.length, count);
   assert.equal(await execute(session('new-owner')), replacement.id);
   await update(primary, project);
@@ -316,7 +326,11 @@ test('switch while search, write, auto_memory and a partial turn are in flight; 
     clearTimeout(timer);
     release();
   }
-  assert.deepEqual((await requests).slice(0, 2), [project.id, project.id]);
+  const [found, written] = await requests;
+  assert.equal(found, project.id);
+  assert.equal(JSON.parse(written).scope, project.id);
+  assert.equal(JSON.parse(written).verified, true);
+  assert.deepEqual(calls.filter(c => c.job === 'load').map(c => c.id), [project.id]);
   await endTurn();
   const fresh = session('fresh');
   assert.equal(await execute(old), project.id);
@@ -416,7 +430,7 @@ test('status reports external transport failures without probing other libraries
     if (call.id !== primary.id && offline) throw new Error('do not forward backend text');
   });
   const current = session('current');
-  assert.match(await execute(current), /failed/i);
+  await assert.rejects(execute(current), /project-b/);
   const view = await registry.overview({ sessionId: current.id });
   assert.equal(view.activeSessionSpace.spaceStatus, 'offline');
   assert.equal(view.spaces.find(row => row.id === primary.id).spaceStatus, 'ready');

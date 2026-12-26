@@ -1,10 +1,11 @@
-import { ensureDefaultDirs, resolveConfig } from './lib/config.mjs';
+import { ensureDefaultDirs, resolveConfig, unwrapVolatile } from './lib/config.mjs';
 import { Config, schema, CONFIG_JSON_SCHEMA } from './lib/schema.mjs';
 import { StenoClient, normalizeQueries, buildSearchPayload, sanitizeRelativePath } from './lib/client.mjs';
 import { attachHotLayer, createHotLayerController, packHotLayer, HOT_SECTION_NAME, HOT_LAYER_VERSION } from './lib/hot-layer.mjs';
 import { attachQueryGuide, buildQueryGuidePrompt, buildSearchToolDescription, QUERY_GUIDE_SECTION_NAME, QUERY_GUIDE_VERSION } from './lib/query-guide.mjs';
 import {
   registerStenoTools,
+  legacyMode, toolDefinitions,
   TOOL_STENO_FIND,
   TOOL_STENO_HOT,
   TOOL_STENO_LIST,
@@ -18,7 +19,7 @@ import { SpaceRegistry } from './lib/space-registry.mjs';
 import { mountWorkspaceGateway } from './lib/workspace-gateway.mjs';
 
 export const name = 'steno-memory';
-export const PLUGIN_VERSION = '3.1.1';
+export const PLUGIN_VERSION = '3.2.0';
 export const inject = ['tools', 'sessions'];
 
 function readCtxBaseDir(ctx) {
@@ -34,10 +35,10 @@ function readCtxBaseDir(ctx) {
   return undefined;
 }
 
-function mountPrompt(ctx, registry) {
+function mountPrompt(ctx, registry, legacy) {
   const prompt = ctx.get?.('systemPrompt') ?? ctx.systemPrompt;
   if (!prompt?.section) return;
-  attachQueryGuide(ctx, () => registry.config);
+  attachQueryGuide(ctx, () => registry.config, legacy);
   // Section providers are synchronous. Fill the ordered slot in the host's
   // asynchronous assembly waterfall, only after authenticating the backend.
   prompt.section({ name: HOT_SECTION_NAME, order: registry.config.hotOrder, interpolate: false, text: '' });
@@ -70,13 +71,15 @@ export async function mountSpaces(ctx, options, deps) {
   try {
     await registry.update();
     const defineTool = deps.defineTool ?? await resolveDefineTool();
+    const legacy = legacyMode(unwrapVolatile(options), deps.env ?? process.env);
+    const definitions = toolDefinitions(registry.config, legacy, true);
     const register = () => registerStenoTools(ctx, {
-      registry, configSource: () => registry.config, defineTool, alias: deps.alias,
+      registry, configSource: () => registry.config, defineTool, definitions, legacy,
     });
     if (ctx.effect) ctx.effect(register, 'stenoMemory.tools()');
     else register();
-    if (ctx.inject) ctx.inject(['systemPrompt'], scope => { mountPrompt(scope, registry); });
-    else if (ctx.systemPrompt) mountPrompt(ctx, registry);
+    if (ctx.inject) ctx.inject(['systemPrompt'], scope => { mountPrompt(scope, registry, legacy); });
+    else if (ctx.systemPrompt) mountPrompt(ctx, registry, legacy);
     ctx.on?.('loader/volatile-update', () => {
       const pending = registry.update();
       // Cordis emits this event synchronously. Rejections are already logged;
@@ -94,9 +97,7 @@ export async function mountSpaces(ctx, options, deps) {
     ctx.on?.('session/event', (session, event) => {
       if (memoryEvents.has(event?.type)) return registry.capture(session, event);
     });
-    const tools = [TOOL_STENO_SEARCH, TOOL_STENO_FIND, TOOL_STENO_LIST, TOOL_STENO_LOAD];
-    if (registry.config.enableWriteTools) tools.push(TOOL_STENO_WRITE);
-    if (registry.config.enableHotTool) tools.push(TOOL_STENO_HOT);
+    const tools = definitions.map(tool => tool.name);
     ctx.provide?.('stenoMemory', {
       version: PLUGIN_VERSION, tools, registry,
       getConfig: () => {
@@ -134,14 +135,16 @@ export async function apply(ctx, options = {}, deps = {}) {
   const client = deps.client ?? new StenoClient(current, { fetchImpl: deps.fetchImpl ?? globalThis.fetch });
   const defineTool = deps.defineTool ?? (await resolveDefineTool());
 
-  const guide = attachQueryGuide(ctx, current);
+  const legacy = legacyMode(unwrapVolatile(options), env);
+  const definitions = toolDefinitions(config, legacy, false);
+  const guide = attachQueryGuide(ctx, current, legacy);
   const hot = attachHotLayer(ctx, current);
 
   const register = () =>
     registerStenoTools(ctx, {
       client,
-      configSource: current,
-      hotController: hot.controller,
+      configSource: () => ({ ...current(), id: 'default', legacy: true, dataDir: unwrapVolatile(options).workspaceDir }),
+      definitions, legacy,
       defineTool,
     });
 
@@ -162,9 +165,7 @@ export async function apply(ctx, options = {}, deps = {}) {
     });
   }
 
-  const activeTools = [TOOL_STENO_SEARCH, TOOL_STENO_FIND, TOOL_STENO_LIST, TOOL_STENO_LOAD];
-  if (config.enableWriteTools) activeTools.push(TOOL_STENO_WRITE);
-  if (config.enableHotTool) activeTools.push(TOOL_STENO_HOT);
+  const activeTools = definitions.map(tool => tool.name);
 
   if (typeof ctx.provide === 'function') {
     ctx.provide('stenoMemory', {

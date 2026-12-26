@@ -1,5 +1,5 @@
 /**
- * Unified top-level acceptance test for @yuening0327/dsh-steno-plugin (Steno v3.1.1).
+ * Unified top-level acceptance test for @yuening0327/dsh-steno-plugin (Steno v3.2.0).
  * Verifies product identity, UTF-8 no-BOM, zero hardcoded host paths, 6 steno_ tools,
  * read-only 5-space memory panel mounting, opt-in legacy reme_search alias (no duplicate),
  * and browser client.js module loader ID.
@@ -24,11 +24,11 @@ async function runCheck(label, fn) {
   console.log(`[PASS] ${label}`);
 }
 
-await runCheck('identity: package.json and cordis.patch.yml use @yuening0327/dsh-steno-plugin@3.1.1', async () => {
+await runCheck('identity: package.json and cordis.patch.yml use @yuening0327/dsh-steno-plugin@3.2.0', async () => {
   const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
   const patch = readFileSync(path.join(root, 'cordis.patch.yml'), 'utf8');
   assert.equal(pkg.name, '@yuening0327/dsh-steno-plugin');
-  assert.equal(pkg.version, '3.1.1');
+  assert.equal(pkg.version, '3.2.0');
   assert.equal(pkg.main, './index.mjs');
   assert.equal(pkg.exports['.'].import, './index.mjs');
   assert.equal(pkg.exports['./client'].default, './client.js');
@@ -93,7 +93,7 @@ await runCheck('unified apply: registers 6 steno_ tools, mounts read-only memory
       },
       on() {},
     };
-    await suite.apply(ctx, { endpoint: 'http://127.0.0.1:3457' }, {
+    await suite.apply(ctx, { endpoint: 'http://127.0.0.1:26095' }, {
       homeDir: tempHome,
       env: {},
       defineTool: (d) => d,
@@ -126,6 +126,8 @@ await runCheck('legacy compatibility: opt-in enableLegacyRemeAlias forwards to S
       baseDir: path.join(tempHome, 'profile'),
       logger: { info() {}, warn() {}, error() {} },
       tools: {
+        registered(name) { return registeredTools.get(name); },
+        get() { assert.fail('Native executor unavailable during registration'); },
         register(tool) {
           registeredTools.set(tool.name, tool);
           return () => registeredTools.delete(tool.name);
@@ -142,7 +144,7 @@ await runCheck('legacy compatibility: opt-in enableLegacyRemeAlias forwards to S
     };
     await suite.apply(
       ctx,
-      { endpoint: 'http://127.0.0.1:3457', enableLegacyRemeAlias: true },
+      { endpoint: 'http://127.0.0.1:26095', enableLegacyRemeAlias: true },
       {
         homeDir: tempHome,
         env: {},
@@ -155,7 +157,9 @@ await runCheck('legacy compatibility: opt-in enableLegacyRemeAlias forwards to S
         },
       },
     );
-    assert.equal(registeredTools.has('reme_search'), true);
+    assert.deepEqual([...registeredTools.keys()].sort(), [
+      'reme_find', 'reme_hot', 'reme_list', 'reme_load', 'reme_search', 'reme_write',
+    ]);
     const out = await registeredTools.get('reme_search').execute({ query: 'hello' }, { agent: { session } });
     assert.equal(out, 'steno-v3-recalled');
     assert.equal(searchCalls.length, 1);
@@ -181,11 +185,11 @@ await runCheck('legacy compatibility: opt-in enableLegacyRemeAlias forwards to S
       provide() {},
       on() {},
     };
-    await suite.apply(ctx2, { endpoint: 'http://127.0.0.1:3457', enableLegacyRemeAlias: true }, {
+    await assert.rejects(suite.apply(ctx2, { endpoint: 'http://127.0.0.1:26095', enableLegacyRemeAlias: true }, {
       homeDir: tempHome,
       env: {},
       defineTool: (d) => d,
-    });
+    }), /Duplicate Steno tool/);
     assert.equal(ctx2Tools.get('reme_search').marker, 'host-owned');
   } finally {
     rmSync(tempHome, { force: true, recursive: true });
@@ -241,7 +245,7 @@ await runCheck('lifecycle: autoStartBackend spawns managed backend and clean dis
 
     await suite.apply(
       ctx,
-      { endpoint: 'http://127.0.0.1:3457', autoStartBackend: true, workspaceDir: wsDir },
+      { autoStartBackend: true, workspaceDir: wsDir },
       {
         homeDir: tempHome,
         env: {},

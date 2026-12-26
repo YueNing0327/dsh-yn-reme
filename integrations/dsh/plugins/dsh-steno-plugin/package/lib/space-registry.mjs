@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { createAutoMemory } from './auto-memory.mjs';
 import { startBackend } from './backend.mjs';
+import core from './core.mjs';
 import { StenoClient } from './client.mjs';
 import { resolveConfig, unwrapVolatile } from './config.mjs';
 import { createHotLayerController } from './hot-layer.mjs';
@@ -243,17 +244,10 @@ export class SpaceRegistry {
     this.#revision = randomUUID();
   }
 
-  async forTool(session, owner, readSpace, write, signal) {
-    if (readSpace !== undefined && readSpace !== owner.id) {
-      if (write || !owner.sharedReadSpaces.includes(readSpace)) {
-        throw new Error('[' + owner.id + '] Access to requested space denied');
-      }
-      // A grant is not failover. A broken owner cannot read another space.
-      await owner.check(signal);
-      if (this.route(session) !== owner) throw new Error('Steno binding changed');
-      return this.get(readSpace);
-    }
-    return owner;
+  async forTool(session, owner, readSpace, name, signal) {
+    const target = await core.authorizeRead(owner, readSpace, name, id => this.get(id), signal);
+    if (this.route(session) !== owner || this.get(target.id) !== target) throw new Error('Steno binding changed');
+    return target;
   }
 
   capture(session, event) {
@@ -319,10 +313,16 @@ export class SpaceRegistry {
       if (space === old.get(space.id) || this.#closing) return;
       space.starting = true;
       space.assertAvailable = () => {
-        if (space.revoked || this.#closing) throw new Error('Space binding expired');
-        if (space.starting) throw new Error('Steno backend starting');
-        if (space.fault) throw new Error(space.fault);
-        if (space.managed) space.backend.assertRunning();
+        const prefix = '[' + space.id + '] ';
+        if (space.revoked || this.#closing) throw new Error(prefix + 'Space binding expired');
+        if (space.starting) throw new Error(prefix + 'Steno backend starting');
+        if (space.fault) throw new Error(prefix + space.fault);
+        if (space.managed) {
+          // A child diagnostic may contain a private log path. Report the
+          // trusted library ID directly, without relying on that path.
+          try { space.backend.assertRunning(); }
+          catch { throw new Error(prefix + 'Backend not running'); }
+        }
       };
       space.observeStatus = (status, ok) => {
         if (ok) space.unreachable = false;
@@ -332,7 +332,7 @@ export class SpaceRegistry {
         ? this.#deps.client : new StenoClient(space, this.#deps);
       space.check = async signal => {
         const response = await space.client.request('health_check', {}, space, space.requestTimeoutMs, signal);
-        space.unreachable = !response.ok || response.metadata?.health?.healthy === false;
+        space.unreachable = !response.ok || response.metadata?.health?.healthy !== true;
         if (space.unreachable) throw new Error(response.error || 'Steno [' + space.id + '] unhealthy');
       };
       space.checkHot = () => {

@@ -2,7 +2,7 @@ import { digest, openMemoryQueue } from './auto-memory-queue.mjs';
 
 // DSH publishes synchronous session/event notifications. Keep only visible
 // text, never tool calls/results, reasoning, instructions or plugin injections.
-function captureMessage(event, sessionId) {
+function captureMessage(event, sessionId, turn) {
   const assistant = event.type === 'assistant/message';
   if (!assistant && event.type !== 'user/message') return;
   const message = assistant ? event.data?.message : event.data;
@@ -16,7 +16,7 @@ function captureMessage(event, sessionId) {
   if (!text) return;
   const role = assistant ? 'assistant' : 'user';
   const suffix = Number.isSafeInteger(event.seq) ? event.seq :
-    digest(`${role}\n${message.id ?? ''}\n${text}`).slice(0, 12);
+    digest(`${turn ?? event.time ?? ''}\n${role}\n${message.id ?? ''}\n${text}`).slice(0, 12);
   return {
     id: `${sessionId.slice(0, 16)}-${suffix}`, role, name: role,
     content: [{ type: 'text', text }],
@@ -200,8 +200,8 @@ export function createAutoMemory(space, { logger = console, env = process.env } 
       }
       const { sessionId, messages } = current;
       if (event.type !== 'turn/end') {
-        const message = captureMessage(event, sessionId);
-        if (message) messages.push(message);
+        const message = captureMessage(event, sessionId, current.turn);
+        if (message && !messages.some(existing => existing.id === message.id)) messages.push(message);
         return success;
       }
       turns.delete(session);
@@ -218,6 +218,7 @@ export function createAutoMemory(space, { logger = console, env = process.env } 
         ? hostModel?.finish(current.hostModel === hostModel ? current.modelTurn : undefined, session) ?? '0'.repeat(64)
         : undefined;
       const sealed = queue.append(sessionId, date, messages, interval, modelBinding);
+      if (sealed === 'duplicate') return { ...success, duplicate: true };
       if (paused) return suspended();
       const delivery = drain();
       if (sealed) return delivery;
