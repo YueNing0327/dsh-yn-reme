@@ -129,17 +129,21 @@ test('no shared reads by default, directional explicit grants only; never write 
   assert.equal(calls.at(-1).space, 'default');
 });
 
-test('bad settings quarantine routing, preserve state and recover with ordered consecutive saves', async t => {
-  const { rows, mount, execute, secondary, options, calls, events, runtime } = fixture(t);
+test('bad settings quarantine only the rejected owner and recover with ordered consecutive saves', async t => {
+  const { rows, mount, execute, primary, secondary, options, calls, events, runtime } = fixture(t);
   const registry = await mount();
   const file = join(runtime.rootDir, 'control/spaces.json');
-  const before = readFileSync(file, 'utf8');
+  const before = JSON.parse(readFileSync(file, 'utf8'));
   const update = events.get('loader/volatile-update');
   options.spaces = [rows[0], { ...rows[1], endpoint: rows[0].endpoint }];
-  await assert.rejects(update(), /project-b.*Duplicate port/);
-  assert.equal(readFileSync(file, 'utf8'), before);
+  await update();
+  const after = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual(after.spaces, before.spaces);
+  assert.deepEqual(after.active, ['default']);
+  assert.equal(registry.get('project-b').validationError.code, 'DUPLICATE_PORT');
   assert.match(await execute(secondary), /project-b.*Duplicate port/);
   assert.equal(calls.length, 0);
+  assert.equal(await execute(primary), 'default');
   options.spaces = rows;
   const first = update();
   options.spaces = [rows[0], { ...rows[1], name: 'new' }];
@@ -224,12 +228,15 @@ test('pre-existing single endpoint and token map only to the default space', asy
   assert.notEqual(added.hotDir, hotDir);
 });
 
-test('duplicate token contents and redirecting files fail before network access', async t => {
-  const { rows, mount, calls, runtime } = fixture(t);
+test('duplicate credentials quarantine only the conflicting row; hard links block both owners', async t => {
+  const { rows, mount, execute, primary, secondary, calls, runtime } = fixture(t);
   writeFileSync(rows[1].tokenFile, readFileSync(rows[0].tokenFile));
-  await assert.rejects(mount(), /Duplicate space credentials/);
+  const registry = await mount();
+  assert.equal(registry.get('project-b').validationError.code, 'DUPLICATE_CREDENTIALS');
+  assert.match(await execute(secondary), /project-b.*Duplicate space credentials/);
   assert.equal(calls.length, 0);
-  assert.ok(!existsSync(join(runtime.rootDir, 'control/spaces.json')));
+  assert.equal(await execute(primary), 'default');
+  assert.deepEqual(JSON.parse(readFileSync(join(runtime.rootDir, 'control/spaces.json'), 'utf8')).active, ['default']);
   rmSync(rows[1].tokenFile);
   linkSync(rows[0].tokenFile, rows[1].tokenFile);
   const specs = await planSpaces({ spaces: rows }, {}, runtime);
