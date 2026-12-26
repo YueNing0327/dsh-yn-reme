@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from hashlib import blake2b, sha256
 import json
 import os
+from threading import Lock
 from time import monotonic
 from uuid import uuid4
 
@@ -68,6 +69,7 @@ _UNHASHABLE = object()
 
 # Process-wide LRU cache for per-chunk projection and content hashes.
 _CHUNK_PROJ_CACHE: OrderedDict = OrderedDict()
+_CHUNK_PROJ_LOCK = Lock()
 
 
 def _text_digest(text: str) -> str:
@@ -126,10 +128,11 @@ def _project_chunks_cached(chunks, *, session_dir, visibility, now):
             t_dig,
             session_dir,
         )
-        cached = _CHUNK_PROJ_CACHE.get(proj_key)
-        if cached is not None:
-            _CHUNK_PROJ_CACHE.move_to_end(proj_key)
-        else:
+        with _CHUNK_PROJ_LOCK:
+            cached = _CHUNK_PROJ_CACHE.get(proj_key)
+            if cached is not None:
+                _CHUNK_PROJ_CACHE.move_to_end(proj_key)
+        if cached is None:
             raw = _raw(chunk)
             if not raw.strip():
                 cached = False
@@ -153,9 +156,10 @@ def _project_chunks_cached(chunks, *, session_dir, visibility, now):
                         "utterances": utterances,
                     }
                     cached = (source, body, start_time, end_time, _source_content_hash(source))
-            _CHUNK_PROJ_CACHE[proj_key] = cached
-            if len(_CHUNK_PROJ_CACHE) > _CHUNK_PROJ_CACHE_LIMIT:
-                _CHUNK_PROJ_CACHE.popitem(last=False)
+            with _CHUNK_PROJ_LOCK:
+                _CHUNK_PROJ_CACHE[proj_key] = cached
+                if len(_CHUNK_PROJ_CACHE) > _CHUNK_PROJ_CACHE_LIMIT:
+                    _CHUNK_PROJ_CACHE.popitem(last=False)
 
         if not cached:
             continue
@@ -726,6 +730,12 @@ async def _run_steno_v3_branch(
                 "r4_model_version": "none",
                 "r4_scored_count": 0,
             }
+        from .nextgen_v12.multipath_recall import _prepared_tracks
+
+        warm = getattr(step.file_store, "__steno_warmup", None)
+        if warm is not None and warm.generation != step.file_store._mutation_generation:
+            warm.tracks = None
+        token = _prepared_tracks.set(warm.tracks if warm is not None else None)
         try:
             return await asyncio.to_thread(
                 score_evidence_with_r4,
@@ -747,6 +757,8 @@ async def _run_steno_v3_branch(
                 "r4_model_version": f"error:{type(exc).__name__}",
                 "r4_scored_count": 0,
             }
+        finally:
+            _prepared_tracks.reset(token)
 
     union_evidence: dict[str, Evidence] = {}
     union_scored: dict[str, object] = dict(scored)
@@ -1080,6 +1092,9 @@ async def _run_steno_v3_branch(
 async def _run(step, query, search_filter, limit, min_score, tool_context_id, settings):
     total_start = monotonic()
     now = settings.visibility.now if settings.visibility else datetime.now(timezone.utc)
+    warm = getattr(step.file_store, "__steno_warmup", None)
+    if warm is not None and not warm.task.done():
+        await warm.join()
     prepare_start = monotonic()
     evidence, vector, keyword, fused, snapshot_meta = await _scoped_retrieval(step, query, search_filter, settings, now)
     prepare_ms = round((monotonic() - prepare_start) * 1000.0, 2)

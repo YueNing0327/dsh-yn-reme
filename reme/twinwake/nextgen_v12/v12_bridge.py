@@ -516,7 +516,6 @@ def _get_or_build_v12_snapshot(
     # Singleflight per cache_key: different snapshots never block each other,
     # concurrent identical-snapshot misses share one build, and failures/cancellations
     # always clean up and wake waiters so callers can safely retry without deadlocks.
-    waited_once = False
     while True:
         inflight: _InFlightV12Build | None = None
         is_builder = False
@@ -530,17 +529,15 @@ def _get_or_build_v12_snapshot(
                 return cached, eff_q_vec, now_str, True
 
             existing_inflight = _V12_SNAPSHOT_INFLIGHT.get(cache_key)
-            if existing_inflight is not None and not waited_once:
+            if existing_inflight is not None:
                 inflight = existing_inflight
             else:
                 build_epoch = _V12_SNAPSHOT_CACHE_EPOCH
-                if existing_inflight is None:
-                    inflight = _InFlightV12Build(event=threading.Event())
-                    _V12_SNAPSHOT_INFLIGHT[cache_key] = inflight
+                inflight = _InFlightV12Build(event=threading.Event())
+                _V12_SNAPSHOT_INFLIGHT[cache_key] = inflight
                 is_builder = True
 
         if not is_builder and inflight is not None:
-            waited_once = True
             inflight.event.wait()
             snap = inflight.snapshot
             if snap is not None and _snapshot_time_ok(snap, now_utc, now_str):
