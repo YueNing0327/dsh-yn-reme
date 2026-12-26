@@ -137,7 +137,7 @@ class BM25Index(BaseKeywordIndex):
         return {
             self._doc_ids[idx]: {
                 "len": self._length_at(idx),
-                "token_ids": {int(t) for t in self._doc_token_ids[idx]},
+                "token_ids": set(self._doc_token_ids[idx].tolist()),
             }
             for idx in range(len(self._doc_ids))
             if not self._is_deleted(idx)
@@ -146,13 +146,16 @@ class BM25Index(BaseKeywordIndex):
     @property
     def inverted_index(self) -> dict[int, dict[str, int]]:
         """Readable view of postings: token_id -> {doc_id: tf}, deleted skipped."""
+        # Health collects this view for deep-size accounting. Convert NumPy scalars
+        # in bulk rather than indexing the deletion mask once per posting in Python.
         out: dict[int, dict[str, int]] = {}
+        deleted = self._deleted.tolist() + self._delta_deleted
         for tid in self._df:
             posting = {
-                self._doc_ids[int(idx)]: int(tf)
+                self._doc_ids[idx]: tf
                 for doc_idxs, tfs in self._posting_layers(tid)
-                for idx, tf in zip(doc_idxs, tfs)
-                if not self._is_deleted(int(idx))
+                for idx, tf in zip(doc_idxs.tolist(), tfs.tolist())
+                if not deleted[idx]
             }
             if posting:
                 out[tid] = posting

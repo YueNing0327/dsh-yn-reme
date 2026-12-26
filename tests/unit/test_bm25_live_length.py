@@ -159,3 +159,29 @@ async def test_query_never_scans_lengths_with_live_mask():
     assert index.total_len == 4
     assert await index.retrieve("beta")
     assert await index.retrieve_filtered("beta", 1, ["two"])
+
+
+@pytest.mark.asyncio
+async def test_health_views_match_scalar_postings_with_base_and_delta(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    index = make_index()
+    await index.add_docs({"one": "alpha", "two": "alpha beta beta", "three": "alpha"})
+    await index.optimize_index()
+    await index.delete_docs(["one"])
+    await index.add_docs({"four": "beta gamma", "five": "gamma", "two": "alpha alpha"})
+    await index.delete_docs(["five"])
+    postings = {}
+    for tid in index._df:
+        live = {
+            index._doc_ids[int(idx)]: int(tf)
+            for indices, counts in index._posting_layers(tid)
+            for idx, tf in zip(indices, counts)
+            if not index._is_deleted(int(idx))
+        }
+        if live:
+            postings[tid] = live
+    assert index.inverted_index == postings
+    assert index.doc_meta == {
+        doc: {"len": index._length_at(i), "token_ids": {int(t) for t in index._doc_token_ids[i]}}
+        for i, doc in enumerate(index._doc_ids) if not index._is_deleted(i)
+    }
