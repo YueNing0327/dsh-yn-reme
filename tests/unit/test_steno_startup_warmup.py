@@ -172,3 +172,24 @@ def test_prepared_tracks_cannot_replace_live_eligibility_or_changed_vectors():
             assert snapshot([turns[0], {**turns[1], **update}]).bm25f is not seed.tracks[0]
     finally:
         recall._prepared_tracks.reset(token)
+
+
+def test_full_view_only_skips_unused_signature_and_rechecks_earlier_cutoff(monkeypatch):
+    first, second = "2025-01-01T00:00:00Z", "2025-01-02T00:00:00Z"
+    turns = [
+        dict(id=i, user="day", spoken_at=stamp, known_at=stamp, authorized=True)
+        for i, stamp in enumerate((first, second), 1)
+    ]
+    view = recall.MultiPathRecallIndex.from_visible_subset(turns, None, [0, 1], now_str=second)
+    original = recall._snapshot_field_sig
+    calls = []
+
+    def record(value):
+        calls.append(True)
+        return original(value)
+
+    monkeypatch.setattr(recall, "_snapshot_field_sig", record)
+    assert view.retrieve("day", None, second).elig_global_indices == (0, 1)
+    assert not calls
+    assert view.retrieve("day", None, first).elig_global_indices == (0,)
+    assert calls

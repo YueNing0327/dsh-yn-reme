@@ -469,7 +469,12 @@ class MultiPathRecallIndexClean:
         raw_turns = self._raw_turns
         verified: list[int] = []
         seen_tids: set[int] = set()
-        state_entries: list[tuple[int, tuple[tuple[Any, ...], ...]]] = []
+        state_entries = []
+
+        def add_signature(tid, turn):
+            fields = tuple(_snapshot_field_sig(turn.get(k, _FIELD_MISSING)) for k in _SNAPSHOT_STATE_FIELDS)
+            state_entries.append((tid, fields))
+
         for i in elig_clean:
             t = raw_turns[i]
             if explain_turn_ineligibility(t, now_ns) is not None:
@@ -479,8 +484,13 @@ class MultiPathRecallIndexClean:
                 raise ValueError(f"[R5-N01] Duplicate visible turn_id detected: {tid}")
             seen_tids.add(tid)
             verified.append(i)
-            field_sigs = tuple(_snapshot_field_sig(t.get(k, _FIELD_MISSING)) for k in _SNAPSHOT_STATE_FIELDS)
-            state_entries.append((tid, field_sigs))
+            if not self._is_snapshot:
+                add_signature(tid, t)
+        # All three callers discard the sub-snapshot key on a complete frozen view.
+        # Only defer hashing for immutable turns; every timestamp, permission and ID is still checked.
+        if self._is_snapshot and (len(verified) != self.n_docs or verified != list(range(self.n_docs))):
+            for i in verified:
+                add_signature(parse_ascii_int_id(raw_turns[i]["id"]), raw_turns[i])
         return verified, now_ns, tuple(state_entries)
 
     @classmethod
