@@ -748,10 +748,8 @@ async function listening(handler, t) {
 }
 
 /**
- * Windows may keep a just-killed process's cwd/log handle for a moment, so an
- * immediate recursive remove can fail with EBUSY and fail the whole test.
- * Only EBUSY/ENOTEMPTY are transient; anything else (and a persistent lock)
- * fails loudly instead of leaking a temporary directory.
+ * Windows may briefly hold the stopped process's cwd/log handle and report
+ * EPERM instead of EBUSY. Other errors and persistent locks still fail.
  */
 async function removeDirectory(path) {
   for (let attempt = 0; ; attempt += 1) {
@@ -760,8 +758,11 @@ async function removeDirectory(path) {
       return;
     } catch (error) {
       const code = error?.code;
-      if ((code !== "EBUSY" && code !== "ENOTEMPTY") || attempt >= 19)
-        throw error;
+      const transient =
+        code === "EBUSY" ||
+        code === "ENOTEMPTY" ||
+        (process.platform === "win32" && code === "EPERM");
+      if (!transient || attempt >= 19) throw error;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
   }

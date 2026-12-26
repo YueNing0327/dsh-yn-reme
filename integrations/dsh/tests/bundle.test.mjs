@@ -13,80 +13,48 @@ test("declares one installable DeepSeek Harness plugin", async () => {
     new URL("../cordis.patch.yml", import.meta.url),
     "utf8",
   );
-  assert.equal(manifest.name, "@agentscope-ai/reme-dsh-plugin");
-  assert.equal(manifest.exports["."].import, "./dist/index.js");
-  assert.equal(manifest.exports["./client"].default, "./dist/client.js");
+  assert.equal(manifest.name, "@yuening0327/dsh-steno-plugin");
+  assert.equal(manifest.main, "./index.mjs");
+  assert.equal(manifest.exports["."].import, manifest.main);
+  assert.equal(manifest.exports["./client"].default, "./client.js");
   assert.equal(manifest.dsh.client.platform, "web");
   assert.equal(manifest.dsh.bundle.patch, "./cordis.patch.yml");
   assert.equal(manifest.dependencies, undefined);
   for (const dependency of [
+    "@deepseek-ai/cordis",
+    "@deepseek-ai/schemastery",
     "@deepseek-ai/dsh-client-ui-primitives",
     "@deepseek-ai/dsh-llm",
     "@deepseek-ai/dsh-tools",
     "@deepseek-ai/dsh-typert-protocol",
   ]) {
-    for (const version of [
-      "0.1.7-rc.2",
-      "0.2.0-rc.2",
-      "0.2.1-alpha.2",
-      "0.2.1-alpha.4",
-      "0.2.1-rc.2",
-      "0.2.2-alpha.2",
-    ]) {
-      assert.ok(
-        semver.satisfies(version, manifest.peerDependencies[dependency]),
-      );
-    }
-    for (const version of [
-      "0.1.6",
-      "0.2.0-rc.1",
-      "0.2.2-alpha.1",
-      "0.3.0-alpha.1",
-      "0.3.0",
-    ]) {
-      assert.equal(
-        semver.satisfies(version, manifest.peerDependencies[dependency]),
-        false,
-      );
-    }
+    // The install gate must not become a list of tested host versions. The
+    // package matrix actually installs and loads the supported prereleases.
+    assert.equal(manifest.peerDependencies[dependency], "*");
     assert.equal(manifest.peerDependenciesMeta[dependency]?.optional, true);
+    const pin = manifest.devDependencies[dependency];
+    assert.ok(
+      semver.satisfies(pin, manifest.peerDependencies[dependency], {
+        includePrerelease: true,
+      }),
+    );
   }
   assert.equal(manifest.peerDependencies.openclaw, undefined);
-  // The framework ranges track the same releases as the DSH packages, so a
-  // supported DSH install cannot pull a framework the plugin rejects.
-  for (const [dependency, supported, rejected] of [
-    [
-      "@deepseek-ai/cordis",
-      ["4.0.4", "4.0.5-alpha.1", "4.0.5", "4.0.6-alpha.1", "4.1.0"],
-      ["4.0.3", "5.0.0"],
-    ],
-    [
-      "@deepseek-ai/schemastery",
-      ["3.18.4", "3.18.5-alpha.1", "3.18.5", "3.18.6-alpha.1"],
-      ["3.18.3", "4.0.0"],
-    ],
-  ]) {
-    for (const version of supported)
-      assert.ok(
-        semver.satisfies(version, manifest.peerDependencies[dependency]),
-        `${dependency} ${version} should be supported`,
-      );
-    for (const version of rejected)
-      assert.equal(
-        semver.satisfies(version, manifest.peerDependencies[dependency]),
-        false,
-        `${dependency} ${version} should be rejected`,
-      );
-  }
-  assert.match(patch, /remeMemory: true/);
-  assert.match(patch, /id: reme-memory-scope[\s\S]*id: reme-memory\r?\n/);
+  assert.match(patch, /stenoMemory: true/);
+  assert.match(patch, /id: steno-memory-scope[\s\S]*id: steno-memory\r?\n/);
   assert.doesNotMatch(patch, /id: reme-memory-runtime/);
   assert.doesNotMatch(patch, /@agentscope-ai\/reme\/dsh/);
-  assert.equal(patch.match(/@agentscope-ai\/reme-dsh-plugin/g)?.length, 1);
+  assert.equal(
+    patch.match(/name: "@yuening0327\/dsh-steno-plugin"/g)?.length,
+    1,
+  );
+  assert.match(patch, /spaces: \[\]/);
+  assert.doesNotMatch(patch, /^\s*endpoint:/m);
+  assert.doesNotMatch(patch, /@agentscope-ai\/reme-dsh-plugin/);
   assert.doesNotMatch(patch, /reme-memory-client/);
 });
 
-test("builds a lazy DSH browser module for the ReMe settings card", async () => {
+test("builds the legacy ReMe settings card separately", async () => {
   const bundle = await readFile(
     new URL("../dist/client.js", import.meta.url),
     "utf8",
@@ -96,7 +64,7 @@ test("builds a lazy DSH browser module for the ReMe settings card", async () => 
     "utf8",
   );
   assert.match(bundle, /window\.__ModuleLoader__\.load/);
-  assert.match(bundle, /id: "@agentscope-ai\/reme-dsh-plugin"/);
+  assert.match(bundle, /id: "@yuening0327\/dsh-steno-plugin"/);
   assert.match(bundle, /plugins\.row\.config/);
   assert.match(bundle, /reme-status/);
   assert.match(bundle, /Personal Knowledge Base/);
